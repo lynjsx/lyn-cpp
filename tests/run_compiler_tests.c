@@ -168,6 +168,21 @@ int main(void) {
     CHECK(strstr(offered, "@Auth") && !strstr(offered, "@Server"), "LSP offers no annotation that is a mistake");
     free(offered); lyn_free(odd_msg); lyn_free(odd_res);
 
+    /* clang and g++ say it in other words; the app's author reads the same */
+    static const char *const SAID[][2] = {
+        {"a.lyncpp:4:19: error: no member named 'stat' in namespace 'lyn'", "There is no lyn::stat"},
+        {"a.lyncpp:4:19: error: 'stat' is not a member of 'lyn'", "There is no lyn::stat"},
+        {"a.lyncpp:4:19: error: no member named 'state' in namespace 'lyn'; did you mean 'lyn::rt::state'?", "lyn::state(...) stands alone"},
+        {"a.lyncpp:4:19: error: 'state' is not a member of 'lyn'; did you mean 'lyn::rt::state'?", "lyn::state(...) stands alone"},
+    };
+    for (size_t i = 0; i < sizeof(SAID) / sizeof(SAID[0]); i++) {
+        LynVal *errs = lyn_arr();
+        bool read = lyn_cc_errors(SAID[i][0], errs);
+        const char *msg = lyn_obj_get_str(lyn_arr_get(errs, 0), "message", "");
+        CHECK(read && strncmp(msg, SAID[i][1], strlen(SAID[i][1])) == 0, "What the C++ compiler says, in plain words");
+        lyn_free(errs);
+    }
+
     printf("PASS: %d/%d compiler, native bundle, HTTP & LSP checks passed!\n", g_pass, g_pass);
     return 0;
 }

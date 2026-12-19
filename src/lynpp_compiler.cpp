@@ -1004,7 +1004,10 @@ static LynCompileResult **compile_all(const char *root, const char *const *paths
 /* ================= What the C++ compiler says ================= */
 
 /* A name that isn't there, as clang and gcc say it -> in the words of the other messages */
-static std::string plain_words(const std::string &msg) {
+static std::string plain_words(std::string msg) {
+    static const std::string GCC = "' is not a member of 'lyn'";
+    size_t gcc = msg[0] == '\'' ? msg.find(GCC) : std::string::npos;
+    if (gcc != std::string::npos && msg.find('\'', 1) == gcc) msg = "no member named '" + msg.substr(1, gcc - 1) + "' in namespace 'lyn'" + msg.substr(gcc + GCC.size()); /* as clang says it */
     static const struct { const char *before, *after; bool fn; } W[] = {{"use of undeclared identifier '", "", false}, {"'", "' was not declared in this scope", false}, {nullptr, nullptr, false}};
     size_t own = msg.find("lyn: ");
     if (msg.compare(0, 13, "static assert") == 0 && own != std::string::npos) return msg.substr(own + 5);
