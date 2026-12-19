@@ -7,6 +7,6 @@
 #define LYN_SRC_EXT    ".cpp"
 #define LYN_TOOL       "lyncpp"
 #define LYN_LANG       "cpp20"
-#define LYN_VERSION    "lyncpp 0.1.0"
+#define LYN_VERSION    "lyncpp 0.1.1"
 
 #endif
