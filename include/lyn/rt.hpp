@@ -4,6 +4,7 @@
 #include "lyn/lyn.hpp"
 #include "lyn_rt.h"
 
+#include <cstring>
 #include <format>
 #include <iostream>
 #include <iterator>
