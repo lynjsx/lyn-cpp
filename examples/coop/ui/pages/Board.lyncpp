@@ -1,0 +1,160 @@
+#include "coop.hpp"
+
+using namespace coop::actions;
+using namespace coop::components;
+
+namespace coop::pages {
+
+lyn::Node BoardPortal() {
+    const bool isDir = current_member()->isDirector;
+    auto data = lyn::state(board());
+    auto rTitle = lyn::state("");
+    auto rSummary = lyn::state("");
+    auto msg = lyn::state("");
+    auto error = lyn::state("");
+
+    auto voteLoan = [&](int64_t id, const std::string& vote) {
+        msg = "";
+        error = "";
+        try {
+            vote_loan_rpc(id, vote, "Board vote cast");
+            data = load_board_rpc();
+            msg = "Board loan vote recorded (" + vote + ").";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+    };
+    auto voteRes = [&](int64_t id, const std::string& vote) {
+        msg = "";
+        error = "";
+        try {
+            vote_resolution_rpc(id, vote);
+            data = load_board_rpc();
+            msg = "Resolution vote recorded (" + vote + ").";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+    };
+    auto addRes = [&](const lyn::Event& e) {
+        e.preventDefault();
+        msg = "";
+        error = "";
+        try {
+            const NewResolution made = create_resolution_rpc(rTitle, rSummary);
+            rTitle = "";
+            rSummary = "";
+            data = load_board_rpc();
+            msg = "Proposed Board Resolution " + made.code + ".";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+    };
+
+    return (
+        <div class="grid" style="gap:18px;">
+            {!msg.empty() && <div class="alert alert-success">{msg}</div>}
+            {!error.empty() && <div class="alert alert-danger">{error}</div>}
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">High-Value Loans Awaiting Board Quorum ({data.boardLoans.size()})</h2>
+                        <div class="card-sub">2 Board approvals trigger automatic approval &amp; disbursement</div>
+                    </div>
+                </div>
+                {data.boardLoans.empty() ? (
+                    <div class="empty-state">No loans pending Board quorum.</div>
+                ) : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Loan #</th><th>Borrower</th><th class="num">Principal</th><th>Purpose</th><th>Votes Cast</th><th>Action</th></tr></thead>
+                            <tbody>
+                                {data.boardLoans.map([&](const BoardLoan& l) {
+                                    return (
+                                        <tr key={l.id}>
+                                            <td class="mono">{l.loan_number}</td>
+                                            <td><strong>{l.member_name}</strong></td>
+                                            <td class="num">{l.principalFmt}</td>
+                                            <td>{l.purpose}</td>
+                                            <td><span class="badge badge-info">{l.votes.size()} vote(s)</span></td>
+                                            <td>
+                                                {isDir ? (
+                                                    <div class="row-actions">
+                                                        <button class="btn btn-primary btn-sm" onClick={[&]{ voteLoan(l.id, "approve"); }}>Approve</button>
+                                                        <button class="btn btn-danger btn-sm" onClick={[&]{ voteLoan(l.id, "reject"); }}>Reject</button>
+                                                    </div>
+                                                ) : <span class="badge">Directors Only</span>}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+
+            <div class="grid grid-2">
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Board Resolutions ({data.resolutions.size()})</h2>
+                            <div class="card-sub">Cooperative policies, dividends, and governance votes</div>
+                        </div>
+                    </div>
+                    <div class="grid" style="gap:10px;">
+                        {data.resolutions.map([&](const Resolution& r) {
+                            return (
+                                <div key={r.id} class="card" style="box-shadow:none;background:var(--surface-alt);">
+                                    <div class="card-header" style="margin-bottom:6px;">
+                                        <div>
+                                            <span class="mono" style="font-size:0.75rem;color:var(--muted)">{r.code}</span>
+                                            <h3 class="card-title">{r.title}</h3>
+                                        </div>
+                                        <span class={r.status == "passed" ? "badge badge-success" : "badge badge-info"}>{r.status}</span>
+                                    </div>
+                                    <p class="card-sub" style="margin-bottom:10px;">{r.summary}</p>
+                                    <div class="row-actions" style="justify-content:space-between;">
+                                        <span class="card-sub">Yes: {r.yesCount} · No: {r.noCount} · By {r.proposed_by}</span>
+                                        {isDir && r.status == "open" &&
+                                            <div class="row-actions">
+                                                <button class="btn btn-primary btn-sm" onClick={[&]{ voteRes(r.id, "approve"); }}>Vote Yes</button>
+                                                <button class="btn btn-danger btn-sm" onClick={[&]{ voteRes(r.id, "reject"); }}>Vote No</button>
+                                            </div>}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+
+                {isDir &&
+                    <div class="card">
+                        <div class="card-header">
+                            <div>
+                                <h2 class="card-title">Propose New Board Resolution</h2>
+                                <div class="card-sub">Submit a governance motion for Director voting</div>
+                            </div>
+                        </div>
+                        <form class="form-grid" onSubmit={addRes}>
+                            <div class="field full"><label>Resolution Title</label><input required value={rTitle} onInput={[&](const lyn::Event& e){ rTitle = e.target.value; }} placeholder="e.g. Q1 Dividend Policy" /></div>
+                            <div class="field full"><label>Summary &amp; Rationale</label><textarea rows="4" value={rSummary} onInput={[&](const lyn::Event& e){ rSummary = e.target.value; }} placeholder="Describe the policy impact..."></textarea></div>
+                            <div class="field full"><button class="btn btn-primary" type="submit">Submit Resolution</button></div>
+                        </form>
+                    </div>}
+            </div>
+        </div>
+    );
+}
+
+// @Route("/board")
+lyn::Node BoardPage() {
+    if (!page_member(true)) return {};
+    return (
+        <Shell title={"Board of Directors"} subtitle={"Governance resolutions, multi-director loan quorum & dividend voting"} activePath={"/board"}>
+            <BoardPortal />
+        </Shell>
+    );
+}
+
+}

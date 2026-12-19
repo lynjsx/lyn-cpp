@@ -1,0 +1,685 @@
+#include "kanban.hpp"
+
+#include <format>
+#include <string>
+#include <vector>
+
+using namespace kanban::actions;
+
+namespace kanban::pages {
+
+// @Route("/")
+lyn::Node Index() {
+    if (!currentUser()) {
+        lyn::Page::redirect("/login");
+        return {};
+    }
+    const auto request = lyn::request();
+    const auto first = loadBoard(request.query("project"));
+    const Project project = first.project.value_or(Project{});
+    const int64_t projId = project.id;
+    const std::string projCode = project.code;
+    const int64_t activeSprintId = first.activeSprintId;
+    const bool canManageColumns = lyn::can("board.manage_columns");
+    const bool canCreateTasks = lyn::can("tasks.create");
+    const bool canEditTasks = lyn::can("tasks.edit");
+    const bool canDeleteTasks = lyn::can("tasks.delete");
+    const std::vector<std::string> priorities = {"urgent", "high", "medium", "low"};
+    lyn::Page::title(std::format("{} Board — SprintFlow", projCode));
+
+    auto board = lyn::live("tasks", first, load_kanban_board, lyn::Json::array({projCode}));
+    auto metrics = lyn::state(loadMetrics(projCode));
+    auto toast = lyn::context("toast", "");
+
+    // Filters
+    auto priorityFilter = lyn::state(request.query("priority", "ALL"));
+    auto sprintFilter = lyn::state(request.query("sprint", "ALL"));
+    auto assigneeFilter = lyn::state(lyn::toInt(request.query("assignee")));
+    auto search = lyn::state(request.query("q"));
+
+    // What is dragged, over which column and card it is
+    auto dragId = lyn::state(int64_t{0});
+    auto dropColId = lyn::state(int64_t{0});
+    auto dropBeforeId = lyn::state(int64_t{0});
+
+    // The form for a new task stands in this column
+    auto quickColId = lyn::state(int64_t{0});
+    auto quickTitle = lyn::state("");
+
+    // The drawer with one task
+    auto drawerOpen = lyn::state(false);
+    auto detail = lyn::state(TaskDetail{});
+    auto newCheckText = lyn::state("");
+    auto newCommentText = lyn::state("");
+    auto detailSaving = lyn::state(false);
+    auto detailErr = lyn::state("");
+    auto upBusy = lyn::state(false);
+    auto upMsg = lyn::state("");
+
+    // The window for a column; id 0 is a new one
+    auto colModalOpen = lyn::state(false);
+    auto colEditId = lyn::state(int64_t{0});
+    auto colEditName = lyn::state("");
+    auto colEditColor = lyn::state("#6366f1");
+    auto colEditWip = lyn::state(int64_t{0});
+    auto colErr = lyn::state("");
+
+    auto inSprint = [&](const TaskCard& t) {
+        if (sprintFilter == "ALL") return true;
+        if (sprintFilter == "backlog") return t.sprint_id == 0;
+        if (sprintFilter == "active") return t.sprint_id == activeSprintId;
+        return t.sprint_id == lyn::toInt(sprintFilter);
+    };
+    auto isShown = [&](const TaskCard& t) {
+        if (priorityFilter != "ALL" && t.priority != priorityFilter) return false;
+        if (assigneeFilter != 0 && t.assignee_id != assigneeFilter) return false;
+        const std::string words = t.code + " " + t.title + " " + t.labels_csv + " " + t.assignee_name;
+        return inSprint(t) && lyn::lower(words).find(lyn::lower(lyn::trim(search))) != std::string::npos;
+    };
+
+    auto refreshAll = [&] {
+        board = load_kanban_board(projCode);
+        metrics = fetch_project_metrics(projCode);
+    };
+    auto endDrag = [&] {
+        dragId = 0;
+        dropColId = 0;
+        dropBeforeId = 0;
+    };
+    auto moveTask = [&](int64_t task, int64_t column, int64_t before) {
+        if (task == 0 || column == 0) return;
+        endDrag();
+        try {
+            const auto moved = move_kanban_task(task, column, before);
+            refreshAll();
+            if (moved.wipExceeded) toast = "Moved to " + moved.columnName + " — WIP limit exceeded (" + std::to_string(moved.columnCount) + "/" + std::to_string(moved.wipLimit) + ")!";
+            else toast = "Updated card in " + moved.columnName + ".";
+        } catch (const std::exception& err) {
+            toast = err.what();
+        }
+    };
+    auto startDrag = [&](const lyn::Event& e, int64_t task) {
+        dragId = task;
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", std::to_string(task));
+    };
+    auto dragOver = [&](const lyn::Event& e, int64_t column, int64_t before) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (dropColId != column) dropColId = column;
+        if (dropBeforeId != before) dropBeforeId = before;
+    };
+    auto dropOn = [&](const lyn::Event& e, int64_t column, int64_t before) {
+        e.preventDefault();
+        e.stopPropagation();
+        const int64_t task = dragId > 0 ? dragId : lyn::toInt(e.dataTransfer.getData("text/plain"));
+        moveTask(task, column, before);
+    };
+
+    auto openQuickAdd = [&](int64_t column) {
+        quickColId = column;
+        quickTitle = "";
+    };
+    auto submitQuickAdd = [&](const lyn::Event& e) {
+        e.preventDefault();
+        if (lyn::trim(quickTitle).empty() || quickColId == 0) return;
+        try {
+            const auto created = quick_create_task(projId, quickColId, quickTitle, activeSprintId);
+            quickTitle = "";
+            quickColId = 0;
+            refreshAll();
+            toast = "Created " + created.code + ".";
+        } catch (const std::exception& err) {
+            toast = err.what();
+        }
+    };
+
+    auto openDrawer = [&](int64_t task) {
+        try {
+            detail = get_task_detail(task);
+            newCheckText = "";
+            newCommentText = "";
+            detailErr = "";
+            upMsg = "";
+            drawerOpen = true;
+        } catch (const std::exception& err) {
+            toast = err.what();
+        }
+    };
+    auto closeDrawer = [&] {
+        drawerOpen = false;
+        detailErr = "";
+    };
+    auto submitDetail = [&](const lyn::Event& e) {
+        e.preventDefault();
+        detailSaving = true;
+        detailErr = "";
+        try {
+            save_task_detail(detail.id, detail.title, detail.description, detail.column_id, detail.sprint_id, detail.priority,
+                             detail.type, detail.story_points, detail.assignee_id, detail.due_date, detail.labels);
+            refreshAll();
+            toast = "Saved " + detail.code + ".";
+            drawerOpen = false;
+        } catch (const std::exception& err) {
+            detailErr = err.what();
+        }
+        detailSaving = false;
+    };
+    auto removeTask = [&] {
+        try {
+            delete_kanban_task(detail.id);
+            refreshAll();
+            toast = "Deleted " + detail.code + ".";
+            drawerOpen = false;
+        } catch (const std::exception& err) {
+            detailErr = err.what();
+        }
+    };
+    auto submitChecklist = [&](const lyn::Event& e) {
+        e.preventDefault();
+        if (lyn::trim(newCheckText).empty()) return;
+        try {
+            detail.checklist = add_checklist_item(detail.id, newCheckText);
+            newCheckText = "";
+            refreshAll();
+        } catch (const std::exception& err) {
+            detailErr = err.what();
+        }
+    };
+    auto toggleCheck = [&](int index) {
+        try {
+            detail.checklist = toggle_checklist_item(detail.id, index);
+            refreshAll();
+        } catch (const std::exception& err) {
+            detailErr = err.what();
+        }
+    };
+    auto submitComment = [&](const lyn::Event& e) {
+        e.preventDefault();
+        if (lyn::trim(newCommentText).empty()) return;
+        try {
+            detail.comments = add_task_comment(detail.id, newCommentText);
+            newCommentText = "";
+            refreshAll();
+        } catch (const std::exception& err) {
+            detailErr = err.what();
+        }
+    };
+    auto uploadFile = [&](lyn::Event& e) {
+        if (e.target.files.empty()) return;
+        upBusy = true;
+        upMsg = "";
+        detailErr = "";
+        try {
+            const auto file = lyn::upload("/api/tasks/" + std::to_string(detail.id) + "/attachments", e.target.files[0]);
+            upMsg = "Uploaded " + file.str("file_name") + " (100%)";
+            detail.attachments = get_task_detail(detail.id).attachments;
+            refreshAll();
+        } catch (const std::exception& err) {
+            detailErr = err.what();
+        }
+        e.target.value = "";
+        upBusy = false;
+    };
+
+    auto openColModal = [&](int64_t id, const std::string& name, const std::string& color, int64_t wip) {
+        colEditId = id;
+        colEditName = name;
+        colEditColor = color;
+        colEditWip = wip;
+        colErr = "";
+        colModalOpen = true;
+    };
+    auto submitColumn = [&](const lyn::Event& e) {
+        e.preventDefault();
+        colErr = "";
+        try {
+            save_board_column(projId, colEditId, colEditName, colEditColor, colEditWip);
+            refreshAll();
+            toast = colEditId > 0 ? "Column updated." : "Column added to board.";
+            colModalOpen = false;
+        } catch (const std::exception& err) {
+            colErr = err.what();
+        }
+    };
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="row-gap">
+                        <span class="proj-key-badge" style={"background:" + project.color}>{projCode}</span>
+                        <h1>{project.name}</h1>
+                    </div>
+                    <p class="muted">
+                        Drag cards across columns or drop onto any card to reorder · Native C++20 SSR + Fine-Grained Islands
+                    </p>
+                </div>
+
+                <div class="head-actions">
+                    {canManageColumns && (
+                        <button type="button" class="btn btn-ghost" onClick={[&] { openColModal(0, "", "#6366f1", 0); }}>
+                            + Add Column
+                        </button>
+                    )}
+                    {canCreateTasks && (
+                        <button
+                            type="button"
+                            class="btn btn-primary"
+                            onClick={[&] { if (!board.columns.empty()) openQuickAdd(board.columns[board.columns.size() > 1 ? 1 : 0].id); }}
+                        >
+                            + New Task
+                        </button>
+                    )}
+                </div>
+            </header>
+
+            <section class="kpi-strip">
+                <div class="kpi-card">
+                    <div class="kpi-label">Open Tasks</div>
+                    <div class="kpi-val">{metrics.openTasks}</div>
+                    <div class="kpi-sub">{metrics.doneTasks} completed · {metrics.totalTasks} total</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Sprint Completion</div>
+                    <div class="kpi-val">{metrics.completionPct}%</div>
+                    <div class="kpi-sub">{metrics.donePoints} / {metrics.totalPoints} story points</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Unassigned</div>
+                    <div class={metrics.unassignedTasks > 0 ? "kpi-val text-warn" : "kpi-val"}>{metrics.unassignedTasks}</div>
+                    <div class="kpi-sub">Balance on Sprints page</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Alerts (WIP / Overdue)</div>
+                    <div class={metrics.wipAlerts + metrics.overdueTasks > 0 ? "kpi-val text-danger" : "kpi-val"}>
+                        {metrics.wipAlerts + metrics.overdueTasks}
+                    </div>
+                    <div class="kpi-sub">{metrics.wipAlerts} WIP · {metrics.overdueTasks} overdue</div>
+                </div>
+            </section>
+
+            <section class="toolbar">
+                <div class="filter-group">
+                    <button type="button" class={priorityFilter == "ALL" ? "chip active" : "chip"} onClick={[&] { priorityFilter = "ALL"; }}>
+                        All Priorities
+                    </button>
+                    {priorities.map([&](const std::string& pr) {
+                        return (
+                            <button key={pr} type="button" class={priorityFilter == pr ? "chip active" : "chip"} onClick={[&] { priorityFilter = pr; }}>
+                                {lyn::upper(pr.substr(0, 1)) + pr.substr(1)}
+                            </button>
+                        );
+                    })}
+                </div>
+
+                <div class="toolbar-right">
+                    <select class="compact-select" value={sprintFilter} onChange={[&](const lyn::Event& e) { sprintFilter = e.target.value; }}>
+                        <option value="ALL">All Sprints &amp; Backlog</option>
+                        <option value="active">Active Sprint Only</option>
+                        <option value="backlog">Backlog Only</option>
+                        {board.sprints.map([&](const Sprint& sp) { return <option key={sp.id} value={sp.id}>{sp.name}</option>; })}
+                    </select>
+
+                    <select class="compact-select" value={assigneeFilter} onChange={[&](const lyn::Event& e) { assigneeFilter = lyn::toInt(e.target.value); }}>
+                        <option value="0">All Assignees</option>
+                        {board.users.map([&](const Account& u) { return <option key={u.id} value={u.id}>{u.name}</option>; })}
+                    </select>
+
+                    <input
+                        type="search"
+                        class="search-input"
+                        placeholder="Search code, title, label..."
+                        value={search}
+                        onInput={[&](const lyn::Event& e) { search = e.target.value; }}
+                    />
+                </div>
+            </section>
+
+            <section class="kanban-board">
+                {board.columns.map([&](const Column& col) {
+                    const auto all = lyn::filter(board.tasks, [&](const TaskCard& t) { return t.column_id == col.id; });
+                    const auto cards = lyn::filter(all, [&](const TaskCard& t) { return isShown(t); });
+                    const int64_t shown = static_cast<int64_t>(cards.size());
+                    const bool isFull = col.wip_limit > 0 && static_cast<int64_t>(all.size()) > col.wip_limit;
+                    const std::string target = dropColId == col.id && dragId > 0 ? " drop-target" : "";
+                    const std::string exceeded = col.wip_limit > 0 && shown > col.wip_limit ? " wip-exceeded" : "";
+                    return (
+                        <div
+                            key={col.id}
+                            data-col-id={col.id}
+                            class={"kanban-col" + target + exceeded}
+                            onDragOver={[&](const lyn::Event& e) { dragOver(e, col.id, 0); }}
+                            onDrop={[&](const lyn::Event& e) { dropOn(e, col.id, 0); }}
+                        >
+                            <div class="col-head">
+                                <div class="row-gap">
+                                    <span class="dot" style={"background:" + col.color}></span>
+                                    <h2 class="col-title">{col.name}</h2>
+                                    <span class={isFull ? "col-count wip-warn" : "col-count"}>
+                                        {shown}{col.wip_limit > 0 ? "/" + std::to_string(col.wip_limit) : ""}
+                                    </span>
+                                </div>
+                                <div class="row-gap">
+                                    {canManageColumns &&
+                                        <button
+                                            type="button"
+                                            class="icon-btn"
+                                            title="Edit column & WIP limit"
+                                            onClick={[&] { openColModal(col.id, col.name, col.color, col.wip_limit); }}
+                                        >
+                                            ✎
+                                        </button>}
+                                    {canCreateTasks &&
+                                        <button type="button" class="icon-btn" title="Quick-add task" onClick={[&] { openQuickAdd(col.id); }}>
+                                            +
+                                        </button>}
+                                </div>
+                            </div>
+
+                            {quickColId == col.id &&
+                                <form class="quick-form" onSubmit={submitQuickAdd}>
+                                    <input
+                                        type="text"
+                                        class="quick-input"
+                                        placeholder="Task title (Enter to add)..."
+                                        value={quickTitle}
+                                        onInput={[&](const lyn::Event& e) { quickTitle = e.target.value; }}
+                                        required
+                                    />
+                                    <div class="row-gap">
+                                        <button type="submit" class="btn btn-sm btn-primary">Add</button>
+                                        <button type="button" class="btn btn-sm btn-ghost" onClick={[&] { quickColId = 0; }}>Cancel</button>
+                                    </div>
+                                </form>}
+
+                            <div class="col-cards">
+                                {cards.empty() && <div class="empty-col">Drop task here</div>}
+
+                                {cards.map([&](const TaskCard& task) {
+                                    const std::string dragging = dragId == task.id ? " dragging" : "";
+                                    const std::string dropBefore = dropBeforeId == task.id && dragId != task.id ? " drop-before" : "";
+                                    return (
+                                        <article
+                                            key={task.id}
+                                            data-task-id={task.id}
+                                            draggable="true"
+                                            class={"task-card prio-border-" + task.priority + dragging + dropBefore}
+                                            onDragStart={[&](const lyn::Event& e) { startDrag(e, task.id); }}
+                                            onDragOver={[&](const lyn::Event& e) { dragOver(e, col.id, task.id); }}
+                                            onDrop={[&](const lyn::Event& e) { dropOn(e, col.id, task.id); }}
+                                            onDragEnd={endDrag}
+                                            onClick={[&] { openDrawer(task.id); }}
+                                        >
+                                            <div class="card-top">
+                                                <span class="task-code">{task.code}</span>
+                                                <div class="row-gap">
+                                                    <span class={"type-pill type-" + task.type}>{lyn::upper(task.type)}</span>
+                                                    <span class="pts-pill">{task.story_points}pt</span>
+                                                </div>
+                                            </div>
+
+                                            <h3 class="card-title">{task.title}</h3>
+
+                                            {!task.labels.empty() &&
+                                                <div class="label-row">
+                                                    {lyn::slice(task.labels, 0, 3).map([&](const std::string& label) { return <span key={label} class="label-chip">{label}</span>; })}
+                                                </div>}
+
+                                            <div class="card-foot">
+                                                <div class="card-meta">
+                                                    <span class={"prio-dot prio-" + task.priority} title={task.priority}></span>
+                                                    {task.check_total > 0 &&
+                                                        <span class={task.check_done == task.check_total ? "meta-tag meta-done" : "meta-tag"}>
+                                                            ☑ {task.check_done}/{task.check_total}
+                                                        </span>}
+                                                    {task.comments_count > 0 && <span class="meta-tag">💬 {task.comments_count}</span>}
+                                                    {task.attachments_count > 0 && <span class="meta-tag">📎 {task.attachments_count}</span>}
+                                                    {!task.due_date.empty() &&
+                                                        <span class={task.is_overdue && !col.is_done ? "meta-tag meta-overdue" : "meta-tag"}>
+                                                            📅 {task.due_short}
+                                                        </span>}
+                                                </div>
+
+                                                <div class="card-controls">
+                                                    {col.prev_col_id > 0 &&
+                                                        <button
+                                                            type="button"
+                                                            class="move-btn"
+                                                            title="Move to previous column"
+                                                            onClick={[&](const lyn::Event& e) {
+                                                                e.stopPropagation();
+                                                                moveTask(task.id, col.prev_col_id, 0);
+                                                            }}
+                                                        >
+                                                            ←
+                                                        </button>}
+                                                    {col.next_col_id > 0 &&
+                                                        <button
+                                                            type="button"
+                                                            class="move-btn"
+                                                            title="Move to next column"
+                                                            onClick={[&](const lyn::Event& e) {
+                                                                e.stopPropagation();
+                                                                moveTask(task.id, col.next_col_id, 0);
+                                                            }}
+                                                        >
+                                                            →
+                                                        </button>}
+                                                    <span class="mini-avatar" style={"background:" + task.assignee_color} title={task.assignee_name}>
+                                                        {task.assignee_initials}
+                                                    </span>
+                                                </div>
+                                            </div>
+                                        </article>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    );
+                })}
+            </section>
+
+            {drawerOpen && (
+                <div class="drawer-backdrop" style="z-index: 2000" onClick={closeDrawer}>
+                    <div class="drawer-panel" role="dialog" aria-modal="true" onClick={[](const lyn::Event& e) { e.stopPropagation(); }}>
+                        <div class="drawer-head">
+                            <div class="row-gap">
+                                <span class="proj-key-badge" style={"background:" + project.color}>{detail.code}</span>
+                                <h2>Edit Task</h2>
+                            </div>
+                            <button type="button" class="icon-btn" onClick={closeDrawer}>×</button>
+                        </div>
+
+                        <div class="drawer-body">
+                            <form class="stack" onSubmit={submitDetail}>
+                                <label class="field">
+                                    <span>Title</span>
+                                    <input type="text" value={detail.title} onInput={[&](const lyn::Event& e) { detail.title = e.target.value; }} required />
+                                </label>
+
+                                <label class="field">
+                                    <span>Description</span>
+                                    <textarea rows="3" value={detail.description} onInput={[&](const lyn::Event& e) { detail.description = e.target.value; }}></textarea>
+                                </label>
+
+                                <div class="form-grid-2">
+                                    <label class="field">
+                                        <span>Column</span>
+                                        <select value={detail.column_id} onChange={[&](const lyn::Event& e) { detail.column_id = lyn::toInt(e.target.value); }}>
+                                            {board.columns.map([&](const Column& c) { return <option key={c.id} value={c.id}>{c.name}</option>; })}
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>Sprint</span>
+                                        <select value={detail.sprint_id} onChange={[&](const lyn::Event& e) { detail.sprint_id = lyn::toInt(e.target.value); }}>
+                                            <option value="0">Backlog (Unscheduled)</option>
+                                            {board.sprints.map([&](const Sprint& sp) { return <option key={sp.id} value={sp.id}>{sp.name}</option>; })}
+                                        </select>
+                                    </label>
+                                </div>
+
+                                <div class="form-grid-3">
+                                    <label class="field">
+                                        <span>Priority</span>
+                                        <select value={detail.priority} onChange={[&](const lyn::Event& e) { detail.priority = e.target.value; }}>
+                                            <option value="urgent">Urgent</option>
+                                            <option value="high">High</option>
+                                            <option value="medium">Medium</option>
+                                            <option value="low">Low</option>
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>Type</span>
+                                        <select value={detail.type} onChange={[&](const lyn::Event& e) { detail.type = e.target.value; }}>
+                                            <option value="feature">Feature</option>
+                                            <option value="bug">Bug</option>
+                                            <option value="chore">Chore</option>
+                                            <option value="spike">Spike</option>
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>Points</span>
+                                        <input type="number" min="0" max="40" value={detail.story_points} onInput={[&](const lyn::Event& e) { detail.story_points = lyn::toInt(e.target.value); }} />
+                                    </label>
+                                </div>
+
+                                <div class="form-grid-2">
+                                    <label class="field">
+                                        <span>Assignee</span>
+                                        <select value={detail.assignee_id} onChange={[&](const lyn::Event& e) { detail.assignee_id = lyn::toInt(e.target.value); }}>
+                                            <option value="0">Unassigned</option>
+                                            {board.users.map([&](const Account& u) { return <option key={u.id} value={u.id}>{u.name}</option>; })}
+                                        </select>
+                                    </label>
+                                    <label class="field">
+                                        <span>Due Date</span>
+                                        <input type="date" value={detail.due_date} onInput={[&](const lyn::Event& e) { detail.due_date = e.target.value; }} />
+                                    </label>
+                                </div>
+
+                                <label class="field">
+                                    <span>Labels (comma-separated)</span>
+                                    <input type="text" value={detail.labels} onInput={[&](const lyn::Event& e) { detail.labels = e.target.value; }} placeholder="kanban, backend, ux" />
+                                </label>
+
+                                {!detailErr.empty() && <div class="alert alert-danger">{detailErr}</div>}
+
+                                <div class="row-between">
+                                    {canDeleteTasks ? <button type="button" class="btn btn-sm btn-danger" onClick={removeTask}>Delete Task</button> : <span></span>}
+                                    {canEditTasks && (
+                                        <button type="submit" class="btn btn-primary" disabled={detailSaving}>
+                                            {detailSaving ? "Saving..." : "Save Changes"}
+                                        </button>
+                                    )}
+                                </div>
+                            </form>
+
+                            <hr class="sep" />
+
+                            <section class="drawer-section">
+                                <h3>Subtask Checklist ({detail.checklist.size()})</h3>
+                                <div class="checklist">
+                                    {detail.checklist.map([&](const CheckItem& item, int index) {
+                                        return (
+                                            <label key={index} class={item.done ? "check-row done" : "check-row"}>
+                                                <input type="checkbox" checked={item.done} onChange={[&] { toggleCheck(index); }} />
+                                                <span>{item.text}</span>
+                                            </label>
+                                        );
+                                    })}
+                                </div>
+                                <form class="inline-form" onSubmit={submitChecklist}>
+                                    <input type="text" placeholder="Add subtask..." value={newCheckText} onInput={[&](const lyn::Event& e) { newCheckText = e.target.value; }} />
+                                    <button type="submit" class="btn btn-sm btn-ghost">Add</button>
+                                </form>
+                            </section>
+
+                            <hr class="sep" />
+
+                            <section class="drawer-section">
+                                <div class="row-between">
+                                    <h3>Attachments ({detail.attachments.size()})</h3>
+                                    <span class="small muted">Multipart upload + H-11 MIME sniffing</span>
+                                </div>
+                                <div class="upload-box">
+                                    <input type="file" onChange={uploadFile} disabled={upBusy} />
+                                    {!upMsg.empty() && <div class="small ok-text">{upMsg}</div>}
+                                </div>
+                                {detail.attachments.empty() ? <div class="small muted">No files attached yet.</div> : (
+                                    <div class="att-list">
+                                        {detail.attachments.map([&](const Attachment& file) {
+                                            return (
+                                                <a key={file.id} href={file.download_url} class="att-item" data-reload>
+                                                    <span>📎 {file.file_name}</span>
+                                                    <span class="small muted">{file.size_kb} KB</span>
+                                                </a>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </section>
+
+                            <hr class="sep" />
+
+                            <section class="drawer-section">
+                                <h3>Discussion ({detail.comments.size()})</h3>
+                                <div class="comment-list">
+                                    {detail.comments.map([&](const Comment& c) {
+                                        return (
+                                            <div key={c.id} class="comment-card">
+                                                <div class="row-between small">
+                                                    <strong>{c.author}</strong>
+                                                    <span class="muted">{c.at}</span>
+                                                </div>
+                                                <p>{c.body}</p>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                                <form class="inline-form" onSubmit={submitComment}>
+                                    <input type="text" placeholder="Write a comment..." value={newCommentText} onInput={[&](const lyn::Event& e) { newCommentText = e.target.value; }} />
+                                    <button type="submit" class="btn btn-sm btn-primary">Post</button>
+                                </form>
+                            </section>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {colModalOpen && (
+                <div class="modal-backdrop" style="z-index: 2100" onClick={[&] { colModalOpen = false; }}>
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={[](const lyn::Event& e) { e.stopPropagation(); }}>
+                        <div class="modal-head">
+                            <h2>{colEditId > 0 ? "Edit Column" : "Add Board Column"}</h2>
+                            <button type="button" class="icon-btn" onClick={[&] { colModalOpen = false; }}>×</button>
+                        </div>
+                        <form class="stack" onSubmit={submitColumn}>
+                            <label class="field">
+                                <span>Column Name</span>
+                                <input type="text" value={colEditName} onInput={[&](const lyn::Event& e) { colEditName = e.target.value; }} placeholder="e.g. QA Testing" required />
+                            </label>
+                            <div class="form-grid-2">
+                                <label class="field">
+                                    <span>Accent Color</span>
+                                    <input type="color" value={colEditColor} onInput={[&](const lyn::Event& e) { colEditColor = e.target.value; }} />
+                                </label>
+                                <label class="field">
+                                    <span>WIP Limit (0 = unlimited)</span>
+                                    <input type="number" min="0" max="50" value={colEditWip} onInput={[&](const lyn::Event& e) { colEditWip = lyn::toInt(e.target.value); }} />
+                                </label>
+                            </div>
+                            {!colErr.empty() && <div class="alert alert-danger">{colErr}</div>}
+                            <div class="row-between">
+                                <button type="button" class="btn btn-ghost" onClick={[&] { colModalOpen = false; }}>Cancel</button>
+                                <button type="submit" class="btn btn-primary">{colEditId > 0 ? "Save Column" : "Create Column"}</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}
+
+}

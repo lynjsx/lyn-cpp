@@ -1,0 +1,67 @@
+#include "kanban.hpp"
+
+#include <format>
+#include <string>
+
+using namespace kanban::actions;
+using namespace kanban::components;
+
+namespace kanban::pages {
+
+// @Route("/jobs/{jobId}")
+lyn::Node Jobs() {
+    if (!currentUser()) {
+        lyn::Page::redirect("/login");
+        return {};
+    }
+    const int64_t jobId = lyn::toInt(lyn::request().param("jobId"));
+    if (!lyn::Queue::get(jobId)) {
+        lyn::Page::notFound();
+        return {};
+    }
+    lyn::Page::title(std::format("Job #{} — SprintFlow", jobId));
+    auto working = lyn::state(false);
+    auto workStatus = lyn::state("idle");
+    auto workErr = lyn::state("");
+
+    auto tickWorker = [&] {
+        working = true;
+        workErr = "";
+        try {
+            const auto done = process_kanban_jobs(3);
+            workStatus = "processed " + std::to_string(done.processed) + " job(s)";
+        } catch (const std::exception& err) {
+            workErr = err.what();
+        }
+        working = false;
+    };
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <h1>Background Job Monitor</h1>
+                    <p class="muted">Real-time progress streamed via <code>live("job:{jobId}")</code></p>
+                </div>
+                <div class="head-actions">
+                    <a href="/" class="btn btn-ghost">← Kanban Board</a>
+                    <a href="/insights" class="btn btn-primary">Insights</a>
+                </div>
+            </header>
+
+            <JobProgressBar jobId={jobId} label={"Durable Queue Job"} />
+
+            <div class="panel">
+                <div class="row-between">
+                    <span class="small muted">Worker status: {working ? "Processing..." : workStatus}</span>
+                    <button type="button" class="btn btn-sm btn-ghost" onClick={tickWorker} disabled={working}>
+                        ↻ Tick Dev Worker
+                    </button>
+                </div>
+                {!workErr.empty() && <div class="alert alert-danger">{workErr}</div>}
+            </div>
+        </div>
+    );
+}
+
+}

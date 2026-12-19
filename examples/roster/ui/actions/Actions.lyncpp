@@ -1,0 +1,177 @@
+#include "roster.hpp"
+
+#include <algorithm>
+
+namespace roster::actions {
+
+// @Permission("roster.view")
+int64_t pending_approvals_count() { return pending_requests(); }
+
+// Signs in without a password, so it works only while developing
+// @Public @RateLimit(60, 60)
+Employee switch_persona(int64_t emp_id) {
+    if (!lyn::isDev()) throw lyn::RpcError("Not found", 404);
+    return sign_in_as(emp_id);
+}
+
+// @Public @RateLimit(30, 60)
+Employee sign_in_employee(const std::string& email, const std::string& password) { return sign_in(email, password); }
+
+// @Public
+bool sign_out_employee() {
+    sign_out();
+    return true;
+}
+
+/* ---- the week ---- */
+
+// @Permission("roster.view")
+Week list_week_roster(const std::string& week_date = "") { return week(week_date); }
+
+// @Permission("roster.manage")
+Conflicts preview_shift_conflicts(int64_t emp_id, const std::string& work_date, const std::string& start_time,
+                                  const std::string& end_time, int64_t break_mins, int64_t ignore_id) {
+    return conflicts({.id = ignore_id, .employee_id = emp_id, .work_date = work_date, .start_time = start_time,
+                      .end_time = end_time, .break_mins = break_mins});
+}
+
+// @Permission("roster.manage")
+SavedShift save_shift(int64_t shift_id, int64_t emp_id, int64_t dept_id, const std::string& work_date,
+                      const std::string& start_time, const std::string& end_time, int64_t break_mins,
+                      const std::string& shift_type, const std::string& status, const std::string& notes) {
+    return store_shift({shift_id, emp_id, dept_id, work_date, start_time, end_time, break_mins, shift_type, status, notes});
+}
+
+// @Permission("roster.manage")
+bool delete_shift(int64_t shift_id) {
+    remove_shift(shift_id);
+    return true;
+}
+
+// @Permission("roster.manage")
+int64_t publish_week(const std::string& week_date = "") { return publish(week_date); }
+
+// @Permission("roster.manage")
+CopiedWeek copy_previous_week(const std::string& week_date = "") { return copy_week_before(week_date); }
+
+// @Permission("roster.view")
+bool claim_open_shift(int64_t shift_id) {
+    claim(shift_id);
+    return true;
+}
+
+/* ---- swaps and time off ---- */
+
+// @Permission("roster.view")
+Requests list_requests() { return requests(); }
+
+// @Permission("roster.view")
+bool create_swap_request(int64_t shift_id, int64_t target_id, const std::string& reason) {
+    ask_swap(shift_id, target_id, reason);
+    return true;
+}
+
+// @Permission("roster.approve")
+bool review_swap(int64_t swap_id, const std::string& decision) {
+    decide_swap(swap_id, decision);
+    return true;
+}
+
+// @Permission("roster.view")
+bool create_time_off(const std::string& start_date, const std::string& end_date, const std::string& type, const std::string& reason) {
+    ask_time_off(start_date, end_date, type, reason);
+    return true;
+}
+
+// @Permission("roster.approve")
+bool review_time_off(int64_t off_id, const std::string& decision) {
+    decide_time_off(off_id, decision);
+    return true;
+}
+
+/* ---- staff ---- */
+
+// @Permission("roster.view")
+Directory list_staff_directory() { return directory(); }
+
+// @Permission("staff.manage")
+SavedEmployee save_employee(int64_t id, const std::string& name, const std::string& email, int64_t dept_id,
+                            const std::string& role, const std::string& title, double rate, int64_t max_hours,
+                            const std::string& skills) {
+    return {store_employee({id, name, email, dept_id, role, title, rate, max_hours, skills})};
+}
+
+// @Permission("staff.manage")
+bool toggle_employee_active(int64_t id) { return switch_employee(id); }
+
+/* ---- budget, payroll and jobs ---- */
+
+// @Permission("roster.view")
+Analytics get_analytics(const std::string& week_date = "") { return analytics(week_date); }
+
+// @Permission("roster.manage")
+QueuedJob dispatch_auto_schedule(const std::string& week_date = "") { return queue_week_job("auto_schedule_week", week_date); }
+
+// @Permission("payroll.export")
+QueuedJob dispatch_payroll_export(const std::string& week_date = "") { return queue_week_job("export_payroll_csv", week_date); }
+
+// The worker of the server takes waiting jobs by itself; this doesn't wait for it
+// @Permission("roster.manage")
+Processed process_queued_jobs(int64_t max_jobs) {
+    return {lyn::Queue::work(static_cast<int>(std::clamp<int64_t>(max_jobs, 1, 10)))};
+}
+
+// The job while it runs and after; an empty object when it isn't yours
+// @Auth
+lyn::Json get_roster_job(int64_t job_id) {
+    const lyn::Json job = lyn::Queue::get(job_id);
+    return job ? job : lyn::Json::object();
+}
+
+// @Job("auto_schedule_week")
+AutoSchedule job_auto_schedule_week(const lyn::Job& job) { return auto_schedule(job); }
+
+// @Job("export_payroll_csv")
+PayrollExport job_export_payroll_csv(const lyn::Job& job) { return export_payroll(job); }
+
+/* ---- addresses for other programs ---- */
+
+// @Endpoint("GET", "/api/health")
+// @Admin(group="Operations", type="stats", title="Roster Health", description="Live department, staff, and shift counts", order=1)
+lyn::Json api_roster_health() {
+    return lyn::Json::object({
+        {"ok", true},
+        {"app", "ShiftGrid (Lyn-C++)"},
+        {"departments", lyn::Db::scalarInt("SELECT COUNT(*) FROM departments")},
+        {"employees", lyn::Db::scalarInt("SELECT COUNT(*) FROM employees")},
+        {"shifts", lyn::Db::scalarInt("SELECT COUNT(*) FROM shifts")},
+    });
+}
+
+// @Endpoint("GET", "/api/holidays")
+std::vector<Holiday> api_holidays(const lyn::Request& request) {
+    return holidays(static_cast<int>(lyn::toInt(request.query("year"), 2026)), request.query("country", "US"));
+}
+
+// @Permission("roster.view")
+// @Endpoint("GET", "/api/roster/forecast")
+// @Admin(group="Operations", type="stats", title="Weekly Forecast", description="Labor cost, hours, and open shifts", order=2)
+Summary api_roster_forecast(const lyn::Request& request) { return week(request.query("week")).summary; }
+
+// @Permission("admin.access")
+// @Admin(group="Staffing", type="table", title="Employees Directory", description="All roster employees and pay rates", order=1)
+// @Endpoint("GET", "/api/admin/employees")
+std::vector<Employee> admin_employees() { return accounts(); }
+
+// @Permission("payroll.export")
+// @Endpoint("GET", "/api/payroll/{jobId}/download")
+lyn::Response api_download_payroll(const lyn::Request& request) {
+    const lyn::Json job = lyn::Queue::get(lyn::toInt(request.param("jobId")));
+    if (job.str("status") != "completed") throw lyn::RpcError("Export job not ready.", 404);
+    const std::string path = job["result"].str("storagePath");
+    const auto        csv = path.empty() ? std::nullopt : lyn::Storage::get(path);
+    if (!csv) throw lyn::RpcError("CSV missing.", 404);
+    return {200, "text/csv; charset=utf-8", *csv, {}};
+}
+
+}

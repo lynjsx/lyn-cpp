@@ -1,0 +1,174 @@
+#include "kanban.hpp"
+
+#include <format>
+#include <string>
+
+using namespace kanban::actions;
+using namespace kanban::components;
+
+namespace kanban::pages {
+
+// @Route("/insights")
+lyn::Node InsightsPage() {
+    if (!currentUser()) {
+        lyn::Page::redirect("/login");
+        return {};
+    }
+    const auto first = loadInsights(lyn::request().query("project"));
+    const Project project = first.project.value_or(Project{});
+    const int64_t projId = project.id;
+    const std::string projCode = project.code;
+    const bool canExport = lyn::can("insights.export_csv");
+    const bool canCron = lyn::can("insights.run_cron");
+    lyn::Page::title(std::format("Insights & Cron · {} — SprintFlow", projCode));
+
+    auto data = lyn::live("activities", first, load_insights, lyn::Json::array({projCode}));
+    auto toast = lyn::context("toast", "");
+    auto expBusy = lyn::state(false);
+    auto expJobId = lyn::state(int64_t{0});
+    auto expErr = lyn::state("");
+
+    auto doExport = [&] {
+        expBusy = true;
+        expErr = "";
+        try {
+            expJobId = dispatch_project_export(projId).jobId;
+            data = load_insights(projCode);
+            toast = "CSV export job #" + std::to_string(expJobId) + " completed!";
+        } catch (const std::exception& err) {
+            expErr = err.what();
+        }
+        expBusy = false;
+    };
+    auto runCron = [&] {
+        try {
+            const auto done = trigger_scheduled_tasks();
+            data = load_insights(projCode);
+            toast = "Ran scheduled tasks: " + lyn::join(done.ran);
+        } catch (const std::exception& err) {
+            toast = err.what();
+        }
+    };
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="row-gap">
+                        <span class="proj-key-badge" style={"background:" + project.color}>{projCode}</span>
+                        <h1>Insights, Queue Exports &amp; Cron</h1>
+                    </div>
+                    <p class="muted">Live task distribution, durable CSV exports, scheduled cron tasks &amp; audit stream</p>
+                </div>
+                <div class="head-actions">
+                    {data.projects.map([&](const ProjectLink& pr) {
+                        return (
+                            <a key={pr.id} href={"/insights?project=" + lyn::urlEncode(pr.code)} class={pr.code == projCode ? "chip active" : "chip"}>
+                                {pr.code}
+                            </a>
+                        );
+                    })}
+                    {canExport && (
+                        <button type="button" class="btn btn-primary" onClick={doExport} disabled={expBusy}>
+                            {expBusy ? "Exporting CSV..." : "⤓ Export Project CSV (Queue)"}
+                        </button>
+                    )}
+                </div>
+            </header>
+
+            {expJobId > 0 && (
+                <div class="alert alert-ok row-between">
+                    <span>CSV export job <strong>#{expJobId}</strong> completed!</span>
+                    <div class="row-gap">
+                        <a href={"/api/exports/" + std::to_string(expJobId) + "/download"} class="btn btn-sm btn-primary" data-reload>Download CSV</a>
+                        <a href={"/jobs/" + std::to_string(expJobId)} class="btn btn-sm btn-ghost">Job Monitor →</a>
+                    </div>
+                </div>
+            )}
+            {!expErr.empty() && <div class="alert alert-danger">{expErr}</div>}
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Priority Breakdown</h2>
+                    <div class="bar-list">
+                        {data.priorityBars.map([&](const PriorityBar& bar) {
+                            return (
+                                <div key={bar.key} class="bar-row">
+                                    <div class="row-between small">
+                                        <strong>{bar.label}</strong>
+                                        <span>{bar.count}</span>
+                                    </div>
+                                    <div class="progress-track">
+                                        <div class={"progress-fill prio-bg-" + bar.key} style={"width:" + std::to_string(bar.pct) + "%"}></div>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+
+                <section class="panel">
+                    <div class="row-between">
+                        <h2>Scheduled Cron Tasks</h2>
+                        {canCron && <button type="button" class="btn btn-sm btn-ghost" onClick={runCron}>▶ Run Now</button>}
+                    </div>
+                    <p class="small muted">Registered via <code>@Scheduled</code></p>
+                    <div class="cron-list">
+                        {data.scheduledTasks.map([&](const CronTask& task) {
+                            return (
+                                <div key={task.name} class="cron-row">
+                                    <div class="row-between">
+                                        <strong>{task.name}</strong>
+                                        <code class="cron-expr">{task.expression}</code>
+                                    </div>
+                                    <div class="small muted">{task.description} · Next: {task.nextRun}</div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+            </div>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Live Activity Stream</h2>
+                    <div class="activity-list">
+                        {data.activities.map([&](const Activity& a) {
+                            return (
+                                <div key={a.id} class="activity-row">
+                                    <div>
+                                        <strong>{a.actor}</strong> · {a.summary}
+                                    </div>
+                                    <span class="small muted">{a.at}</span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+
+                <section class="panel">
+                    <h2>Recent Background Jobs</h2>
+                    {data.recentJobs.empty() ? (
+                        <p class="small muted">No background jobs dispatched yet. Click "Export Project CSV" above or "Auto-Balance" on Sprints.</p>
+                    ) : (
+                        <div class="activity-list">
+                            {data.recentJobs.map([&](const JobLine& job) {
+                                return (
+                                    <div key={job.jobId} class="activity-row">
+                                        <div>
+                                            <strong>#{job.jobId}</strong> · {job.step} ({job.progress}%)
+                                        </div>
+                                        <a href={"/jobs/" + std::to_string(job.jobId)} class="btn btn-sm btn-ghost">Inspect</a>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </section>
+            </div>
+            <SizeCheck />
+        </div>
+    );
+}
+
+}

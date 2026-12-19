@@ -1,0 +1,188 @@
+#include "roster.hpp"
+
+using namespace roster::actions;
+
+namespace roster::pages {
+
+// @Route("/analytics")
+lyn::Node AnalyticsPage() {
+    const auto user = current_user();
+    if (!user) {
+        lyn::Page::redirect("/login");
+        return {};
+    }
+    const bool plans = user->plans();
+    const Analytics first = analytics(lyn::request().query("week"));
+    const std::string monday = first.week, weekLabel = first.weekLabel;
+    lyn::Page::title("Budget & Payroll · " + weekLabel + " — ShiftGrid");
+
+    auto data = lyn::live("shifts", first, get_analytics, lyn::Json::array({monday}));
+    auto toast = lyn::context("toast", "");
+    auto busy = lyn::state(false);
+    auto jobId = lyn::state(int64_t{0});
+    auto done = lyn::state(false);
+    auto error = lyn::state("");
+
+    auto exportPayroll = [&] {
+        busy = true;
+        done = false;
+        error = "";
+        try {
+            jobId = dispatch_payroll_export(monday).jobId;
+            data = get_analytics(monday);
+            toast = "Payroll export job #" + std::to_string(jobId) + " completed!";
+            done = true;
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+        busy = false;
+    };
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="week-nav">
+                        <a href={"/analytics?week=" + data.prevWeek} class="btn btn-sm btn-ghost">← Prev</a>
+                        <h1 class="week-title">Budget &amp; Payroll · {weekLabel}</h1>
+                        <a href={"/analytics?week=" + data.nextWeek} class="btn btn-sm btn-ghost">Next →</a>
+                    </div>
+                    <p class="muted">Real-time labor cost, 1.5× overtime compliance, durable CSV payroll exports &amp; audit trail</p>
+                </div>
+
+                {plans && (
+                    <button type="button" class="btn btn-primary" onClick={exportPayroll} disabled={busy}>
+                        {busy ? "Generating CSV..." : "⤓ Export Payroll CSV (Queue Job)"}
+                    </button>
+                )}
+            </header>
+
+            {done && (
+                <div class="alert alert-ok row-between">
+                    <span>Payroll export job <strong>#{jobId}</strong> completed!</span>
+                    <div class="row-gap">
+                        <a href={"/api/payroll/" + std::to_string(jobId) + "/download"} class="btn btn-sm btn-primary" data-reload>Download CSV</a>
+                        <a href={"/jobs/" + std::to_string(jobId)} class="btn btn-sm btn-ghost">View Job Monitor →</a>
+                    </div>
+                </div>
+            )}
+            {!error.empty() && <div class="alert alert-danger">{error}</div>}
+
+            <section class="kpi-strip">
+                <div class="kpi-card">
+                    <div class="kpi-label">Total Weekly Payroll</div>
+                    <div class="kpi-val">{data.summary.costFormatted}</div>
+                    <div class="kpi-sub">Regular + 1.5× Overtime</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Scheduled Hours</div>
+                    <div class="kpi-val">{data.summary.hours}h</div>
+                    <div class="kpi-sub">{data.summary.assigned} assigned shifts</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Overtime Exposure</div>
+                    <div class={data.summary.overtime > 0 ? "kpi-val text-danger" : "kpi-val"}>{data.summary.overtime}h</div>
+                    <div class="kpi-sub">{data.overtimeList.size()} employee(s) over cap</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Unfilled Shifts</div>
+                    <div class={data.summary.open > 0 ? "kpi-val text-warn" : "kpi-val"}>{data.summary.open}</div>
+                    <div class="kpi-sub">Open coverage gaps</div>
+                </div>
+            </section>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Department Budget Utilization</h2>
+                    <div class="stack">
+                        {data.departments.map([&](const DepartmentBudget& d) {
+                            const std::string fill = d.pct > 100 ? " fill-danger" : d.pct > 85 ? " fill-warn" : "";
+                            return (
+                                <div key={d.id} class="budget-row">
+                                    <div class="row-between">
+                                        <strong><span class="dot" style={"background:" + d.color}></span>{d.name} ({d.hours}h)</strong>
+                                        <span>{d.costFormatted} / {d.budgetFormatted} ({d.pct}%)</span>
+                                    </div>
+                                    <div class="progress-track">
+                                        <div class={"progress-fill" + fill} style={"width:" + std::to_string(d.bar_pct) + "%"}></div>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+
+                <section class="panel">
+                    <h2>Overtime Compliance Watchlist</h2>
+                    {data.overtimeList.empty() ? (
+                        <p class="muted">No employees exceed their weekly hour cap this week ✓</p>
+                    ) : (
+                        <table class="simple-table">
+                            <thead>
+                                <tr><th>Employee</th><th>Dept</th><th>Hours</th><th>Overtime</th><th>Cost</th></tr>
+                            </thead>
+                            <tbody>
+                                {data.overtimeList.map([&](const Overtime& o) {
+                                    return (
+                                        <tr key={o.name}>
+                                            <td><strong>{o.name}</strong></td>
+                                            <td>{o.dept_code}</td>
+                                            <td>{o.hours} / {o.cap}h</td>
+                                            <td><span class="pill pill-danger">+{o.overtime}h</span></td>
+                                            <td>{o.costFormatted}</td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    )}
+                </section>
+            </div>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Recent Durable Queue Jobs</h2>
+                    {data.jobs.empty() ? (
+                        <p class="muted">No background jobs run yet. Click "Export Payroll CSV" above or "Auto-Fill Open Shifts" on the Roster.</p>
+                    ) : (
+                        <div class="req-list">
+                            {data.jobs.map([&](const JobEntry& job) {
+                                return (
+                                    <div key={job.jobId} class="req-card row-between">
+                                        <div>
+                                            <strong>#{job.jobId} · {job.name}</strong>
+                                            <div class="small muted">{job.message}</div>
+                                        </div>
+                                        <div class="row-gap">
+                                            <span class={"pill pill-" + job.status}>{lyn::upper(job.status)} {job.progress}%</span>
+                                            <a href={"/jobs/" + std::to_string(job.jobId)} class="btn btn-sm btn-ghost">Open</a>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </section>
+
+                <section class="panel">
+                    <h2>Live Audit Trail</h2>
+                    <div class="audit-list">
+                        {data.audit.map([&](const AuditEntry& entry) {
+                            return (
+                                <div key={entry.id} class="audit-row">
+                                    <div class="row-between">
+                                        <strong>{entry.actor}</strong>
+                                        <span class="small muted">{entry.time}</span>
+                                    </div>
+                                    <div class="small">{entry.summary}</div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+            </div>
+        </div>
+    );
+}
+
+}

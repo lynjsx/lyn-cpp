@@ -1,0 +1,70 @@
+#include "coop.hpp"
+
+using namespace coop::components;
+
+namespace coop::pages {
+
+// @Route("/balances")
+lyn::Node BalancesPage() {
+    if (!page_member()) return {};
+    const Balances data = balances();
+    const Member& member = data.member;
+
+    return (
+        <Shell title={"Balance View"} subtitle={"Complete snapshot of your cooperative equity, deposits & ledger"} activePath={"/balances"}>
+            <div class="grid grid-4">
+                <div class="stat-card">
+                    <span class="stat-label">Share Capital (CBU)</span>
+                    <span class="stat-value">{member.shareCapitalFmt}</span>
+                    <span class="stat-note">Earns annual cooperative dividends</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Regular Savings</span>
+                    <span class="stat-value">{member.regularSavingsFmt}</span>
+                    <span class="stat-note">Withdrawable &amp; Coop Mart ready</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Time Deposit</span>
+                    <span class="stat-value">{member.timeDepositFmt}</span>
+                    <span class="stat-note">Fixed-term cooperative placement</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Net Member Equity</span>
+                    <span class="stat-value">{data.netEquityFmt}</span>
+                    <span class="stat-note">Total Savings minus {data.loanBalanceFmt} loans</span>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Member Account Ledger</h2>
+                        <div class="card-sub">All posted deposits, withdrawals, store purchases &amp; loan payments</div>
+                    </div>
+                    <a class="btn btn-primary btn-sm" href="/savings">Manage Savings</a>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>Date</th><th>Reference</th><th>Account</th><th>Type</th><th>Description</th><th class="num">Amount</th></tr></thead>
+                        <tbody>
+                            {data.allTxns.map([&](const LedgerEntry& t) {
+                                return (
+                                    <tr key={t.id}>
+                                        <td class="mono">{t.created_at}</td>
+                                        <td class="mono">{t.reference}</td>
+                                        <td>{t.account_type}</td>
+                                        <td><span class="badge">{t.kind}</span></td>
+                                        <td>{t.note}</td>
+                                        <td class="num">{t.amountFmt}</td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </Shell>
+    );
+}
+
+}

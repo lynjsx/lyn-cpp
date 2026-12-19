@@ -1,0 +1,15 @@
+#include <lyn/lyn.hpp>
+
+namespace app::components {
+
+// A box with a heading: <Card title="Orders">...</Card>
+lyn::Node Card(const lyn::Node& children, const std::string& title = "") {
+    return (
+        <section class="card">
+            {title.empty() ? nullptr : <h3>{title}</h3>}
+            {children}
+        </section>
+    );
+}
+
+}  // namespace app::components

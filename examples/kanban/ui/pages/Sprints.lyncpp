@@ -1,0 +1,295 @@
+#include "kanban.hpp"
+
+#include <format>
+#include <string>
+
+using namespace kanban::actions;
+
+namespace kanban::pages {
+
+// @Route("/sprints")
+lyn::Node Sprints() {
+    const auto user = currentUser();
+    if (!user) {
+        lyn::Page::redirect("/login");
+        return {};
+    }
+    const bool isLead = user->leads();
+    const auto first = loadSprints(lyn::request().query("project"));
+    const Project project = first.project.value_or(Project{});
+    const int64_t projId = project.id;
+    const std::string projCode = project.code;
+    lyn::Page::title(std::format("Sprints & Backlog · {} — SprintFlow", projCode));
+
+    auto data = lyn::live("sprints", first, load_sprints_overview, lyn::Json::array({projCode}));
+    auto toast = lyn::context("toast", "");
+
+    // What is dragged, and over which sprint: 0 is the backlog, -1 nothing
+    auto dragTaskId = lyn::state(int64_t{0});
+    auto dropSprintId = lyn::state(int64_t{-1});
+
+    auto balBusy = lyn::state(false);
+    auto balJobId = lyn::state(int64_t{0});
+    auto balErr = lyn::state("");
+
+    auto modalOpen = lyn::state(false);
+    auto sName = lyn::state("");
+    auto sGoal = lyn::state("");
+    auto sStart = lyn::state("2026-12-20");
+    auto sEnd = lyn::state("2027-01-03");
+    auto sErr = lyn::state("");
+
+    auto refresh = [&] { data = load_sprints_overview(projCode); };
+    auto endDrag = [&] {
+        dragTaskId = 0;
+        dropSprintId = -1;
+    };
+    auto startDrag = [&](const lyn::Event& e, int64_t task) {
+        dragTaskId = task;
+        e.dataTransfer.setData("text/plain", std::to_string(task));
+    };
+    auto dragOver = [&](const lyn::Event& e, int64_t sprint) {
+        e.preventDefault();
+        if (dropSprintId != sprint) dropSprintId = sprint;
+    };
+    auto moveToSprint = [&](int64_t task, int64_t sprint) {
+        endDrag();
+        if (task == 0) return;
+        try {
+            assign_task_sprint(task, sprint);
+            refresh();
+            toast = sprint > 0 ? "Task moved to sprint." : "Task returned to backlog.";
+        } catch (const std::exception& err) {
+            toast = err.what();
+        }
+    };
+    auto dropOn = [&](const lyn::Event& e, int64_t sprint) {
+        e.preventDefault();
+        const int64_t task = dragTaskId > 0 ? dragTaskId : lyn::toInt(e.dataTransfer.getData("text/plain"));
+        moveToSprint(task, sprint);
+    };
+    auto changeStatus = [&](int64_t sprint, const std::string& status) {
+        try {
+            const auto change = transition_sprint(sprint, status);
+            refresh();
+            if (change.rolledOver > 0) toast = "Sprint completed — " + std::to_string(change.rolledOver) + " unfinished task(s) rolled over.";
+            else toast = "Sprint marked " + status + ".";
+        } catch (const std::exception& err) {
+            toast = err.what();
+        }
+    };
+    auto openModal = [&] {
+        sName = "";
+        sGoal = "";
+        sErr = "";
+        modalOpen = true;
+    };
+    auto submitSprint = [&](const lyn::Event& e) {
+        e.preventDefault();
+        sErr = "";
+        try {
+            create_sprint(projId, sName, sGoal, sStart, sEnd);
+            refresh();
+            toast = "Created sprint '" + sName + "'.";
+            modalOpen = false;
+        } catch (const std::exception& err) {
+            sErr = err.what();
+        }
+    };
+    auto balance = [&] {
+        balBusy = true;
+        balErr = "";
+        try {
+            balJobId = dispatch_auto_balance(projId).jobId;
+            refresh();
+            toast = "Auto-balance job #" + std::to_string(balJobId) + " finished!";
+        } catch (const std::exception& err) {
+            balErr = err.what();
+        }
+        balBusy = false;
+    };
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="row-gap">
+                        <span class="proj-key-badge" style={"background:" + project.color}>{projCode}</span>
+                        <h1>Sprints &amp; Backlog</h1>
+                    </div>
+                    <p class="muted">Drag tasks between sprints and backlog, start/complete cycles, or auto-balance capacity</p>
+                </div>
+
+                <div class="head-actions">
+                    {data.projects.map([&](const ProjectLink& pr) {
+                        return (
+                            <a key={pr.id} href={"/sprints?project=" + lyn::urlEncode(pr.code)} class={pr.code == projCode ? "chip active" : "chip"}>
+                                {pr.code}
+                            </a>
+                        );
+                    })}
+                    {isLead && (
+                        <button type="button" class="btn btn-ghost" onClick={balance} disabled={balBusy}>
+                            {balBusy ? "⚡ Balancing..." : "⚡ Auto-Balance Unassigned"}
+                        </button>
+                    )}
+                    {isLead && <button type="button" class="btn btn-primary" onClick={openModal}>+ New Sprint</button>}
+                </div>
+            </header>
+
+            {balJobId > 0 && (
+                <div class="alert alert-ok row-between">
+                    <span>Auto-balance job <strong>#{balJobId}</strong> finished!</span>
+                    <div class="row-gap">
+                        <button type="button" class="btn btn-sm btn-ghost" onClick={refresh}>↻ Refresh</button>
+                        <a href={"/jobs/" + std::to_string(balJobId)} class="btn btn-sm btn-primary">View Job Report →</a>
+                    </div>
+                </div>
+            )}
+            {!balErr.empty() && <div class="alert alert-danger">{balErr}</div>}
+
+            <div class="sprint-stack">
+                {data.sprints.map([&](const SprintPlan& sp) {
+                    return (
+                        <section
+                            key={sp.id}
+                            class={dropSprintId == sp.id && dragTaskId > 0 ? "panel drop-target" : "panel"}
+                            onDragOver={[&](const lyn::Event& e) { dragOver(e, sp.id); }}
+                            onDrop={[&](const lyn::Event& e) { dropOn(e, sp.id); }}
+                        >
+                            <div class="row-between">
+                                <div>
+                                    <div class="row-gap">
+                                        <h2>{sp.name}</h2>
+                                        <span class={"pill pill-" + sp.status}>{lyn::upper(sp.status)}</span>
+                                    </div>
+                                    <p class="small muted">{sp.start_date} → {sp.end_date} · {sp.goal}</p>
+                                </div>
+                                <div class="row-gap">
+                                    <span class="small"><strong>{sp.done_pts}/{sp.total_pts} pts</strong> ({sp.pct}%)</span>
+                                    {isLead && sp.status == "planned" &&
+                                        <button type="button" class="btn btn-sm btn-primary" onClick={[&] { changeStatus(sp.id, "active"); }}>
+                                            Start Sprint
+                                        </button>}
+                                    {isLead && sp.status == "active" &&
+                                        <button type="button" class="btn btn-sm btn-ghost" onClick={[&] { changeStatus(sp.id, "completed"); }}>
+                                            Complete Sprint
+                                        </button>}
+                                </div>
+                            </div>
+
+                            <div class="progress-track">
+                                <div class="progress-fill" style={"width:" + std::to_string(sp.pct) + "%"}></div>
+                            </div>
+
+                            <div class="sprint-rows">
+                                {sp.tasks.empty() && <div class="small muted">Drop tasks here to schedule into this sprint.</div>}
+                                {sp.tasks.map([&](const SprintTask& t) {
+                                    return (
+                                        <div
+                                            key={t.id}
+                                            draggable="true"
+                                            class={t.is_done ? "sprint-row row-done" : "sprint-row"}
+                                            onDragStart={[&](const lyn::Event& e) { startDrag(e, t.id); }}
+                                            onDragEnd={endDrag}
+                                        >
+                                            <div class="row-gap">
+                                                <span class={"prio-dot prio-" + t.priority}></span>
+                                                <span class="task-code">{t.code}</span>
+                                                <span>{t.title}</span>
+                                            </div>
+                                            <div class="row-gap">
+                                                <span class="pts-pill">{t.story_points}pt</span>
+                                                <span class="small muted">{t.assignee_name}</span>
+                                                <button type="button" class="btn btn-sm btn-ghost" onClick={[&] { moveToSprint(t.id, 0); }}>
+                                                    → Backlog
+                                                </button>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </section>
+                    );
+                })}
+
+                <section
+                    class={dropSprintId == 0 && dragTaskId > 0 ? "panel drop-target" : "panel"}
+                    onDragOver={[&](const lyn::Event& e) { dragOver(e, 0); }}
+                    onDrop={[&](const lyn::Event& e) { dropOn(e, 0); }}
+                >
+                    <div class="row-between">
+                        <h2>Product Backlog ({data.backlog.size()})</h2>
+                        <span class="small muted">Drag into any sprint above or click + Active Sprint</span>
+                    </div>
+                    <div class="sprint-rows">
+                        {data.backlog.empty() && <div class="small muted">Backlog is empty!</div>}
+                        {data.backlog.map([&](const SprintTask& t) {
+                            return (
+                                <div
+                                    key={t.id}
+                                    draggable="true"
+                                    class="sprint-row"
+                                    onDragStart={[&](const lyn::Event& e) { startDrag(e, t.id); }}
+                                    onDragEnd={endDrag}
+                                >
+                                    <div class="row-gap">
+                                        <span class={"prio-dot prio-" + t.priority}></span>
+                                        <span class="task-code">{t.code}</span>
+                                        <span>{t.title}</span>
+                                    </div>
+                                    <div class="row-gap">
+                                        <span class="pts-pill">{t.story_points}pt</span>
+                                        <span class="small muted">{t.assignee_name}</span>
+                                        {data.activeSprintId > 0 &&
+                                            <button type="button" class="btn btn-sm btn-primary" onClick={[&] { moveToSprint(t.id, data.activeSprintId); }}>
+                                                + Active Sprint
+                                            </button>}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+            </div>
+
+            {modalOpen && (
+                <div class="modal-backdrop" style="z-index: 2100" onClick={[&] { modalOpen = false; }}>
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={[](const lyn::Event& e) { e.stopPropagation(); }}>
+                        <div class="modal-head">
+                            <h2>Plan New Sprint</h2>
+                            <button type="button" class="icon-btn" onClick={[&] { modalOpen = false; }}>×</button>
+                        </div>
+                        <form class="stack" onSubmit={submitSprint}>
+                            <label class="field">
+                                <span>Sprint Name</span>
+                                <input type="text" value={sName} onInput={[&](const lyn::Event& e) { sName = e.target.value; }} placeholder="Sprint 16 · Mobile Push" required />
+                            </label>
+                            <label class="field">
+                                <span>Sprint Goal</span>
+                                <input type="text" value={sGoal} onInput={[&](const lyn::Event& e) { sGoal = e.target.value; }} placeholder="Ship key milestone..." />
+                            </label>
+                            <div class="form-grid-2">
+                                <label class="field">
+                                    <span>Start Date</span>
+                                    <input type="date" value={sStart} onInput={[&](const lyn::Event& e) { sStart = e.target.value; }} required />
+                                </label>
+                                <label class="field">
+                                    <span>End Date</span>
+                                    <input type="date" value={sEnd} onInput={[&](const lyn::Event& e) { sEnd = e.target.value; }} required />
+                                </label>
+                            </div>
+                            {!sErr.empty() && <div class="alert alert-danger">{sErr}</div>}
+                            <div class="row-between">
+                                <button type="button" class="btn btn-ghost" onClick={[&] { modalOpen = false; }}>Cancel</button>
+                                <button type="submit" class="btn btn-primary">Create Sprint</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}
+
+}

@@ -1,0 +1,19 @@
+#include <lyn/lyn.hpp>
+
+namespace app::components {
+
+// Shows the context "toast" until it is closed. Put <Toast /> in the layout; any component with
+//     auto toast = lyn::context("toast", "");
+// shows a message with onClick={[&]{ toast = "Saved"; }}
+lyn::Node Toast() {
+    auto toast = lyn::context("toast", "");
+    return (
+        <div class="toasts" aria-live="polite">
+            {!toast.empty() && (
+                <div class="toast">{toast} <button type="button" class="btn btn-sm" onClick={[&]{ toast = ""; }}>Close</button></div>
+            )}
+        </div>
+    );
+}
+
+}  // namespace app::components

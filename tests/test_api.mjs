@@ -1,0 +1,139 @@
+// The parts of lyn.hpp that need an app: database, queue, files, mail, cache, session, roles, requests and answers.
+// node tests/test_api.mjs
+import { app, ask, check, done, rpc, same, serve, PORT } from './lib.mjs';
+
+const dir = app('api', {
+  'lyn.json': '{"name":"api","database":"data/api.sqlite"}',
+  '.env': 'MAIL_DRIVER=fake\n',
+  'bootstrap.cpp': `#include <lyn/lyn.hpp>
+void lyn_app_bootstrap() {
+    lyn::Db::execScript("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, name TEXT UNIQUE, price REAL, sold INTEGER DEFAULT 0)");
+    lyn::Live::allow("news", "public");
+    lyn::Perms::defineRole("staff", "Staff");
+    lyn::Perms::grantRole("staff", {"items.see", "items.edit"});
+    lyn::Perms::assignRole("7", "staff");
+    lyn::Perms::denyUser("7", "items.edit");
+}
+`,
+  'ui/pages/Index.lyncpp': `#include <lyn/lyn.hpp>
+// Only what browser code calls can be called from outside
+lyn::Node Index() {
+    return <button onClick={[&]{ database(); models(); queue(); keeping(); rights(); sign_in(); see(); }}>x</button>;
+}
+`,
+  'ui/Api.lyncpp': `#include <lyn/lyn.hpp>
+#include <stdexcept>
+struct Item { int64_t id = 0; std::string name; double price = 0; bool sold = false; };
+LYN_JSON(Item, id, name, price, sold);
+namespace Db = lyn::Db;
+
+// @Public
+lyn::Json database() {
+    Db::exec("DELETE FROM items");
+    Db::exec("INSERT INTO items (name, price, sold) VALUES (?, ?, ?)", {"Tea's", 5, true});
+    const int64_t id = Db::lastId();
+    const auto changed = Db::exec("UPDATE items SET price = price + 1 WHERE id = ?", {id});
+    std::string failed, undone;
+    try { Db::exec("INSERT INTO nowhere VALUES (1)"); } catch (const std::runtime_error& e) { failed = e.what(); }
+    try {
+        Db::transaction([] { Db::exec("INSERT INTO items (name) VALUES ('half')"); throw std::runtime_error("stop"); });
+    } catch (const std::runtime_error& e) { undone = e.what(); }
+    const int64_t two = Db::transaction([] { Db::exec("INSERT INTO items (name, price) VALUES ('Cup', 8)"); return Db::lastId(); });
+    return lyn::Json::object({
+        {"changed", changed}, {"rows", Db::query<Item>("SELECT * FROM items ORDER BY id")}, {"none", Db::one("SELECT * FROM items WHERE id = -1").isNull()},
+        {"typed", Db::one<Item>("SELECT * FROM items WHERE id = ?", {two})->name}, {"nothing", !Db::one<Item>("SELECT * FROM items WHERE id = -1")},
+        {"count", Db::scalarInt("SELECT COUNT(*) FROM items")}, {"failed", failed}, {"undone", undone}, {"csv", Db::csvFromQuery("SELECT name FROM items ORDER BY id")}});
+}
+
+// @Public
+lyn::Json models() {
+    const lyn::ModelSchema open{"items", "id", {"name", "price"}}, shut{"items", "id", {}};
+    const int64_t id = lyn::Model::create(open, lyn::Json::object({{"name", "Pot"}, {"price", 20}, {"sold", 1}}));
+    const auto pot = lyn::Model::find(open, id);
+    lyn::Model::update(open, id, lyn::Json::object({{"price", 21}}));
+    const double now = lyn::Model::find(open, id).num("price");
+    int64_t refused = 0;
+    try { refused = lyn::Model::create(shut, lyn::Json::object({{"name", "x"}})); } catch (const std::exception&) { refused = -1; }
+    return lyn::Json::object({{"sold", pot.integer("sold")}, {"price", now}, {"refused", refused <= 0}, {"removed", lyn::Model::remove(open, id)}});
+}
+
+// @Job("shout")
+std::string shout(const lyn::Job& job) {
+    if (job.payload.str("text").empty()) throw std::runtime_error("nothing to shout");
+    job.progress(50, "half");
+    return lyn::upper(job.payload.str("text"));
+}
+// @Public
+lyn::Json queue() {
+    const int64_t good = lyn::Queue::push("shout", lyn::Json::object({{"text", "hi"}}), {.priority = 10, .owner = "7"});
+    const int64_t bad = lyn::Queue::push("shout", lyn::Json::object(), {.priority = 9, .attempts = 1});
+    const int64_t once = lyn::Queue::push("shout", lyn::Json::object({{"text", "a"}}), {.delay = 600, .unique = "one"});
+    const int64_t again = lyn::Queue::push("shout", lyn::Json::object({{"text", "b"}}), {.delay = 600, .unique = "one"});
+    const int ran = lyn::Queue::work(5);
+    return lyn::Json::object({{"ran", ran}, {"good", Db::one("SELECT status, result FROM lyn_jobs WHERE id = ?", {good})}, {"bad", Db::one("SELECT status, last_error FROM lyn_jobs WHERE id = ?", {bad})}, {"same", once == again}, {"notMine", lyn::Queue::get(good).isNull()}});
+}
+
+// @Public
+lyn::Json keeping() {
+    lyn::Cache::set("k", lyn::Json::array({1, 2}), 60);
+    const auto cached = lyn::Cache::get("k");
+    lyn::Cache::del("k");
+    const std::string bytes("a\\0b", 3);
+    lyn::Storage::put("notes/a.txt", bytes);
+    const bool same = lyn::Storage::get("notes/a.txt") == bytes, escapes = lyn::Storage::put("../../out.txt", "x");
+    const auto url = lyn::Storage::url("notes/a.txt");
+    const bool gone = lyn::Storage::del("notes/a.txt") && !lyn::Storage::exists("notes/a.txt") && !lyn::Storage::get("notes/a.txt");
+    lyn::Mailer::send("ann@example.org", "Hello", "Text", false, "shop@example.org");
+    const bool odd = lyn::Mailer::send("ann@example.org\\r\\nBcc: x@example.org", "Hello", "Text");
+    lyn::Session::set("seen", lyn::Session::get("seen", 0).asInt() + 1);
+    return lyn::Json::object({{"cached", cached}, {"left", lyn::Cache::get("k").isNull()}, {"same", same}, {"escapes", escapes}, {"url", url.rfind("/", 0) == 0}, {"gone", gone}, {"mails", lyn::Mailer::sent()}, {"odd", odd}, {"seen", lyn::Session::get("seen")}});
+}
+
+// @Public
+lyn::Json rights() {
+    return lyn::Json::object({{"see", lyn::Perms::userCan("7", "items.see")}, {"edit", lyn::Perms::userCan("7", "items.edit")}, {"other", lyn::Perms::userCan("8", "items.see")}, {"visitor", lyn::can("items.see")},
+        {"inside", lyn::Outbound::allowed("http://169.254.169.254/")}, {"wrong", lyn::Validator::check(lyn::Json::object({{"mail", "x"}}), lyn::Json::object({{"mail", "required|email"}}))}});
+}
+// @Public
+bool sign_in() { return lyn::Auth::login(lyn::Json::object({{"id", 7}, {"role", "staff"}})); }
+// @Permission("items.see")
+std::string see() { return "seen by " + lyn::Auth::id(); }
+
+// @Endpoint("GET", "/api/item/{id}")
+lyn::Json item(const lyn::Request& r) { return lyn::Json::object({{"id", r.param("id")}, {"q", r.query("q", "none")}, {"agent", r.header("X-Test")}, {"method", r.method()}}); }
+// @Endpoint("POST", "/api/echo")
+lyn::Response echo(const lyn::Request& r) { return lyn::Response::json(r.body(), 201); }
+// @Endpoint("GET", "/api/items.csv")
+lyn::Response csv() { return lyn::Response::csv("items.csv", Db::query("SELECT name FROM items ORDER BY id")); }
+// @Endpoint("GET", "/api/away")
+lyn::Response away(const lyn::Request& r) { return lyn::Response::redirect(r.query("to", "/")); }
+`,
+});
+const s = await serve(dir, PORT, { env: { LYN_JOBS: 'off' } });
+try {
+  const call = async (fn, args = [], cookie) => { const r = await rpc(s, fn, args, cookie); check(r.status === 200, `${fn} answers`, r.text + s.log.slice(-400)); return r.json?.result ?? {}; };
+  const d = await call('database');
+  same([d.changed, d.none, d.nothing, d.typed, d.count, d.undone], [1, true, true, 'Cup', 2, 'stop'], 'rows, typed rows and transactions');
+  same(d.rows?.map(r => [r.name, r.price, r.sold]), [["Tea's", 6, true], ['Cup', 8, false]], 'structs are filled from rows');
+  check(/nowhere/.test(d.failed), 'a statement that fails throws what SQLite says', d.failed);
+  check(/Tea's/.test(d.csv) && /Cup/.test(d.csv), 'CSV of a query', d.csv);
+  same(await call('models'), { sold: 0, price: 21, refused: true, removed: true }, 'models take only what is fillable');
+  const q = await call('queue');
+  same([q.ran, q.good?.status, q.same, q.notMine], [2, 'completed', true, true], 'jobs run in the request, once per unique key, and belong to somebody');
+  check(String(q.good?.result).includes('HI') && q.bad?.status === 'dead', 'what a job gives, and one that failed', q);
+  check(q.bad?.last_error === 'Server error' && /nothing to shout/.test(s.log), 'why it failed is in the log of the server only', q.bad?.last_error + s.log);
+  const k = await call('keeping');
+  same([k.cached, k.left, k.same, k.escapes, k.url, k.gone, k.odd, k.seen], [[1, 2], true, true, false, true, true, false, 1], 'cache, files, session; no way out of the storage folder, no second header in a mail');
+  check(JSON.stringify(k.mails).includes('shop@example.org') && k.mails.length === 1, 'mail with its sender', k.mails);
+  const r = await call('rights');
+  same([r.see, r.edit, r.other, r.visitor, r.inside, Object.keys(r.wrong ?? {})], [true, false, false, false, false, ['mail']], 'roles, rules for input, addresses of the network');
+  check([401, 403].includes((await rpc(s, 'see')).status), 'a visitor is refused');
+  const inn = await rpc(s, 'sign_in');
+  const cookie = [inn.headers['set-cookie']].flat().map(c => c.split(';')[0]).join('; ');
+  same((await rpc(s, 'see', [], cookie)).json?.result, 'seen by 7', 'who is signed in and may, is let in');
+  same((await ask(s, '/api/item/a%20b?q=%C3%A9', { headers: { 'X-Test': 'yes' } })).json, { id: 'a b', q: 'é', agent: 'yes', method: 'GET' }, 'an endpoint reads its request');
+  check((await ask(s, '/api/items.csv')).text.includes('Cup'), 'a CSV answer');
+  const out = await ask(s, '/api/away?to=https://evil.example/');
+  check(!String(out.headers.location ?? '').includes('evil'), 'no redirect to another site', out.headers.location);
+} finally { await s.stop(); }
+done('API in an app');

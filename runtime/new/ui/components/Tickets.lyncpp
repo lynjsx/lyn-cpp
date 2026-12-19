@@ -1,0 +1,29 @@
+#include <lyn/lyn.hpp>
+
+namespace app::components {
+
+// Everybody may call this function. Auth instead of Public is for signed-in users, Permission for some of them.
+// @Public
+std::string order_tickets(int quantity) {
+    if (quantity < 1 || quantity > 20) return "Order between 1 and 20 tickets.";
+    return "Ordered: " + std::to_string(quantity) + " tickets";
+}
+
+// The buttons and the total work in the browser; the order goes to the server function order_tickets.
+lyn::Node Tickets() {
+    const int price = 25;
+    auto quantity = lyn::state(2);
+    auto answer = lyn::state("");
+    return (
+        <div>
+            <button type="button" disabled={quantity == 0} onClick={[&]{ quantity--; }}>-</button>
+            {" "}{quantity} tickets{" "}
+            <button type="button" onClick={[&]{ quantity++; }}>+</button>
+            <p>Total: ${quantity * price}</p>
+            <button type="button" onClick={[&]{ answer = order_tickets(quantity); }}>Order</button>
+            {!answer.empty() && <p>{answer}</p>}
+        </div>
+    );
+}
+
+}  // namespace app::components

@@ -1,0 +1,502 @@
+#include "kanban.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <format>
+#include <iterator>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace kanban::actions {
+
+namespace db = lyn::Db;
+
+static int64_t now() { return lyn::Date::now(); }
+
+// The text without blanks around it, or an error for the visitor
+static std::string needText(const std::string& text, size_t least, const std::string& otherwise) {
+    const std::string trimmed = lyn::trim(text);
+    if (trimmed.size() < least) throw lyn::RpcError(otherwise, 422);
+    return trimmed;
+}
+
+struct TaskRef {
+    int64_t     id = 0, project_id = 0, column_id = 0;
+    std::string code, title;
+};
+LYN_JSON(TaskRef, id, project_id, column_id, code, title);
+
+static std::optional<TaskRef> findTask(int64_t id) {
+    return db::one<TaskRef>("SELECT id,project_id,column_id,code,title FROM tasks WHERE id=?", {id});
+}
+
+static TaskRef needTask(int64_t id) {
+    const auto task = findTask(id);
+    if (!task) throw lyn::RpcError("Task not found.", 404);
+    return *task;
+}
+
+/* ================= Signing in and out ================= */
+
+// @Auth
+std::vector<ProjectLink> list_projects() { return listProjects(); }
+
+static Account signIn(const Account& user) {
+    lyn::Session::del("kanban_signed_out");
+    lyn::Auth::login(user);
+    return user;
+}
+
+// Signs in without a password, so it works only while developing
+// @Public @RateLimit(60, 60)
+Account switch_user(int64_t user_id) {
+    if (!lyn::isDev()) throw lyn::RpcError("Not found", 404);
+    const auto user = findUser(user_id);
+    if (!user) throw lyn::RpcError("User account not found.", 404);
+    return signIn(*user);
+}
+
+// @Public @RateLimit(30, 60)
+Account sign_in_user(const std::string& email, const std::string& password) {
+    if (email.empty() || password.size() < 4) throw lyn::RpcError("Email and password (min 4 chars) are required.", 422);
+    const auto account = db::one("SELECT id,password_hash FROM users WHERE LOWER(email)=?", {lyn::lower(email)});
+    const bool right = lyn::Auth::verify(password, account.str("password_hash"));
+    const auto user = findUser(account.integer("id"));
+    if (!right || !user) throw lyn::RpcError("Invalid email or password (demo password is demo1234).", 401);
+    return signIn(*user);
+}
+
+// @Public
+bool sign_out_user() {
+    lyn::Auth::logout();
+    lyn::Session::set("kanban_signed_out", true);
+    return true;
+}
+
+/* ================= The board ================= */
+
+// @Auth
+Board load_kanban_board(const std::string& project_code) { return loadBoard(project_code); }
+
+// @Auth
+Metrics fetch_project_metrics(const std::string& project_code) { return loadMetrics(project_code); }
+
+static std::vector<int64_t> tasksOfColumn(int64_t column) {
+    return db::query("SELECT id FROM tasks WHERE column_id=? ORDER BY position, id", {column})
+        .map([](const lyn::Json& row) { return row.integer("id"); });
+}
+
+// Positions are 10, 20, 30 ... in the order of the list
+static void writePositions(const std::vector<int64_t>& tasks) {
+    int64_t position = 0;
+    for (const int64_t id : tasks) db::exec("UPDATE tasks SET position=? WHERE id=?", {position += 10, id});
+}
+
+// Puts the task before another one of the column, or at its end. Gives how many the column has then.
+static int64_t placeTask(const TaskRef& task, int64_t column, int64_t before) {
+    return db::transaction([&] {
+        auto order = tasksOfColumn(column);
+        std::erase(order, task.id);
+        order.insert(std::ranges::find(order, before), task.id);
+        db::exec("UPDATE tasks SET column_id=?, updated_at=? WHERE id=?", {column, now(), task.id});
+        writePositions(order);
+        if (task.column_id != column) writePositions(tasksOfColumn(task.column_id));
+        return static_cast<int64_t>(order.size());
+    });
+}
+
+// @Permission("tasks.edit")
+MoveResult move_kanban_task(int64_t task_id, int64_t target_col_id, int64_t before_task_id) {
+    const Account user = requireUser();
+    const TaskRef task = needTask(task_id);
+    const auto column = db::one<Column>("SELECT id,name,wip_limit FROM columns WHERE id=? AND project_id=?", {target_col_id, task.project_id});
+    if (!column) throw lyn::RpcError("Invalid target column for this project.", 400);
+
+    const int64_t count = placeTask(task, column->id, before_task_id);
+    const bool stays = task.column_id == column->id;
+    logActivity(task.project_id, task.id, user.name, stays ? "reordered_task" : "moved_task",
+                std::format("{} {} ({}) in {}", stays ? "Reordered" : "Moved", task.code, task.title, column->name));
+    lyn::Live::emit("tasks");
+    return {.wipExceeded = column->wip_limit > 0 && count > column->wip_limit,
+            .wipLimit = column->wip_limit,
+            .columnCount = count,
+            .columnName = column->name};
+}
+
+// @Permission("tasks.create")
+CreatedTask quick_create_task(int64_t project_id, int64_t column_id, const std::string& title, int64_t sprint_id) {
+    const Account user = requireUser();
+    const std::string text = needText(title, 2, "Task title must be at least 2 characters.");
+    const auto created = db::transaction([&]() -> CreatedTask {
+        const auto project = db::one<Project>("SELECT id,code,next_seq FROM projects WHERE id=?", {project_id});
+        if (!project) throw lyn::RpcError("Project not found.", 404);
+        const std::string code = std::format("{}-{}", project->code, project->next_seq);
+        db::exec("UPDATE projects SET next_seq=next_seq+1 WHERE id=?", {project_id});
+        const int64_t last = db::scalarInt("SELECT COALESCE(MAX(position),0) FROM tasks WHERE column_id=?", {column_id});
+        db::exec("INSERT INTO tasks (project_id,column_id,sprint_id,code,title,reporter_id,position,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                 {project_id, column_id, orNull(sprint_id), code, text, user.id, last + 10, now(), now()});
+        return {db::lastId(), code};
+    });
+    logActivity(project_id, created.id, user.name, "created_task", std::format("Created {} ({})", created.code, text));
+    lyn::Live::emit("tasks");
+    return created;
+}
+
+/* ================= One task ================= */
+
+// @Auth
+TaskDetail get_task_detail(int64_t task_id) { return loadTask(task_id); }
+
+// @Permission("tasks.edit")
+bool save_task_detail(int64_t task_id, const std::string& title, const std::string& desc, int64_t col_id, int64_t sprint_id,
+                      const std::string& priority, const std::string& type, int64_t pts, int64_t assignee_id,
+                      const std::string& due_date, const std::string& labels) {
+    const Account user = requireUser();
+    const TaskRef task = needTask(task_id);
+    const std::string text = needText(title, 2, "Title must be at least 2 characters.");
+    db::exec("UPDATE tasks SET title=?,description=?,column_id=?,sprint_id=?,priority=?,type=?,story_points=?,assignee_id=?,"
+             "due_date=?,labels=?,updated_at=? WHERE id=?",
+             {text, desc, col_id, orNull(sprint_id), priority.empty() ? "medium" : priority, type.empty() ? "feature" : type,
+              std::clamp<int64_t>(pts, 0, 40), orNull(assignee_id), due_date.empty() ? lyn::Json() : lyn::Json(due_date),
+              labels, now(), task_id});
+    logActivity(task.project_id, task_id, user.name, "updated_task", std::format("Updated {} ({})", task.code, text));
+    lyn::Live::emit("tasks");
+    return true;
+}
+
+// @Permission("tasks.delete")
+bool delete_kanban_task(int64_t task_id) {
+    const Account user = requireUser();
+    const auto task = findTask(task_id);
+    if (!task) return false;
+    db::transaction([&] {
+        db::exec("DELETE FROM task_comments WHERE task_id=?", {task_id});
+        db::exec("DELETE FROM task_attachments WHERE task_id=?", {task_id});
+        db::exec("DELETE FROM tasks WHERE id=?", {task_id});
+    });
+    logActivity(task->project_id, 0, user.name, "deleted_task", std::format("Deleted {} ({})", task->code, task->title));
+    lyn::Live::emit("tasks");
+    return true;
+}
+
+static void saveChecklist(int64_t task, const std::vector<CheckItem>& items) {
+    db::exec("UPDATE tasks SET checklist_json=?, updated_at=? WHERE id=?", {lyn::toJson(items).stringify(), now(), task});
+    lyn::Live::emit("tasks");
+}
+
+// @Permission("tasks.edit")
+std::vector<CheckItem> add_checklist_item(int64_t task_id, const std::string& text) {
+    const std::string item = needText(text, 1, "Subtask text cannot be empty.");
+    auto items = loadChecklist(task_id);
+    items.push_back({item, false});
+    saveChecklist(task_id, items);
+    return items;
+}
+
+// @Permission("tasks.edit")
+std::vector<CheckItem> toggle_checklist_item(int64_t task_id, int64_t idx) {
+    auto items = loadChecklist(task_id);
+    if (idx >= 0 && idx < std::ssize(items)) {
+        auto& item = items[static_cast<size_t>(idx)];
+        item.done = !item.done;
+    }
+    saveChecklist(task_id, items);
+    return items;
+}
+
+// @Permission("tasks.edit")
+std::vector<Comment> add_task_comment(int64_t task_id, const std::string& body) {
+    const Account user = requireUser();
+    const std::string text = needText(body, 1, "Comment cannot be empty.");
+    const TaskRef task = needTask(task_id);
+    db::exec("INSERT INTO task_comments (task_id,user_id,body,created_at) VALUES (?,?,?,?)", {task_id, user.id, text, now()});
+    logActivity(task.project_id, task_id, user.name, "commented", "Commented on " + task.code);
+    lyn::Live::emit("tasks");
+    return loadTask(task_id).comments;
+}
+
+/* ================= Columns and sprints ================= */
+
+static std::string slugOf(const std::string& name) {
+    std::string slug = lyn::lower(name);
+    std::ranges::replace_if(slug, [](unsigned char c) { return !std::isalnum(c); }, '_');
+    return slug;
+}
+
+// @Permission("board.manage_columns")
+RowId save_board_column(int64_t project_id, int64_t col_id, const std::string& name, const std::string& color, int64_t wip_limit) {
+    const Account user = requireUser();
+    const std::string text = needText(name, 2, "Column name must be at least 2 characters.");
+    const std::string shade = color.starts_with('#') ? color : "#6366f1";
+    const int64_t limit = std::max<int64_t>(wip_limit, 0);
+    if (col_id > 0) {
+        db::exec("UPDATE columns SET name=?, color=?, wip_limit=? WHERE id=? AND project_id=?", {text, shade, limit, col_id, project_id});
+    } else {
+        const int64_t last = db::scalarInt("SELECT COALESCE(MAX(position),0) FROM columns WHERE project_id=?", {project_id});
+        db::exec("INSERT INTO columns (project_id,slug,name,color,wip_limit,position) VALUES (?,?,?,?,?,?)",
+                 {project_id, slugOf(text), text, shade, limit, last + 10});
+        col_id = db::lastId();
+    }
+    logActivity(project_id, 0, user.name, "saved_column", "Saved board column " + text);
+    lyn::Live::emit("tasks");
+    return {col_id};
+}
+
+// @Auth
+SprintOverview load_sprints_overview(const std::string& project_code) { return loadSprints(project_code); }
+
+// @Permission("tasks.edit")
+bool assign_task_sprint(int64_t task_id, int64_t sprint_id) {
+    const Account user = requireUser();
+    const TaskRef task = needTask(task_id);
+    db::exec("UPDATE tasks SET sprint_id=?, updated_at=? WHERE id=?", {orNull(sprint_id), now(), task_id});
+    logActivity(task.project_id, task_id, user.name, "sprint_assigned",
+                std::format("Reassigned {} to {}", task.code, sprint_id > 0 ? "sprint" : "backlog"));
+    lyn::Live::emit("sprints");
+    lyn::Live::emit("tasks");
+    return true;
+}
+
+// @Permission("sprints.manage")
+RowId create_sprint(int64_t project_id, const std::string& name, const std::string& goal, const std::string& start_date, const std::string& end_date) {
+    const Account user = requireUser();
+    const std::string text = needText(name, 2, "Sprint name is required.");
+    const std::string today = lyn::Date::today();
+    db::exec("INSERT INTO sprints (project_id,name,goal,start_date,end_date,status) VALUES (?,?,?,?,?,'planned')",
+             {project_id, text, goal, start_date.empty() ? today : start_date, end_date.empty() ? lyn::Date::addDays(today, 14) : end_date});
+    const int64_t id = db::lastId();
+    logActivity(project_id, 0, user.name, "created_sprint", "Planned sprint " + text);
+    lyn::Live::emit("sprints");
+    return {id};
+}
+
+// A project has one active sprint. What isn't done when a sprint ends goes back to the backlog.
+// @Permission("sprints.manage")
+SprintChange transition_sprint(int64_t sprint_id, const std::string& status) {
+    const Account user = requireUser();
+    const auto sprint = db::one("SELECT project_id,name FROM sprints WHERE id=?", {sprint_id});
+    if (!sprint) throw lyn::RpcError("Sprint not found.", 404);
+    const int64_t project = sprint.integer("project_id");
+    const int64_t rolled = db::transaction([&]() -> int64_t {
+        if (status == "active") {
+            db::exec("UPDATE sprints SET status='completed' WHERE project_id=? AND status='active'", {project});
+            db::exec("UPDATE sprints SET status='active' WHERE id=?", {sprint_id});
+        }
+        if (status != "completed") return 0;
+        db::exec("UPDATE sprints SET status='completed' WHERE id=?", {sprint_id});
+        return db::exec("UPDATE tasks SET sprint_id=NULL WHERE sprint_id=? AND column_id IN (SELECT id FROM columns WHERE is_done=0)", {sprint_id});
+    });
+    logActivity(project, 0, user.name, "sprint_status", std::format("Marked {} as {}", sprint.str("name"), status));
+    lyn::Live::emit("sprints");
+    return {rolled};
+}
+
+/* ================= Team and insights ================= */
+
+// @Auth
+Team load_team_workload() { return loadTeam(); }
+
+static std::string digestText(const Team& team) {
+    std::string text = std::format("SprintFlow Team Capacity Digest\nUnassigned: {} task(s) ({} pts)\n\n", team.unassignedCount, team.unassignedPts);
+    for (const auto& m : team.members)
+        text += std::format("- {} ({}): {}/{} pts ({}%)\n", m.name, m.status, m.open_pts, m.capacity_pts, m.utilization_pct);
+    return text;
+}
+
+// @Permission("sprints.manage")
+DigestReceipt send_sprint_digest(const std::string& recipient) {
+    const Account user = requireUser();
+    if (recipient.find('@') == std::string::npos) throw lyn::RpcError("Valid recipient email is required.", 422);
+    if (!lyn::Mailer::send(recipient, "SprintFlow Weekly Capacity Digest", digestText(loadTeam()))) throw lyn::RpcError("The digest could not be sent.", 502);
+    logActivity(1, 0, user.name, "sent_digest", "Sent sprint digest email to " + recipient);
+    lyn::Live::emit("users");
+    return {recipient, now() % 10000};
+}
+
+// @Permission("insights.view")
+Insights load_insights(const std::string& project_code) { return loadInsights(project_code); }
+
+// Every weekday morning, and from the button on the Insights page
+// @Scheduled("30 8 * * 1-5")
+int64_t overdue_task_audit() {
+    const int64_t overdue = db::scalarInt(
+        "SELECT COUNT(*) FROM tasks t JOIN columns c ON c.id=t.column_id WHERE t.due_date < ? AND c.is_done=0", {lyn::Date::today()});
+    logActivity(1, 0, "Cron Scheduler", "cron_check", std::format("Scheduled overdue audit found {} task(s) past due date", overdue));
+    lyn::Live::emit("activities");
+    return overdue;
+}
+
+// @Permission("insights.run_cron")
+CronRun trigger_scheduled_tasks() {
+    lyn::Live::prune();
+    return {{"prune-live-events", "overdue-task-audit"}, overdue_task_audit()};
+}
+
+/* ================= Jobs in the background ================= */
+
+static QueuedJob queueFor(const std::string& type, int64_t project_id) {
+    const auto payload = lyn::Json::object({{"project_id", project_id}, {"actor", requireUser().name}});
+    const int64_t id = lyn::Queue::push(type, payload, {.priority = 10});
+    lyn::Queue::work(3);  // now, so that the page has the result at once
+    return {id};
+}
+
+// @Permission("sprints.manage")
+QueuedJob dispatch_auto_balance(int64_t project_id) { return queueFor("auto_balance_sprint", project_id); }
+
+// @Permission("insights.export_csv")
+QueuedJob dispatch_project_export(int64_t project_id) { return queueFor("export_project_csv", project_id); }
+
+// @Auth
+lyn::Json get_job_status(int64_t job_id) {
+    const auto job = lyn::Queue::get(job_id);
+    return job ? job : lyn::Json::object();
+}
+
+// The worker of the server does jobs by itself; this doesn't wait for it
+// @Permission("insights.run_cron")
+ProcessedJobs process_kanban_jobs(int64_t max_jobs) { return {lyn::Queue::work(static_cast<int>(std::clamp<int64_t>(max_jobs, 1, 10)))}; }
+
+struct Workload {
+    int64_t     id = 0;
+    std::string name;
+    int64_t     capacity = 0, load = 0;
+
+    double with(int64_t points) const { return static_cast<double>(load + points) / static_cast<double>(std::max<int64_t>(capacity, 1)); }
+};
+LYN_JSON(Workload, id, name, capacity, load);
+
+// Gives every open task without an assignee to who then has the most room
+// @Job("auto_balance_sprint")
+BalanceResult job_auto_balance_sprint(const lyn::Job& job) {
+    const int64_t project = job.payload.integer("project_id", 1);
+    job.progress(15, "Loading sprint workload & member capacities...");
+    auto team = db::query<Workload>(
+        "SELECT u.id,u.name,u.capacity_pts AS capacity,(SELECT COALESCE(SUM(t.story_points),0) FROM tasks t JOIN columns c ON c.id=t.column_id "
+        "WHERE t.project_id=? AND t.assignee_id=u.id AND c.is_done=0) AS load FROM users u ORDER BY u.id", {project});
+    const auto tasks = db::query<SprintTask>(
+        "SELECT t.id,t.code,t.story_points,t.sprint_id FROM tasks t JOIN columns c ON c.id=t.column_id "
+        "WHERE t.project_id=? AND t.assignee_id IS NULL AND c.is_done=0 ORDER BY t.id", {project});
+    const int64_t active = db::scalarInt("SELECT id FROM sprints WHERE project_id=? AND status='active' LIMIT 1", {project});
+
+    int64_t assigned = 0;
+    for (const auto& task : tasks) {
+        const int64_t points = task.story_points;
+        const auto best = std::ranges::min_element(team, {}, [&](const Workload& w) { return w.with(points); });
+        if (best == team.end()) break;
+        db::exec("UPDATE tasks SET assignee_id=?, sprint_id=?, updated_at=? WHERE id=?",
+                 {best->id, orNull(task.sprint_id.value_or(active)), now(), task.id});
+        best->load += points;
+        assigned++;
+        job.progress(static_cast<int>(20 + assigned * 75 / std::ssize(tasks)), std::format("Assigned {} to {}", task.code, best->name));
+    }
+
+    const std::string summary = assigned > 0 ? std::format("Balanced {} unassigned task(s) across team capacity.", assigned)
+                                             : "All open tasks already have assignees.";
+    if (assigned > 0) logActivity(project, 0, job.payload.str("actor", "Auto-Balancer"), "auto_balance", summary);
+    job.progress(100, summary);
+    lyn::Live::emit("sprints");
+    lyn::Live::emit("tasks");
+    return {assigned, project, summary};
+}
+
+// @Job("export_project_csv")
+ExportResult job_export_project_csv(const lyn::Job& job) {
+    const int64_t project = job.payload.integer("project_id", 1);
+    const std::string code = db::one("SELECT code FROM projects WHERE id=?", {project}).str("code", "SFL");
+    job.progress(25, std::format("Querying {} tasks & statuses...", code));
+    const int64_t rows = db::scalarInt("SELECT COUNT(*) FROM tasks WHERE project_id=?", {project});
+
+    job.progress(65, "Building RFC 4180 CSV with formula neutralization (H-30)...");
+    const std::string csv = db::csvFromQuery(
+        "SELECT t.code,t.title,c.name AS col,COALESCE(s.name,'Backlog') AS sprint,t.type,t.priority,"
+        "t.story_points,COALESCE(u.name,'Unassigned') AS assignee,COALESCE(t.due_date,'') AS due,t.labels "
+        "FROM tasks t JOIN columns c ON c.id=t.column_id "
+        "LEFT JOIN sprints s ON s.id=t.sprint_id LEFT JOIN users u ON u.id=t.assignee_id "
+        "WHERE t.project_id=? ORDER BY t.column_id, t.position", {project});
+    const std::string path = std::format("exports/project_{}_job_{}.csv", lyn::lower(code), job.id);
+    if (!lyn::Storage::put(path, csv)) throw std::runtime_error("the export can't be stored");
+
+    logActivity(project, 0, job.payload.str("actor", "System"), "export_csv", std::format("Exported {} CSV report ({} tasks)", code, rows));
+    job.progress(100, "Export ready for download.");
+    return {code, rows, path, std::format("/api/exports/{}/download", job.id), std::format("Exported {} CSV ({} tasks).", code, rows)};
+}
+
+/* ================= Addresses for other programs, and the admin console ================= */
+
+// @Endpoint("GET", "/api/health")
+// @Admin(group="Dashboard", renderer="stats", label="Workspace Health", description="Live database record counts and queue depth", order=1)
+Health api_health() {
+    return {.projects = db::scalarInt("SELECT COUNT(*) FROM projects"),
+            .tasks = db::scalarInt("SELECT COUNT(*) FROM tasks"),
+            .users = db::scalarInt("SELECT COUNT(*) FROM users")};
+}
+
+// @Endpoint("GET", "/api/projects/metrics")
+// @Auth
+// @Admin(group="Dashboard", renderer="stats", label="Project Metrics & WIP", description="Story-point completion, overdue counts, and per-column WIP status", order=2)
+Metrics api_project_metrics() { return loadMetrics(lyn::request().query("project")); }
+
+// @Admin(group="Users & Team", renderer="table", label="Workspace Members", description="Browse all registered SprintFlow accounts", order=1)
+// @Endpoint("GET", "/api/admin/users")
+// @Permission("admin.access")
+std::vector<Account> admin_list_users() { return demoUsers(); }
+
+// @Admin(group="Tasks & Audit", renderer="table", label="Tasks Directory", description="Searchable cross-column task inventory", order=1)
+// @Endpoint("GET", "/api/admin/tasks")
+// @Permission("admin.access")
+lyn::Json admin_list_tasks() { return db::query("SELECT id,code,title,priority,type,story_points,due_date FROM tasks ORDER BY id"); }
+
+// @Endpoint("POST", "/api/tasks/{taskId}/attachments")
+// @Permission("tasks.edit")
+lyn::Response api_upload_attachment() {
+    const Account user = requireUser();
+    const auto request = lyn::request();
+    const TaskRef task = needTask(lyn::toInt(request.param("taskId")));
+    const auto files = request.files();
+    if (files.empty()) throw lyn::RpcError("No file uploaded.", 422);
+    const lyn::Json& file = files[0];
+    if (!file.flag("safe")) throw lyn::RpcError("Disallowed file type (H-11 MIME sniffing rejected upload).", 422);
+
+    const std::string name = file.str("filename", "upload.bin"), mime = file.str("mime", "application/octet-stream"), data = file.str("data");
+    const std::string path = std::format("tasks/{}/{}_{}", task.id, now(), name);
+    if (!lyn::Storage::put(path, data)) throw lyn::RpcError("The file could not be stored.", 500);
+    db::exec("INSERT INTO task_attachments (task_id,user_id,file_name,storage_path,mime_type,size_bytes,created_at) VALUES (?,?,?,?,?,?,?)",
+             {task.id, user.id, name, path, mime, data.size(), now()});
+    const int64_t id = db::lastId();
+    logActivity(task.project_id, task.id, user.name, "uploaded_file", std::format("Attached {} to {}", name, task.code));
+    lyn::Live::emit("tasks");
+    return lyn::Response::json(lyn::Json::object({{"id", id},
+                                                  {"task_id", task.id},
+                                                  {"file_name", name},
+                                                  {"mime_type", mime},
+                                                  {"size_bytes", data.size()},
+                                                  {"download_url", std::format("/api/attachments/{}/download", id)}}), 201);
+}
+
+// @Endpoint("GET", "/api/attachments/{id}/download")
+// @Auth
+lyn::Response api_download_attachment() {
+    const auto file = db::one("SELECT file_name,storage_path,mime_type FROM task_attachments WHERE id=?", {lyn::toInt(lyn::request().param("id"))});
+    if (!file) throw lyn::RpcError("Attachment not found.", 404);
+    const auto data = lyn::Storage::get(file.str("storage_path"));
+    if (!data) throw lyn::RpcError("Attachment file missing.", 404);
+    return lyn::Response::file(file.str("file_name"), file.str("mime_type"), *data);
+}
+
+// Only who asked for the export gets it: Queue::get gives nothing to others
+// @Endpoint("GET", "/api/exports/{jobId}/download")
+// @Permission("insights.export_csv")
+lyn::Response api_download_export() {
+    const int64_t id = lyn::toInt(lyn::request().param("jobId"));
+    const auto job = lyn::Queue::get(id);
+    if (job.str("status") != "completed") throw lyn::RpcError("Export job is not ready yet.", 404);
+    const auto csv = lyn::Storage::get(job["result"].str("storagePath"));
+    if (!csv) throw lyn::RpcError("Export file not found.", 404);
+    return lyn::Response::file(std::format("export_{}.csv", id), "text/csv; charset=utf-8", *csv);
+}
+
+}

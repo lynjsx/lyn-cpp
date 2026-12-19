@@ -1,0 +1,76 @@
+#include "kanban.hpp"
+
+#include <string>
+#include <vector>
+
+using namespace kanban::actions;
+
+namespace kanban::pages {
+
+// @Route("/login")
+lyn::Node Login() {
+    lyn::Page::title("Sign In — SprintFlow");
+    const auto accounts = lyn::isDev() ? demoUsers() : std::vector<Account>();
+    auto email = lyn::state("maya@sprintflow.io");
+    auto password = lyn::state("demo1234");
+    auto error = lyn::state("");
+    auto busy = lyn::state(false);
+
+    auto submit = [&](const lyn::Event& e) {
+        e.preventDefault();
+        busy = true;
+        error = "";
+        try {
+            sign_in_user(email, password);
+            lyn::Page::redirect("/");
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+        busy = false;
+    };
+    auto pickDemo = [&](int64_t id) {
+        switch_user(id);
+        lyn::Page::redirect("/");
+    };
+
+    return (
+        <div class="login-card">
+            <div class="brand" style="margin-bottom: 18px">
+                <span class="brand-mark">SF</span>
+                <div>
+                    <div class="brand-name">SprintFlow</div>
+                    <div class="brand-sub">Lyn-C++ Drag-and-Drop Kanban</div>
+                </div>
+            </div>
+
+            <form class="stack" onSubmit={submit}>
+                <label class="field">
+                    <span>Email</span>
+                    <input type="email" value={email} onInput={[&](const lyn::Event& e) { email = e.target.value; }} required />
+                </label>
+                <label class="field">
+                    <span>Password (demo1234)</span>
+                    <input type="password" value={password} onInput={[&](const lyn::Event& e) { password = e.target.value; }} required />
+                </label>
+                {!error.empty() && <div class="alert alert-danger">{error}</div>}
+                <button type="submit" class="btn btn-primary btn-block" disabled={busy}>
+                    {busy ? "Signing in..." : "Sign In"}
+                </button>
+            </form>
+
+            {!accounts.empty() && <div class="divider">Or instant demo persona</div>}
+            <div class="demo-grid">
+                {accounts.map([&](const Account& u) {
+                    return (
+                        <button key={u.id} type="button" class="demo-btn" onClick={[&] { pickDemo(u.id); }}>
+                            <strong>{u.name}</strong>
+                            <span class="small muted">{lyn::upper(u.role)} · {u.title}</span>
+                        </button>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
+
+}

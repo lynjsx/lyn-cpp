@@ -1,0 +1,20 @@
+#include <lyn/lyn.hpp>
+
+namespace app::components {
+
+// Tabs with a text each: <Tabs items={tabs} />, where tabs is a list of { label, text }
+lyn::Node Tabs(const lyn::Json& items) {
+    auto open = lyn::state(0);
+    return (
+        <div class="tabs">
+            <div role="tablist">
+                {items.map([&](const lyn::Json& tab, int i) {
+                    return <button type="button" role="tab" aria-selected={open == i ? "true" : "false"} class={open == i ? "tab active" : "tab"} onClick={[&]{ open = i; }}>{tab.str("label")}</button>;
+                })}
+            </div>
+            {items.map([&](const lyn::Json& tab, int i) { return open == i ? <div role="tabpanel">{tab.str("text")}</div> : nullptr; })}
+        </div>
+    );
+}
+
+}  // namespace app::components

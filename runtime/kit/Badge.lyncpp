@@ -1,0 +1,10 @@
+#include <lyn/lyn.hpp>
+
+namespace app::components {
+
+// A small label for a status: <Badge text="Paid" tone="success" /> (tone: success, warning, danger or info)
+lyn::Node Badge(const std::string& text, const std::string& tone = "info") {
+    return <span class={"badge badge-" + tone}>{text}</span>;
+}
+
+}  // namespace app::components

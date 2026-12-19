@@ -1,0 +1,127 @@
+#include "coop.hpp"
+
+using namespace coop::actions;
+using namespace coop::components;
+
+namespace coop::pages {
+
+lyn::Node EmployeesPortal() {
+    const bool isStaff = current_member()->staff();
+    auto data = lyn::state(employees());
+    auto editId = lyn::state(int64_t{1});
+    auto editRate = lyn::state("12");
+    auto editMax = lyn::state("150000");
+    auto editTerm = lyn::state("24");
+    auto msg = lyn::state("");
+    auto error = lyn::state("");
+
+    auto saveCfg = [&](const lyn::Event& e) {
+        e.preventDefault();
+        msg = "";
+        error = "";
+        try {
+            update_loan_config_rpc(editId, lyn::toDouble(editRate), lyn::toDouble(editMax), lyn::toInt(editTerm));
+            data = load_employees_rpc();
+            msg = "Loan product configuration updated!";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+    };
+
+    return (
+        <div class="grid" style="gap:18px;">
+            {!msg.empty() && <div class="alert alert-success">{msg}</div>}
+            {!error.empty() && <div class="alert alert-danger">{error}</div>}
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Cooperative Employees &amp; Staff</h2>
+                        <div class="card-sub">Loan officers, store clerks, and treasury accountants</div>
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>Code</th><th>Name</th><th>Department</th><th>Staff Role</th><th class="num">Monthly Salary</th></tr></thead>
+                        <tbody>
+                            {data.employees.map([&](const Employee& e) {
+                                return (
+                                    <tr key={e.id}>
+                                        <td class="mono">{e.member_code}</td>
+                                        <td><strong>{e.name}</strong></td>
+                                        <td>{e.department}</td>
+                                        <td><span class="badge badge-primary">{e.staff_role}</span></td>
+                                        <td class="num">{e.salaryFmt}</td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="grid grid-2">
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Loan Product Parameters</h2>
+                            <div class="card-sub">Active cooperative interest rates and lending ceilings</div>
+                        </div>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Code</th><th>Name</th><th class="num">Rate p.a.</th><th class="num">Max Amount</th><th class="num">Max Term</th></tr></thead>
+                            <tbody>
+                                {data.loanConfigs.map([&](const LoanProduct& c) {
+                                    return (
+                                        <tr key={c.id}>
+                                            <td class="mono">{c.code}</td>
+                                            <td>{c.name}</td>
+                                            <td class="num">{c.interest_rate_annual}%</td>
+                                            <td class="num">{c.maxFmt}</td>
+                                            <td class="num">{c.max_term_months}m</td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                {isStaff &&
+                    <div class="card">
+                        <div class="card-header">
+                            <div>
+                                <h2 class="card-title">Update Loan Config</h2>
+                                <div class="card-sub">Adjust lending ceilings or annual interest rates</div>
+                            </div>
+                        </div>
+                        <form class="form-grid" onSubmit={saveCfg}>
+                            <div class="field full">
+                                <label>Product</label>
+                                <select value={editId} onChange={[&](const lyn::Event& e){ editId = lyn::toInt(e.target.value); }}>
+                                    {data.loanConfigs.map([&](const LoanProduct& c) { return <option key={c.id} value={c.id}>{c.code} — {c.name}</option>; })}
+                                </select>
+                            </div>
+                            <div class="field"><label>Annual Rate (%)</label><input type="number" step="0.5" value={editRate} onInput={[&](const lyn::Event& e){ editRate = e.target.value; }} /></div>
+                            <div class="field"><label>Max Amount (₱)</label><input type="number" step="5000" value={editMax} onInput={[&](const lyn::Event& e){ editMax = e.target.value; }} /></div>
+                            <div class="field full"><label>Max Term (Months)</label><input type="number" min="3" max="60" value={editTerm} onInput={[&](const lyn::Event& e){ editTerm = e.target.value; }} /></div>
+                            <div class="field full"><button class="btn btn-primary" type="submit">Save Loan Config</button></div>
+                        </form>
+                    </div>}
+            </div>
+        </div>
+    );
+}
+
+// @Route("/employees")
+lyn::Node EmployeesPage() {
+    if (!page_member(true)) return {};
+    return (
+        <Shell title={"Employees & Loan Configuration"} subtitle={"Manage cooperative personnel and lending product rules"} activePath={"/employees"}>
+            <EmployeesPortal />
+        </Shell>
+    );
+}
+
+}

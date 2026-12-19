@@ -1,0 +1,39 @@
+#include "catalog.hpp"
+
+using namespace shop::components;
+
+namespace shop::products {
+
+// @Route("/products")
+lyn::Node ProductsIndex() {
+    const auto request = lyn::request();
+    const std::string sort = request.query("sort", "name"), search = request.query("q");
+    lyn::Page::title(search.empty() ? "Products" : "Products matching " + search);
+
+    const auto items = catalog::list(sort, search);
+    const std::string query = search.empty() ? "" : "q=" + lyn::urlEncode(search);
+
+    return (
+        <section>
+            <h1>Products</h1>
+            <div class="tabs">
+                <a href={query.empty() ? "/products" : "/products?" + query}>By name</a>
+                <a href={"/products?sort=price" + (query.empty() ? "" : "&" + query)}>By price</a>
+            </div>
+            <ul class="products">
+                {items.map([](const Tea& item) {
+                    return (
+                        <li>
+                            <a href={"/products/" + item.sku}>{item.name}</a>
+                            <span>{lyn::Fmt::moneyCents(item.price)}</span>
+                        </li>
+                    );
+                })}
+            </ul>
+            {items.empty() && <p>No products match &ldquo;{search}&rdquo;.</p>}
+            <DeliveryQuote />
+        </section>
+    );
+}
+
+}

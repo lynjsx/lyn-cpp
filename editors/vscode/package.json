@@ -1,0 +1,47 @@
+{
+  "name": "lyn-cpp",
+  "displayName": "Lyn C++ (.lyncpp)",
+  "description": "Colours, snippets and icons for .lyncpp files: C++20 with JSX.",
+  "version": "0.1.0",
+  "publisher": "lyn",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "lyncpp",
+        "aliases": [
+          "Lyn C++",
+          "lyncpp"
+        ],
+        "extensions": [
+          ".lyncpp"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/lyncpp-light.svg",
+          "dark": "./icons/lyncpp-dark.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "lyncpp",
+        "scopeName": "source.lyncpp",
+        "path": "./syntaxes/lyncpp.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "lyncpp",
+        "path": "./snippets/lyncpp.json"
+      }
+    ]
+  }
+}

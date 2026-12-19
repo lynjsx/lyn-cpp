@@ -1,0 +1,217 @@
+#include "coop.hpp"
+
+using namespace coop::actions;
+using namespace coop::components;
+
+namespace coop::pages {
+
+// Only while developing: become another member without a password
+lyn::Node RoleSwitcher() {
+    auto busy = lyn::state(false);
+    auto pick = [&](const std::string& email) {
+        busy = true;
+        const Redirect done = switch_demo_member(email);
+        lyn::navigate(done.redirect);
+    };
+    return (
+        <div class="row-actions">
+            <button class="btn btn-sm" type="button" disabled={busy} onClick={[&]{ pick("elena@coop.local"); }}>Elena (Board Chair)</button>
+            <button class="btn btn-sm" type="button" disabled={busy} onClick={[&]{ pick("marco@coop.local"); }}>Marco (Loan Officer)</button>
+            <button class="btn btn-sm" type="button" disabled={busy} onClick={[&]{ pick("carla@coop.local"); }}>Carla (Member)</button>
+            <button class="btn btn-sm" type="button" disabled={busy} onClick={[&]{ pick("sofia@coop.local"); }}>Sofia (Store &amp; Petty Cash)</button>
+            <button class="btn btn-sm" type="button" disabled={busy} onClick={[&]{ pick("david@coop.local"); }}>David (Treasurer)</button>
+            <button class="btn btn-sm" type="button" disabled={busy} onClick={[&]{ pick("ramon@coop.local"); }}>Ramon (Director)</button>
+        </div>
+    );
+}
+
+lyn::Node DashboardCoMakerAlerts(const std::vector<Invitation>& initial) {
+    auto list = lyn::state(initial);
+    auto msg = lyn::state("");
+
+    auto respond = [&](int64_t id, const std::string& decision) {
+        try {
+            respond_comaker_rpc(id, decision, "Responded from dashboard");
+            list = list.filter([&](const Invitation& i) { return i.id != id; });
+            msg = decision == "accept" ? "Co-maker guarantee accepted." : "Co-maker request declined.";
+        } catch (const std::exception& err) {
+            msg = err.what();
+        }
+    };
+
+    return (
+        <div class="card">
+            <div class="card-header">
+                <div>
+                    <h2 class="card-title">Co-Maker Guarantee Requests</h2>
+                    <div class="card-sub">Members asking you to co-guarantee their loan application</div>
+                </div>
+                <a class="btn btn-sm" href="/loans">Open Loans Portal</a>
+            </div>
+            {!msg.empty() && <div class="alert alert-info" style="margin-bottom:12px;">{msg}</div>}
+            {list.empty() ? (
+                <div class="empty-state">No pending co-maker invitations right now.</div>
+            ) : (
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr><th>Loan #</th><th>Borrower</th><th class="num">Guaranteed Share</th><th>Action</th></tr>
+                        </thead>
+                        <tbody>
+                            {list.map([&](const Invitation& r) {
+                                return (
+                                    <tr key={r.id}>
+                                        <td class="mono">{r.loan_number}</td>
+                                        <td>{r.borrower_name}</td>
+                                        <td class="num">{r.guaranteedFmt}</td>
+                                        <td>
+                                            <div class="row-actions">
+                                                <button class="btn btn-primary btn-sm" onClick={[&]{ respond(r.id, "accept"); }}>Accept</button>
+                                                <button class="btn btn-danger btn-sm" onClick={[&]{ respond(r.id, "decline"); }}>Decline</button>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+            )}
+        </div>
+    );
+}
+
+// @Route("/")
+lyn::Node Index() {
+    if (!page_member()) return {};
+    const Dashboard data = dashboard();
+    const Member& member = data.member;
+
+    return (
+        <Shell title={"Cooperative Dashboard"} subtitle={"Welcome back to BayaniCoop Multi-Purpose Cooperative"} activePath={"/"}>
+            <div class="grid grid-4">
+                <div class="stat-card">
+                    <span class="stat-label">Total Savings &amp; CBU</span>
+                    <span class="stat-value">{member.totalSavingsFmt}</span>
+                    <span class="stat-note">CBU {member.shareCapitalFmt} · Reg {member.regularSavingsFmt}</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Active Loan Balance</span>
+                    <span class="stat-value">{data.loanBalanceFmt}</span>
+                    <span class="stat-note">Net Member Equity: {data.netEquityFmt}</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Co-Maker Exposure</span>
+                    <span class="stat-value">{data.coMakerExposureFmt}</span>
+                    <span class="stat-note">{data.pendingCoMakerCount} pending invitation(s)</span>
+                </div>
+                <div class="stat-card">
+                    <span class="stat-label">Raffle &amp; Rewards</span>
+                    <span class="stat-value">{data.myTicketCount} Tickets</span>
+                    <span class="stat-note">{member.rewardPoints} Coop Mart points</span>
+                </div>
+            </div>
+
+            {lyn::isDev() &&
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Quick Role Switcher (Demo)</h2>
+                            <div class="card-sub">Switch perspectives across Member, Loan Officer, Store Clerk, Treasurer, and Board Chair</div>
+                        </div>
+                    </div>
+                    <RoleSwitcher />
+                </div>}
+
+            <div class="grid grid-2">
+                <DashboardCoMakerAlerts initial={data.pendingCoMakerList} />
+
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Open Board Resolutions</h2>
+                            <div class="card-sub">Active cooperative governance items</div>
+                        </div>
+                        {lyn::can("coop.manage") && <a class="btn btn-sm" href="/board">Board Portal</a>}
+                    </div>
+                    {data.openResolutions.empty() ? (
+                        <div class="empty-state">No open board resolutions.</div>
+                    ) : (
+                        <div class="table-wrap">
+                            <table>
+                                <thead><tr><th>Code</th><th>Title</th><th>Votes</th></tr></thead>
+                                <tbody>
+                                    {data.openResolutions.map([&](const OpenResolution& res) {
+                                        return (
+                                            <tr key={res.id}>
+                                                <td class="mono">{res.code}</td>
+                                                <td>{res.title}</td>
+                                                <td><span class="badge badge-info">{res.vote_count} cast</span></td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            <div class="grid grid-2">
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Recent Account Transactions</h2>
+                            <div class="card-sub">Latest movements in your cooperative ledger</div>
+                        </div>
+                        <a class="btn btn-sm" href="/balances">Full Balance View</a>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Ref</th><th>Account</th><th>Description</th><th class="num">Amount</th></tr></thead>
+                            <tbody>
+                                {data.recentTxns.map([&](const Movement& t) {
+                                    return (
+                                        <tr>
+                                            <td class="mono">{t.reference}</td>
+                                            <td>{t.account_type}</td>
+                                            <td>{t.note}</td>
+                                            <td class="num">{t.amountFmt}</td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Cooperative Activity Feed</h2>
+                            <div class="card-sub">Recent approvals, disbursements, and store orders</div>
+                        </div>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Actor</th><th>Action</th><th>Detail</th></tr></thead>
+                            <tbody>
+                                {data.recentAudit.map([&](const AuditEntry& a) {
+                                    return (
+                                        <tr>
+                                            <td><strong>{a.actor_name}</strong></td>
+                                            <td><span class="badge">{a.action}</span></td>
+                                            <td>{a.detail}</td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </Shell>
+    );
+}
+
+}

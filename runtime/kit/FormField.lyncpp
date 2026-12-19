@@ -1,0 +1,18 @@
+#include <lyn/lyn.hpp>
+
+namespace app::components {
+
+// A field of a form with its label and its error:
+// <FormField name="email" label="Email" type="email" value={email} error={emailError} />
+lyn::Node FormField(const std::string& name, const std::string& label, const std::string& type = "text",
+                    const std::string& value = "", const std::string& error = "") {
+    return (
+        <label class="form-field">
+            <span>{label}</span>
+            <input name={name} type={type} value={value} aria-invalid={error.empty() ? "false" : "true"} />
+            {error.empty() ? nullptr : <small class="form-error" role="alert">{error}</small>}
+        </label>
+    );
+}
+
+}  // namespace app::components

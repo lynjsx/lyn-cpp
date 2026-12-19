@@ -1,0 +1,118 @@
+#include "kanban.hpp"
+
+#include <string>
+
+using namespace kanban::actions;
+
+namespace kanban::pages {
+
+// @Route("/team")
+lyn::Node TeamPage() {
+    const auto user = currentUser();
+    if (!user) {
+        lyn::Page::redirect("/login");
+        return {};
+    }
+    lyn::Page::title("Team Workload & Email Digest — SprintFlow");
+    const bool isLead = user->leads();
+    auto team = lyn::live("users", loadTeam(), load_team_workload);
+    auto toast = lyn::context("toast", "");
+    auto recipient = lyn::state(user->email);
+    auto sending = lyn::state(false);
+    auto mailErr = lyn::state("");
+
+    auto sendDigest = [&](const lyn::Event& e) {
+        e.preventDefault();
+        sending = true;
+        mailErr = "";
+        try {
+            const auto sent = send_sprint_digest(recipient);
+            team = load_team_workload();
+            toast = "Delivered Sprint Digest email (#" + std::to_string(sent.jobId) + ") to " + sent.to + "!";
+        } catch (const std::exception& err) {
+            mailErr = err.what();
+        }
+        sending = false;
+    };
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <h1>Team Capacity &amp; Digest</h1>
+                    <p class="muted">
+                        Live story-point utilization · {team.unassignedCount} unassigned task(s) ({team.unassignedPts} pts)
+                    </p>
+                </div>
+            </header>
+
+            <section class="team-grid">
+                {team.members.map([&](const Member& m) {
+                    return (
+                        <article key={m.id} class="panel">
+                            <div class="row-between">
+                                <div class="row-gap">
+                                    <div class="avatar" style={"background:" + m.avatar_color}>{m.initials}</div>
+                                    <div>
+                                        <strong>{m.name}</strong>
+                                        <div class="small muted">{m.title}</div>
+                                    </div>
+                                </div>
+                                <span class={"pill pill-" + m.status}>{lyn::upper(m.status)}</span>
+                            </div>
+
+                            <div class="util-bar-wrap">
+                                <div class="row-between small">
+                                    <span>Active Load</span>
+                                    <strong>{m.open_pts} / {m.capacity_pts} pts ({m.utilization_pct}%)</strong>
+                                </div>
+                                <div class="progress-track">
+                                    <div class={m.utilization_pct > 100 ? "progress-fill fill-danger" : "progress-fill"} style={"width:" + std::to_string(m.bar_pct) + "%"}></div>
+                                </div>
+                            </div>
+
+                            <div class="row-between small muted">
+                                <span>{m.open_tasks} open · {m.done_pts} pts done</span>
+                                <span>{m.urgent} urgent · {m.bugs} bugs</span>
+                            </div>
+                        </article>
+                    );
+                })}
+            </section>
+
+            <section class="panel">
+                <div class="row-between">
+                    <div>
+                        <h2>Queueable Email Digest (Lyn Mailer)</h2>
+                        <p class="small muted">
+                            Dispatches a workload digest via <code>lyn::Mailer::send()</code> ({team.sentDigestsCount} sent to dev mail log)
+                        </p>
+                    </div>
+                </div>
+
+                {isLead ? (
+                    <form class="inline-form" onSubmit={sendDigest}>
+                        <input
+                            type="email"
+                            value={recipient}
+                            onInput={[&](const lyn::Event& e) { recipient = e.target.value; }}
+                            placeholder="recipient@sprintflow.io"
+                            required
+                        />
+                        <button type="submit" class="btn btn-primary" disabled={sending}>
+                            {sending ? "Sending..." : "✉ Send Digest Email"}
+                        </button>
+                    </form>
+                ) : (
+                    <p class="small muted">Switch to Admin or Lead role in the sidebar to trigger team digest emails.</p>
+                )}
+
+                {!mailErr.empty() && <div class="alert alert-danger">{mailErr}</div>}
+
+                {!team.lastDigest.empty() && <pre class="mail-preview">{team.lastDigest}</pre>}
+            </section>
+        </div>
+    );
+}
+
+}

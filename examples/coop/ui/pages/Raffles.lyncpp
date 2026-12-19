@@ -1,0 +1,110 @@
+#include "coop.hpp"
+
+using namespace coop::actions;
+using namespace coop::components;
+
+namespace coop::pages {
+
+lyn::Node RafflesPortal() {
+    const bool isStaff = current_member()->staff();
+    auto data = lyn::state(raffles());
+    auto msg = lyn::state("");
+    auto error = lyn::state("");
+
+    auto buyTicket = [&](int64_t id, int64_t qty) {
+        msg = "";
+        error = "";
+        try {
+            buy_raffle_tickets_rpc(id, qty);
+            data = load_raffles_rpc();
+            msg = "Purchased " + std::to_string(qty) + " raffle ticket(s)!";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+    };
+    auto doDraw = [&](int64_t id) {
+        msg = "";
+        error = "";
+        try {
+            const Winner drawn = draw_raffle_rpc(id);
+            data = load_raffles_rpc();
+            msg = "Winner drawn: " + drawn.winner + " (" + drawn.ticket + ")!";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+    };
+
+    return (
+        <div class="grid" style="gap:18px;">
+            {!msg.empty() && <div class="alert alert-success">{msg}</div>}
+            {!error.empty() && <div class="alert alert-danger">{error}</div>}
+
+            <div class="grid grid-2">
+                {data.raffles.map([&](const Raffle& r) {
+                    return (
+                        <div key={r.id} class="card">
+                            <div class="card-header">
+                                <div>
+                                    <div class="mono" style="font-size:0.75rem;color:var(--muted)">{r.code} · Draw {r.draw_date}</div>
+                                    <h2 class="card-title">{r.title}</h2>
+                                </div>
+                                <span class={r.status == "open" ? "badge badge-success" : "badge badge-info"}>{r.status}</span>
+                            </div>
+                            <p style="font-weight:600;margin:0 0 8px;">Grand Prize: {r.prize}</p>
+                            <div class="card-sub" style="margin-bottom:12px;">
+                                Ticket Price: {r.priceFmt} · Sold: {r.soldCount}/{r.max_tickets} · Your Tickets: <strong>{r.myTickets}</strong>
+                            </div>
+                            {r.status == "drawn" ? (
+                                <div class="alert alert-info">Winner: <strong>{r.winner_name}</strong> ({r.winning_ticket})</div>
+                            ) : (
+                                <div class="row-actions">
+                                    <button type="button" class="btn btn-primary btn-sm" onClick={[&]{ buyTicket(r.id, 1); }}>Buy 1 Ticket ({r.priceFmt})</button>
+                                    <button type="button" class="btn btn-sm" onClick={[&]{ buyTicket(r.id, 3); }}>Buy 3 Tickets</button>
+                                    {isStaff &&
+                                        <button type="button" class="btn btn-sm" onClick={[&]{ doDraw(r.id); }}>🎲 Draw Winner</button>}
+                                </div>
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">My Raffle Tickets ({data.myTickets.size()})</h2>
+                        <div class="card-sub">Official numbered cooperative draw entries</div>
+                    </div>
+                </div>
+                {data.myTickets.empty() ? (
+                    <div class="empty-state">You have no raffle tickets yet.</div>
+                ) : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Ticket Code</th><th>Raffle</th><th>Draw Date</th></tr></thead>
+                            <tbody>
+                                {data.myTickets.map([&](const Ticket& t) {
+                                    return (
+                                        <tr><td class="mono">{t.ticket_code}</td><td>{t.raffle_title}</td><td class="mono">{t.draw_date}</td></tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}
+
+// @Route("/raffles")
+lyn::Node RafflesPage() {
+    if (!page_member()) return {};
+    return (
+        <Shell title={"Raffle Draws"} subtitle={"Member appreciation raffles with CSPRNG fair draws"} activePath={"/raffles"}>
+            <RafflesPortal />
+        </Shell>
+    );
+}
+
+}

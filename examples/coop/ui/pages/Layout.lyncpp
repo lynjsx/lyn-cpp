@@ -1,0 +1,12 @@
+#include <lyn/lyn.hpp>
+
+namespace coop::pages {
+
+// @Layout
+lyn::Node Layout(const lyn::Node& children) {
+    lyn::Page::head("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">");
+    lyn::Page::head("<link rel=\"stylesheet\" href=\"/style.css\">");
+    return <>{children}</>;
+}
+
+}

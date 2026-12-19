@@ -1,0 +1,19 @@
+#include <lyn/lyn.hpp>
+
+namespace coop::pages {
+
+// @NotFound
+lyn::Node NotFound() {
+    lyn::Page::title("Not Found — BayaniCoop");
+    return (
+        <div class="auth-page">
+            <div class="auth-card">
+                <h2>404 — Page Not Found</h2>
+                <p class="card-sub">No BayaniCoop page exists at <code>{lyn::Page::path()}</code>.</p>
+                <div style="margin-top:14px"><a class="btn btn-primary" href="/">← Return to Dashboard</a></div>
+            </div>
+        </div>
+    );
+}
+
+}

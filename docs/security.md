@@ -1,0 +1,74 @@
+# Security
+
+## Who may do what
+
+Guards are annotations in a comment of their own, above the function. They work above pages, components, endpoints and
+server functions. One that is misspelled, in the wrong place or in the middle of other text is an error when compiling.
+
+| | |
+|---|---|
+| `// @Auth` | signed in |
+| `// @Auth("admin", "staff")` | with one of these roles |
+| `// @Permission("loans.approve")` | with this permission |
+| `// @RateLimit(10, 60)` | 10 times in 60 seconds from one address |
+| `// @Public` | everybody; for server functions only |
+
+```cpp
+// @Permission("loans.approve")
+std::string approve_loan(int64_t id) { return "Approved loan " + std::to_string(id); }
+
+// @Init
+void board_role() {
+    lyn::Perms::defineRole("board", "The board");
+    lyn::Perms::grantRole("board", "loans.approve");
+}
+```
+
+- A browser can only call functions that handlers call. Every other name gets the same 404.
+- A guard is asked when the request comes from a browser, not when one C++ function calls another.
+- `<button permission="loans.approve">` leaves the button out of the page. It guards nothing: the function needs its own.
+- A function must still check whether this person may touch this row.
+
+## C++ is C++
+
+Lyn checks what comes in from the browser, and its own code is tested with AddressSanitizer. Your C++ has the dangers C++ always
+has: a reference to something that is gone, an index that is too large. Use `.at(i)`, containers and values instead of raw pointers.
+When the app crashes, the server starts again by itself.
+
+An exception never stops the server. Visitors see the text of a `lyn::RpcError`; of every other one only "Server error".
+
+## Signing in
+
+Name the table in `lyn.json`:
+
+```json
+{ "name": "Shop", "database": "data/shop.sqlite", "auth": { "table": "users" } }
+```
+
+Then every request looks the account up again: a deleted account is signed out, a changed role counts at once, and a changed
+password ends the old sessions. Without `auth.table` none of that happens.
+
+Use `lyn::Auth::hash` and `lyn::Auth::verify` for passwords: 600,000 rounds of PBKDF2. See [Signing in](auth.md).
+
+## In production
+
+```ini
+LYN_ENV=production
+APP_KEY=at-least-32-characters-from-openssl-rand-hex-32
+TRUSTED_PROXIES=127.0.0.1
+```
+
+**`serve` runs in development unless `LYN_ENV` (or `APP_ENV`) is `production`.** In production it doesn't start without
+`APP_KEY`, and Studio and reloading are off. Keep `.env` out of git.
+
+Put a web server in front for TLS and for slow or very many visitors: Lyn speaks HTTP/1.1 without TLS.
+
+## Addresses that a visitor gives
+
+Before your server fetches one, ask `lyn::Outbound::allowed(url)`: it refuses addresses inside your network.
+
+## Not included
+
+- Mail goes to a relay on this computer or network: there is no TLS.
+- `lyn::Auth::login` trusts what it gets: check the password first.
+- Permissions have no expiry.

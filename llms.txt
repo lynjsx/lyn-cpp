@@ -1,0 +1,111 @@
+# Lyn C++ (.lyncpp)
+
+> C++20 with JSX in one file, compiled to machine code on the server and, for state and events, to JavaScript in the browser.
+
+Check every change with `lyncpp check <dir>`: it reports unknown names, components, annotations and permissions, with the line.
+
+## A component and a server function
+
+```cpp
+// @Public
+std::string order_tickets(int quantity) {
+    if (quantity < 1 || quantity > 20) throw lyn::RpcError("Order between 1 and 20 tickets");
+    lyn::Db::exec("INSERT INTO orders (quantity) VALUES (?)", {quantity});
+    return "Ordered: " + std::to_string(quantity);
+}
+
+lyn::Node Tickets() {
+    const int price = 25;
+    auto quantity = lyn::state(2);
+    auto answer = lyn::state("");
+    auto order = [&] {
+        try { answer = order_tickets(quantity); } catch (const std::exception& error) { answer = error.what(); }
+    };
+    return (
+        <section>
+            <button disabled={quantity == 0} onClick={[&]{ quantity--; }}>-</button>
+            {" "}{quantity}{" "}
+            <button onClick={[&]{ quantity++; }}>+</button>
+            <p>Total: ${quantity * price}</p>
+            {quantity > 10 && <p>That is a lot.</p>}
+            <button onClick={order}>Order</button>
+            <p>{answer}</p>
+        </section>
+    );
+}
+```
+
+Everything is C++20. `lyn::state`, `lyn::context` and `lyn::live` stand alone at the start of a component: `auto x = lyn::state(...)`.
+Handlers are lambdas `[&]{ ... }` or `[&](const lyn::Event& e) { ... }`; they change state with = += ++ push_back and so on.
+Markup, loops, if, switch and lambdas that follow state also run in the browser and keep the meaning of C++. What can't is an error.
+Lists: `{items.map([&](const Item& i) { return <li key={i.id}>{i.name}</li>; })}` on state, std::vector and lyn::Json; or
+lyn::map(list, f). Conditions: `{cond && <p/>}`, `{cond ? <a/> : <b/>}`, `if (...) return <a/>;`. cond must be bool.
+Events: onClick, onInput, onChange, onSubmit, onKeyDown; `e.target.value`, `e.target.checked`, `e.key`; `class`, not className.
+A struct that is state, goes to the browser or comes from a row: `struct Tea { std::string sku; double price = 0; };` and below it
+`LYN_JSON(Tea, sku, price);`
+
+## Files
+
+ui/pages/index.lyncpp is /, ui/pages/about.lyncpp is /about, ui/pages/layout.lyncpp goes around pages
+(`lyn::Node Layout(const lyn::Props& props)`, {props.children()}), ui/pages/notfound.lyncpp is the 404 page. Other .lyncpp files in
+ui/ hold components and functions. bootstrap.cpp, src/**/*.cpp and *.hpp are ordinary C++ with `#include <lyn/lyn.hpp>`:
+`void lyn_app_bootstrap(lyn::App& app)` runs at the start. Settings: lyn.json (name, database, port, navigation, auth.table,
+sessionCookie, cc) and .env. Two files with the same names need a namespace each: `namespace shop::cart { ... }`, and
+`using namespace shop::cart;` where they are used.
+
+## Annotations: in a // comment of their own, above the function
+
+- Pages: @Route("/products/{sku}") @Layout @NoLayout @NotFound
+- Guards: @Public @Auth @Auth("admin") @Permission("loans.approve") @RateLimit(10, 60). A function that a handler calls needs
+  @Public, @Auth or @Permission.
+- Functions: @Rpc("name") @Endpoint("GET", "/api/x") @Init @Job("type") @Scheduled("30 8 * * 1-5") @Service("name")
+  @Admin(title="Members", type="table", group="People"); types: table stats detail chart log json form action import
+
+A permission must be given to a role: lyn::Perms::grantRole("staff", "loans.approve") in an @Init function.
+
+## Types
+
+Server functions take and return numbers, bool, std::string, std::vector, std::map, std::optional, structs with LYN_JSON and
+lyn::Json, or nothing. Endpoints take `const lyn::Request& request` or nothing, and may return lyn::Response. Jobs take
+`const lyn::Job& job`, `const lyn::Json& payload` or nothing. Components take `const lyn::Props& props` or nothing.
+
+## Calls, all in namespace lyn
+
+- Page::title(text) Page::stylesheet(href) Page::head(html) Page::path() Page::redirect(path) Page::notFound() Page::status(n)
+- state(first) context(name, first) live(channel, first[, "loader"]); Node::raw(html)
+- props.str(name, fallback) props.integer props.num props.flag props.get props.has props.all() props.children()
+- request() gives the request: request.param(name) request.query(name, fallback) request.header(name) request.cookie(name)
+  request.method() request.path() request.ip() request.body() request.rawBody() request.files(): "" when not there
+- Response::json(v, status) Response::text(t) Response::html(h) Response::csv(filename, rows) Response::file(name, type, data)
+  Response::redirect(path); throw RpcError(message, status = 400)
+- Db::query(sql, {values}) Db::one Db::scalarInt Db::exec (rows changed) Db::execScript(sql) Db::lastId() Db::transaction(f)
+  Db::begin() Db::commit() Db::rollback() Db::csvFromQuery; Db::query<Tea>(...) is std::vector<Tea>, Db::one<Tea>(...) std::optional
+- Model::create(schema, values) Model::update(schema, id, values) Model::find(schema, id) Model::all(schema) Model::remove(schema, id)
+- Auth::user() Auth::check() Auth::id() Auth::login(row) Auth::logout() Auth::hash(password) Auth::verify(password, hash)
+  Auth::needsRehash(hash) Auth::endSessions(id) can(permission) isDev()
+- Session::get(name) Session::str Session::set(name, v) Session::del(name) Session::csrf()
+- Perms::defineRole(role, text) Perms::define(permission, group, text) Perms::grantRole Perms::denyRole Perms::assignRole(id, role)
+  Perms::unassignRole Perms::grantUser(id, permission) Perms::denyUser Perms::userCan Perms::roles(id) Perms::inspect
+- Live::allow(channel, "public"|"auth"|"role:x"|"owner") Live::emit(channel, v) Live::prune(n)
+- Queue::push(type, payload, {.priority, .delay, .attempts, .unique, .owner}) Queue::get(id) Queue::list() Queue::stats() Queue::work(n);
+  job.progress(percent, text) job.payload job.id
+- Cache::get(key) Cache::set(key, v, seconds) Cache::del(key) Mailer::send(to, subject, text) Mailer::sent()
+- Storage::put(path, data) Storage::get(path) (std::optional) Storage::exists Storage::del Storage::url(path, seconds)
+- Validator::check(values, rules): {field: [messages]}, empty when all is well; rules "required|min:3|max:40|email|url|numeric|integer|in:a,b"
+- Json::object({{"a", 1}}) Json::array({1, 2}) Json::parse(text) (std::optional) v.stringify() v.str(name) v.integer(name) v.num(name)
+  v.flag(name) v.get(name) v.has(name) v.set(name, x) v.push(x) v[0] v.size() v.asStr() v.asInt() v.isNull(); fromJson<T>(v) toJson(x)
+- Env::get(name) Env::isProd() Outbound::allowed(url) Crypto::sha256 Crypto::hmacSha256 Crypto::randomHex Crypto::same
+  Token::sign Token::verify Service::sign Service::verify(secret, request) Pkce::generate Pkce::verify
+- Also in the browser: Date::today() Date::addDays(date, n) Date::weekday Date::monday Date::iso Date::now Date::nowMs
+  Fmt::money(amount, "$") Fmt::moneyCents(cents, "$") Fmt::fixed(x, 2) Fmt::count(n) Finance::amortCalc Finance::payrollCalc
+  upper lower trim replace slice split join initials urlEncode toInt(text, fallback) toDouble range map filter sorted reversed sum
+  sumValues
+- In handlers only: navigate("/path") reload() confirm(question) alert(text) prompt(question) later(ms, f) every(ms, f) stop(id)
+  store(key, v) stored(key) copyText(text) focus(selector) print() upload(url, e.target.files) setStyle setAttribute removeAttribute
+  debug(v) js("...")
+
+## Commands
+
+lyncpp new|serve|check|list|compile|migrate|queue:work|queue:stats|schedule:list|ui:list|ui:add|clear|lsp
+
+More: docs/README.md

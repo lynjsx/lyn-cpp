@@ -1,0 +1,175 @@
+#include "kanban.hpp"
+
+#include <string>
+#include <vector>
+
+using namespace kanban::actions;
+
+namespace kanban::pages {
+
+// @Layout
+lyn::Node Layout(const lyn::Node& children, const std::string& title = "") {
+    if (title.empty()) lyn::Page::title("SprintFlow — Zero-JS Lyn Kanban & Project Management");
+    lyn::Page::head("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">");
+    lyn::Page::head("<link rel=\"stylesheet\" href=\"/style.css\">");
+
+    const auto user = currentUser();
+    const bool dev = lyn::isDev();
+    const auto accounts = dev ? demoUsers() : std::vector<Account>();
+    const int64_t userId = user ? user->id : 0;
+    const std::string path = lyn::Page::path();
+    const bool isLogin = path == "/login";
+
+    auto projects = lyn::live("projects", listProjects(), list_projects);
+    auto theme = lyn::context("theme", "light");
+    auto toast = lyn::context("toast", "");
+    auto switcherOpen = lyn::state(false);
+
+    auto toggleTheme = [&] {
+        theme = theme == "dark" ? "light" : "dark";
+        if (theme == "light") {
+            lyn::removeAttribute("html", "style");
+            return;
+        }
+        lyn::setStyle("--bg", "#0b1120");
+        lyn::setStyle("--surface", "#111827");
+        lyn::setStyle("--surface-2", "#1e293b");
+        lyn::setStyle("--surface-3", "#243247");
+        lyn::setStyle("--border", "#26344d");
+        lyn::setStyle("--text", "#f1f5f9");
+        lyn::setStyle("--muted", "#94a3b8");
+        lyn::setStyle("--accent", "#818cf8");
+        lyn::setStyle("--accent-soft", "rgba(129,140,248,.16)");
+    };
+    auto signOut = [&] {
+        sign_out_user();
+        lyn::Page::redirect("/login");
+    };
+    auto switchTo = [&](int64_t id) {
+        switch_user(id);
+        switcherOpen = false;
+        lyn::reload();
+    };
+    auto navClass = [&](const std::string& href) { return path == href ? "nav-item active" : "nav-item"; };
+
+    return (
+        <div class={isLogin ? "app-shell auth-shell" : "app-shell"}>
+            {!isLogin && (
+                <aside class="sidebar">
+                    <div class="brand">
+                        <span class="brand-mark">SF</span>
+                        <div>
+                            <div class="brand-name">SprintFlow</div>
+                            <div class="brand-sub">Lyn-C++ Kanban</div>
+                        </div>
+                    </div>
+
+                    <div class="nav-section">Workspace</div>
+                    <nav class="nav-list">
+                        <a href="/" class={navClass("/")}>
+                            <span class="nav-ic">◫</span>
+                            <span>Kanban Board</span>
+                        </a>
+                        <a href="/sprints" class={navClass("/sprints")}>
+                            <span class="nav-ic">⟳</span>
+                            <span>Sprints &amp; Backlog</span>
+                        </a>
+                        <a href="/team" class={navClass("/team")}>
+                            <span class="nav-ic">◎</span>
+                            <span>Team &amp; Digest</span>
+                        </a>
+                        <a href="/insights" class={navClass("/insights")}>
+                            <span class="nav-ic">◩</span>
+                            <span>Insights &amp; Cron</span>
+                        </a>
+                    </nav>
+
+                    <div class="nav-section">Projects</div>
+                    <div class="proj-list">
+                        {projects.map([&](const ProjectLink& pr) {
+                            return (
+                                <a key={pr.id} href={"/?project=" + lyn::urlEncode(pr.code)} class="proj-item">
+                                    <span class="dot" style={"background:" + pr.color}></span>
+                                    <span class="proj-name">{pr.name}</span>
+                                    <span class="proj-badge">{pr.open_count}</span>
+                                </a>
+                            );
+                        })}
+                    </div>
+
+                    <div class="sidebar-spacer"></div>
+
+                    <div class="sidebar-tools">
+                        <button type="button" class="btn btn-ghost btn-block" onClick={toggleTheme}>
+                            {theme == "dark" ? "☀ Light Theme" : "☾ Dark Theme"}
+                        </button>
+                        <a href="/_lyn/studio" class="btn btn-ghost btn-block" data-reload>
+                            ⚙ Lyn Studio
+                        </a>
+                        <a href="/_lyn/admin" class="btn btn-ghost btn-block" data-reload>
+                            🛡 Admin Console
+                        </a>
+                    </div>
+
+                    <div class="persona-box">
+                        {user ? (
+                            <div>
+                                <div class="persona-row">
+                                    <div class="avatar" style={"background:" + user->avatar_color}>
+                                        {lyn::upper(user->name.substr(0, 2))}
+                                    </div>
+                                    <div class="persona-meta">
+                                        <div class="persona-name">{user->name}</div>
+                                        <div class="persona-role">{user->role} · {user->title}</div>
+                                    </div>
+                                </div>
+                                <div class="persona-actions">
+                                    {dev && (
+                                        <button type="button" class="btn btn-sm btn-ghost" onClick={[&] { switcherOpen = !switcherOpen; }}>
+                                            {switcherOpen ? "Hide" : "Switch Role"}
+                                        </button>
+                                    )}
+                                    <button type="button" class="btn btn-sm btn-ghost" onClick={signOut}>
+                                        Sign Out
+                                    </button>
+                                </div>
+                                {switcherOpen && (
+                                    <div class="persona-list">
+                                        {accounts.map([&](const Account& acc) {
+                                            return (
+                                                <button
+                                                    key={acc.id}
+                                                    type="button"
+                                                    class={acc.id == userId ? "persona-opt current" : "persona-opt"}
+                                                    onClick={[&] { switchTo(acc.id); }}
+                                                >
+                                                    <span>{acc.name}</span>
+                                                    <span class="pill pill-subtle">{acc.role}</span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+                            </div>
+                        ) : (
+                            <a href="/login" class="btn btn-primary btn-block">Sign In</a>
+                        )}
+                    </div>
+                </aside>
+            )}
+
+            <main class={isLogin ? "main-area auth-main" : "main-area"}>
+                {children}
+            </main>
+
+            {!toast.empty() && (
+                <div class="toast" style="z-index: 3000">
+                    <span>{toast}</span>
+                    <button type="button" class="toast-close" onClick={[&] { toast = ""; }}>×</button>
+                </div>
+            )}
+        </div>
+    );
+}
+
+}

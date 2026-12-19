@@ -1,0 +1,19 @@
+#include <lyn/lyn.hpp>
+
+namespace kanban::pages {
+
+// @NotFound
+lyn::Node NotFound() {
+    lyn::Page::title("Not Found — SprintFlow");
+    return (
+        <div class="page">
+            <div class="panel">
+                <h1>404 — Page Not Found</h1>
+                <p class="muted">No route matches <code>{lyn::Page::path()}</code>.</p>
+                <div><a href="/" class="btn btn-primary">← Back to Kanban Board</a></div>
+            </div>
+        </div>
+    );
+}
+
+}

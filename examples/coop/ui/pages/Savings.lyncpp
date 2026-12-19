@@ -1,0 +1,103 @@
+#include "coop.hpp"
+
+using namespace coop::actions;
+using namespace coop::components;
+
+namespace coop::pages {
+
+lyn::Node SavingsManager() {
+    auto data = lyn::state(balances());
+    auto kind = lyn::state("deposit");
+    auto acct = lyn::state("regularSavings");
+    auto amount = lyn::state("2500");
+    auto note = lyn::state("");
+    auto msg = lyn::state("");
+    auto error = lyn::state("");
+    auto busy = lyn::state(false);
+
+    auto doSubmit = [&](const lyn::Event& e) {
+        e.preventDefault();
+        busy = true;
+        msg = "";
+        error = "";
+        try {
+            data = savings_transact(kind, acct, lyn::toDouble(amount), note);
+            msg = "Transaction posted successfully!";
+            note = "";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+        busy = false;
+    };
+
+    return (
+        <div class="grid grid-2">
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Deposit, Withdraw or Top-Up CBU</h2>
+                        <div class="card-sub">Instant posting to your BayaniCoop member ledger</div>
+                    </div>
+                </div>
+                {!msg.empty() && <div class="alert alert-success" style="margin-bottom:12px;">{msg}</div>}
+                {!error.empty() && <div class="alert alert-danger" style="margin-bottom:12px;">{error}</div>}
+                <form class="form-grid" onSubmit={doSubmit}>
+                    <div class="field">
+                        <label>Operation</label>
+                        <select value={kind} onChange={[&](const lyn::Event& e){ kind = e.target.value; }}>
+                            <option value="deposit">Deposit Funds</option>
+                            <option value="withdraw">Withdraw Funds</option>
+                            <option value="transfer_to_cbu">Transfer Regular Savings → CBU</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Account</label>
+                        <select value={acct} onChange={[&](const lyn::Event& e){ acct = e.target.value; }}>
+                            <option value="regularSavings">Regular Savings</option>
+                            <option value="shareCapital">Share Capital (CBU)</option>
+                            <option value="timeDeposit">Time Deposit</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>Amount (₱)</label>
+                        <input type="number" min="100" step="100" value={amount} onInput={[&](const lyn::Event& e){ amount = e.target.value; }} required />
+                    </div>
+                    <div class="field">
+                        <label>Memo / Reference</label>
+                        <input type="text" value={note} onInput={[&](const lyn::Event& e){ note = e.target.value; }} placeholder="e.g. Monthly payroll savings" />
+                    </div>
+                    <div class="field full">
+                        <button class="btn btn-primary" type="submit" disabled={busy}>{busy ? "Posting..." : "Post Transaction"}</button>
+                    </div>
+                </form>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Current Account Balances</h2>
+                        <div class="card-sub">Updated immediately upon posting</div>
+                    </div>
+                </div>
+                <div class="grid grid-2" style="margin-bottom:14px;">
+                    <div class="stat-card"><span class="stat-label">Share Capital (CBU)</span><span class="stat-value">{data.member.shareCapitalFmt}</span></div>
+                    <div class="stat-card"><span class="stat-label">Regular Savings</span><span class="stat-value">{data.member.regularSavingsFmt}</span></div>
+                    <div class="stat-card"><span class="stat-label">Time Deposit</span><span class="stat-value">{data.member.timeDepositFmt}</span></div>
+                    <div class="stat-card"><span class="stat-label">Total Equity</span><span class="stat-value">{data.member.totalSavingsFmt}</span></div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// @Route("/savings")
+lyn::Node Savings() {
+    if (!page_member()) return {};
+    return (
+        <Shell title={"Savings & CBU"} subtitle={"Manage Share Capital (CBU), Regular Savings & Time Deposits"} activePath={"/savings"}>
+            <SavingsManager />
+        </Shell>
+    );
+}
+
+}

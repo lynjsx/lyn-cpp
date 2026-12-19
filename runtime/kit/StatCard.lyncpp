@@ -1,0 +1,16 @@
+#include <lyn/lyn.hpp>
+
+namespace app::components {
+
+// One figure: <StatCard label="Orders today" value={count} trend="+12%" />
+lyn::Node StatCard(const std::string& label, const lyn::Json& value, const std::string& trend = "") {
+    return (
+        <div class="stat-card">
+            <div class="stat-label">{label}</div>
+            <div class="stat-value">{value}</div>
+            {trend.empty() ? nullptr : <div class="stat-trend">{trend}</div>}
+        </div>
+    );
+}
+
+}  // namespace app::components

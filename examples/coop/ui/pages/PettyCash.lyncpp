@@ -1,0 +1,118 @@
+#include "coop.hpp"
+
+using namespace coop::actions;
+using namespace coop::components;
+
+namespace coop::pages {
+
+lyn::Node PettyCashPortal() {
+    const bool isStaff = current_member()->staff();
+    auto data = lyn::state(petty_cash());
+    auto kind = lyn::state("disburse");
+    auto cat = lyn::state("Office Supplies");
+    auto amt = lyn::state("500");
+    auto payee = lyn::state("");
+    auto purpose = lyn::state("");
+    auto msg = lyn::state("");
+    auto error = lyn::state("");
+
+    auto postVoucher = [&](const lyn::Event& e) {
+        e.preventDefault();
+        msg = "";
+        error = "";
+        try {
+            data = record_petty_cash_rpc(kind, cat, lyn::toDouble(amt), payee, purpose);
+            payee = "";
+            purpose = "";
+            msg = "Petty cash voucher posted!";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+    };
+
+    return (
+        <div class="grid" style="gap:18px;">
+            <div class="grid grid-3">
+                <div class="stat-card"><span class="stat-label">Imprest Fund Balance</span><span class="stat-value">{data.balanceFmt}</span><span class="stat-note">Available cash on hand</span></div>
+                <div class="stat-card"><span class="stat-label">Total Replenished</span><span class="stat-value">{data.totalInFmt}</span><span class="stat-note">Treasury transfers in</span></div>
+                <div class="stat-card"><span class="stat-label">Total Disbursed</span><span class="stat-value">{data.totalOutFmt}</span><span class="stat-note">Vouchered branch expenses</span></div>
+            </div>
+
+            {!msg.empty() && <div class="alert alert-success">{msg}</div>}
+            {!error.empty() && <div class="alert alert-danger">{error}</div>}
+
+            <div class="grid grid-2">
+                {isStaff &&
+                    <div class="card">
+                        <div class="card-header">
+                            <div>
+                                <h2 class="card-title">Record Petty Cash Voucher</h2>
+                                <div class="card-sub">Log branch disbursements or treasury replenishments</div>
+                            </div>
+                        </div>
+                        <form class="form-grid" onSubmit={postVoucher}>
+                            <div class="field">
+                                <label>Voucher Type</label>
+                                <select value={kind} onChange={[&](const lyn::Event& e){ kind = e.target.value; }}>
+                                    <option value="disburse">Expense Disbursement</option>
+                                    <option value="replenish">Fund Replenishment</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label>Category</label>
+                                <select value={cat} onChange={[&](const lyn::Event& e){ cat = e.target.value; }}>
+                                    <option value="Office Supplies">Office Supplies</option>
+                                    <option value="Utilities & Logistics">Utilities &amp; Logistics</option>
+                                    <option value="Member Assembly">Member Assembly</option>
+                                    <option value="Fund Replenishment">Fund Replenishment</option>
+                                </select>
+                            </div>
+                            <div class="field"><label>Amount (₱)</label><input type="number" min="10" step="10" value={amt} onInput={[&](const lyn::Event& e){ amt = e.target.value; }} required /></div>
+                            <div class="field"><label>Payee / Source</label><input type="text" value={payee} onInput={[&](const lyn::Event& e){ payee = e.target.value; }} placeholder="e.g. National Book Store" required /></div>
+                            <div class="field full"><label>Purpose</label><input type="text" value={purpose} onInput={[&](const lyn::Event& e){ purpose = e.target.value; }} placeholder="Receipt description..." required /></div>
+                            <div class="field full"><button class="btn btn-primary" type="submit">Post Voucher</button></div>
+                        </form>
+                    </div>}
+
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Petty Cash Ledger ({data.vouchers.size()})</h2>
+                            <div class="card-sub">Audited voucher log</div>
+                        </div>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Voucher</th><th>Date</th><th>Category</th><th>Payee</th><th class="num">Amount</th></tr></thead>
+                            <tbody>
+                                {data.vouchers.map([&](const Voucher& v) {
+                                    return (
+                                        <tr key={v.id}>
+                                            <td class="mono">{v.voucher_no}</td>
+                                            <td class="mono">{v.created_at}</td>
+                                            <td><span class={v.kind == "replenish" ? "badge badge-success" : "badge"}>{v.category}</span></td>
+                                            <td>{v.payee}<div class="card-sub">{v.purpose}</div></td>
+                                            <td class="num">{v.kind == "replenish" ? "+" : "-"}{v.amountFmt}</td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// @Route("/petty-cash")
+lyn::Node PettyCashPage() {
+    if (!page_member(true)) return {};
+    return (
+        <Shell title={"Petty Cash"} subtitle={"Imprest petty cash custody, expense vouchers & replenishments"} activePath={"/petty-cash"}>
+            <PettyCashPortal />
+        </Shell>
+    );
+}
+
+}

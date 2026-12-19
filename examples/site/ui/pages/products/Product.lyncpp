@@ -1,0 +1,40 @@
+#include "catalog.hpp"
+
+namespace shop::products {
+
+// @Route("/products/{sku}")
+lyn::Node ProductPage() {
+    const std::string sku = lyn::request().param("sku");
+    if (sku == "tea") {
+        lyn::Page::redirect("/products/green-tea");
+        return {};
+    }
+    const auto product = catalog::find(sku);
+    if (!product) {
+        lyn::Page::notFound();
+        return {};
+    }
+    lyn::Page::title(product->name);
+
+    auto qty = lyn::state(1);
+    auto cart = lyn::context("cart", lyn::Json::object());
+    const int64_t inCart = cart.integer(sku);
+
+    return (
+        <article>
+            <h1>{product->name}</h1>
+            <p>{product->about}</p>
+            <p>
+                <button type="button" onClick={[&]{ qty = std::max(1, qty - 1); }}>-</button>
+                {" "}{qty}{" "}
+                <button type="button" onClick={[&]{ qty += 1; }}>+</button>
+                {" "}{lyn::Fmt::moneyCents(product->price)} each{" "}
+                <button type="button" class="add" onClick={[&]{ cart.set(sku, cart.integer(sku) + qty); }}>Add to cart</button>
+            </p>
+            <p class="in-cart">{inCart > 0 ? std::to_string(inCart) + " in your cart" : ""}</p>
+            <p><a href="/products">Back to products</a></p>
+        </article>
+    );
+}
+
+}

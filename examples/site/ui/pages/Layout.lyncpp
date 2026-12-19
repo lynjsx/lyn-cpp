@@ -1,0 +1,28 @@
+#include <lyn/lyn.hpp>
+
+namespace shop::pages {
+
+// @Layout
+lyn::Node Layout(const lyn::Node& children, const std::string& title = "") {
+    if (title.empty()) lyn::Page::title("Tea shop");
+    lyn::Page::head("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">");
+    lyn::Page::head("<link rel=\"stylesheet\" href=\"/site.css\">");
+    auto dark = lyn::state(false);
+    auto cart = lyn::context("cart", lyn::Json::object());
+
+    return (
+        <div class={dark ? "site dark" : "site"}>
+            <nav>
+                <a href="/">Home</a>
+                <a href="/products">Products</a>
+                <a href="/about">About</a>
+                <span class="spacer"></span>
+                <span class="cart">Cart: {lyn::sumValues(cart)}</span>
+                <button type="button" onClick={[&]{ dark = !dark; }}>{dark ? "Light" : "Dark"}</button>
+            </nav>
+            <main>{children}</main>
+        </div>
+    );
+}
+
+}

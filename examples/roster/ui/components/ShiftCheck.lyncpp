@@ -1,0 +1,34 @@
+#include <lyn/lyn.hpp>
+
+namespace roster::components {
+
+// What the working-time rules say about a shift this long
+// @Public
+std::string check_shift_length(int64_t hours) {
+    return hours >= 9 ? "Too long: split this shift" : "Allowed, with a 30-minute break";
+}
+
+// Asks the server with check_shift_length and shows the answer: the if follows the state in the browser
+lyn::Node ShiftCheck() {
+    auto count = lyn::state(4);
+    auto answer = lyn::state("");
+
+    if (!answer.empty()) {
+        return (
+            <div class="card" style="display:block;margin-top:16px;padding:16px">
+                <strong>{answer}</strong>
+                {" "}<button type="button" class="btn btn-sm" onClick={[&]{ answer = ""; }}>Change</button>
+            </div>
+        );
+    }
+    return (
+        <div class="card" style="display:block;margin-top:16px;padding:16px">
+            <strong>Shift length:</strong> {count} hours
+            {" "}<button type="button" class="btn btn-sm" disabled={count <= 4} onClick={[&]{ count--; }}>Less</button>
+            {" "}<button type="button" class="btn btn-sm" onClick={[&]{ count++; }}>More</button>
+            {" "}<button type="button" class="btn btn-sm btn-primary" onClick={[&]{ answer = check_shift_length(count); }}>Check the rules</button>
+        </div>
+    );
+}
+
+}

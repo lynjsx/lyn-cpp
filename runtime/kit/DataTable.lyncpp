@@ -1,0 +1,28 @@
+#include <lyn/lyn.hpp>
+
+namespace app::components {
+
+// Rows of a query, searched in the browser:
+// <DataTable rows={rows} columns={columns} />, where columns is a list of { key, label }
+lyn::Node DataTable(const lyn::Json& rows, const lyn::Json& columns) {
+    auto search = lyn::state("");
+    auto found = [&](const lyn::Json& row) {
+        const std::string wanted = lyn::lower(search);
+        return search.empty() || columns.some([&](const lyn::Json& c) { return lyn::lower(row.str(c.str("key"))).find(wanted) != std::string::npos; });
+    };
+    return (
+        <div class="data-table">
+            <input type="search" placeholder="Search" value={search} onInput={[&](const lyn::Event& e) { search = e.target.value; }} />
+            <table class="table">
+                <thead><tr>{columns.map([&](const lyn::Json& c) { return <th>{c.str("label")}</th>; })}</tr></thead>
+                <tbody>
+                    {rows.filter(found).map([&](const lyn::Json& row) {
+                        return <tr>{columns.map([&](const lyn::Json& c) { return <td>{row.str(c.str("key"))}</td>; })}</tr>;
+                    })}
+                </tbody>
+            </table>
+        </div>
+    );
+}
+
+}  // namespace app::components

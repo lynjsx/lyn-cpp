@@ -1,0 +1,11 @@
+#include <lyn/lyn.hpp>
+
+namespace app::pages {
+
+// What every page has around it
+lyn::Node Layout(const lyn::Node& children) {
+    lyn::Page::stylesheet("/style.css");
+    return <main>{children}</main>;
+}
+
+}  // namespace app::pages

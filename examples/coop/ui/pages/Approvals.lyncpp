@@ -1,0 +1,135 @@
+#include "coop.hpp"
+
+using namespace coop::actions;
+using namespace coop::components;
+
+namespace coop::pages {
+
+lyn::Node ApprovalsPortal() {
+    const bool isStaff = current_member()->staff();
+    auto data = lyn::state(approvals());
+    auto msg = lyn::state("");
+    auto error = lyn::state("");
+
+    auto reviewMem = [&](int64_t id, const std::string& decision) {
+        msg = "";
+        error = "";
+        try {
+            review_member_rpc(id, decision);
+            data = load_approvals_rpc();
+            msg = decision == "approve" ? "Member application approved." : "Member application rejected.";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+    };
+    auto reviewLoan = [&](int64_t id, const std::string& decision) {
+        msg = "";
+        error = "";
+        try {
+            review_loan_rpc(id, decision);
+            data = load_approvals_rpc();
+            msg = "Loan updated (" + decision + ").";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+    };
+
+    return (
+        <div class="grid" style="gap:18px;">
+            {!msg.empty() && <div class="alert alert-success">{msg}</div>}
+            {!error.empty() && <div class="alert alert-danger">{error}</div>}
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Pending Membership Applications ({data.pendingMembers.size()})</h2>
+                        <div class="card-sub">Verify pledged share capital and activate new cooperative members</div>
+                    </div>
+                </div>
+                {data.pendingMembers.empty() ? (
+                    <div class="empty-state">No pending membership applications.</div>
+                ) : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Code</th><th>Applicant</th><th>Email</th><th>Department</th><th class="num">Pledged CBU</th><th>Action</th></tr></thead>
+                            <tbody>
+                                {data.pendingMembers.map([&](const Applicant& pm) {
+                                    return (
+                                        <tr key={pm.id}>
+                                            <td class="mono">{pm.member_code}</td>
+                                            <td><strong>{pm.name}</strong></td>
+                                            <td>{pm.email}</td>
+                                            <td>{pm.department}</td>
+                                            <td class="num">{pm.pledgeFmt}</td>
+                                            <td>
+                                                {isStaff ? (
+                                                    <div class="row-actions">
+                                                        <button class="btn btn-primary btn-sm" onClick={[&]{ reviewMem(pm.id, "approve"); }}>Approve</button>
+                                                        <button class="btn btn-danger btn-sm" onClick={[&]{ reviewMem(pm.id, "reject"); }}>Reject</button>
+                                                    </div>
+                                                ) : <span class="badge">Staff Only</span>}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Loans Pending Review ({data.pendingLoans.size()})</h2>
+                        <div class="card-sub">Endorse large loans to the Board of Directors or disburse approved loans</div>
+                    </div>
+                </div>
+                {data.pendingLoans.empty() ? (
+                    <div class="empty-state">No loans currently pending review.</div>
+                ) : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Loan #</th><th>Member</th><th>Product</th><th class="num">Principal</th><th>Term</th><th>Status</th><th>Action</th></tr></thead>
+                            <tbody>
+                                {data.pendingLoans.map([&](const PendingLoan& l) {
+                                    return (
+                                        <tr key={l.id}>
+                                            <td class="mono">{l.loan_number}</td>
+                                            <td><strong>{l.member_name}</strong></td>
+                                            <td>{l.config_name}</td>
+                                            <td class="num">{l.principalFmt}</td>
+                                            <td>{l.term_months} mos</td>
+                                            <td><span class="badge badge-warning">{l.status}</span></td>
+                                            <td>
+                                                {isStaff ? (
+                                                    <div class="row-actions">
+                                                        <button class="btn btn-primary btn-sm" onClick={[&]{ reviewLoan(l.id, "approve"); }}>Approve &amp; Disburse</button>
+                                                        <button class="btn btn-sm" onClick={[&]{ reviewLoan(l.id, "endorse"); }}>Endorse to Board</button>
+                                                        <button class="btn btn-danger btn-sm" onClick={[&]{ reviewLoan(l.id, "reject"); }}>Reject</button>
+                                                    </div>
+                                                ) : <span class="badge">Staff Only</span>}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}
+
+// @Route("/approvals")
+lyn::Node ApprovalsPage() {
+    if (!page_member(true)) return {};
+    return (
+        <Shell title={"Approvals Queue"} subtitle={"Review membership applications and loan underwriting workflow"} activePath={"/approvals"}>
+            <ApprovalsPortal />
+        </Shell>
+    );
+}
+
+}

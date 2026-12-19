@@ -1,0 +1,214 @@
+#include "roster.hpp"
+
+using namespace roster::actions;
+
+namespace roster::pages {
+
+// @Route("/requests")
+lyn::Node RequestsPage() {
+    const auto user = current_user();
+    if (!user) {
+        lyn::Page::redirect("/login");
+        return {};
+    }
+    lyn::Page::title("Swaps & Time Off — ShiftGrid");
+    const bool plans = user->plans();
+    const Requests first = requests();
+
+    auto data = lyn::live("swap_requests", first, list_requests);
+    auto toast = lyn::context("toast", "");
+    auto tab = lyn::state("pending");
+
+    auto swapShiftId = lyn::state(first.myShifts.empty() ? int64_t{0} : first.myShifts.front().id);
+    auto swapTargetId = lyn::state(int64_t{0});
+    auto swapReason = lyn::state("");
+    auto swapError = lyn::state("");
+
+    auto offStart = lyn::state("2026-12-23");
+    auto offEnd = lyn::state("2026-12-24");
+    auto offType = lyn::state("pto");
+    auto offReason = lyn::state("");
+    auto offError = lyn::state("");
+
+    auto tabClass = [&](const std::string& name) { return tab == name ? "seg-btn active" : "seg-btn"; };
+    /* Is a request with this status on the open tab? */
+    auto shown = [&](const std::string& own, const std::string& status) {
+        return tab == "all" || tab == own || (tab == "pending" && status == "pending");
+    };
+
+    auto submitSwap = [&](const lyn::Event& e) {
+        e.preventDefault();
+        swapError = "";
+        try {
+            create_swap_request(swapShiftId, swapTargetId, swapReason);
+            swapReason = "";
+            data = list_requests();
+            toast = "Shift swap request submitted.";
+        } catch (const std::exception& err) {
+            swapError = err.what();
+        }
+    };
+    auto submitOff = [&](const lyn::Event& e) {
+        e.preventDefault();
+        offError = "";
+        try {
+            create_time_off(offStart, offEnd, offType, offReason);
+            offReason = "";
+            data = list_requests();
+            toast = "Time-off request submitted.";
+        } catch (const std::exception& err) {
+            offError = err.what();
+        }
+    };
+    auto decideSwap = [&](int64_t id, const std::string& decision) {
+        try {
+            review_swap(id, decision);
+            data = list_requests();
+            toast = "Swap request " + decision + ".";
+        } catch (const std::exception& err) {
+            toast = err.what();
+        }
+    };
+    auto decideOff = [&](int64_t id, const std::string& decision) {
+        try {
+            review_time_off(id, decision);
+            data = list_requests();
+            toast = "Time-off request " + decision + ".";
+        } catch (const std::exception& err) {
+            toast = err.what();
+        }
+    };
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <h1>Shift Swaps &amp; Time Off</h1>
+                    <p class="muted">{data.pendingCount} pending item(s) · Real-time approval queue powered by <code>live()</code></p>
+                </div>
+                <div class="seg">
+                    <button type="button" class={tabClass("pending")} onClick={[&]{ tab = "pending"; }}>Pending ({data.pendingCount})</button>
+                    <button type="button" class={tabClass("swaps")} onClick={[&]{ tab = "swaps"; }}>Swaps</button>
+                    <button type="button" class={tabClass("timeoff")} onClick={[&]{ tab = "timeoff"; }}>Time Off</button>
+                    <button type="button" class={tabClass("all")} onClick={[&]{ tab = "all"; }}>All</button>
+                </div>
+            </header>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Shift Swap Requests</h2>
+                    <div class="req-list">
+                        {data.swaps.filter([&](const Swap& swap) { return shown("swaps", swap.status); }).map([&](const Swap& swap) {
+                            return (
+                                <div key={swap.id} class="req-card">
+                                    <div class="row-between">
+                                        <div>
+                                            <span class="dot" style={"background:" + swap.dept_color}></span>
+                                            <strong>{swap.requester_name}</strong> → <strong>{swap.target_name}</strong>
+                                        </div>
+                                        <span class={"pill pill-" + swap.status}>{lyn::upper(swap.status)}</span>
+                                    </div>
+                                    <div class="small muted">{swap.dept_code} · {swap.shift_date} ({swap.shift_time})</div>
+                                    <p class="req-reason">{swap.reason}</p>
+                                    {swap.status == "pending" && plans &&
+                                        <div class="row-gap">
+                                            <button type="button" class="btn btn-sm btn-primary" onClick={[&]{ decideSwap(swap.id, "approved"); }}>Approve &amp; Reassign</button>
+                                            <button type="button" class="btn btn-sm btn-danger" onClick={[&]{ decideSwap(swap.id, "rejected"); }}>Reject</button>
+                                        </div>}
+                                    {!swap.reviewed_by.empty() && <div class="small muted">Reviewed by {swap.reviewed_by}</div>}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+
+                <section class="panel">
+                    <h2>Time-Off Requests</h2>
+                    <div class="req-list">
+                        {data.timeOff.filter([&](const TimeOff& off) { return shown("timeoff", off.status); }).map([&](const TimeOff& off) {
+                            return (
+                                <div key={off.id} class="req-card">
+                                    <div class="row-between">
+                                        <strong>{off.employee_name} · {lyn::upper(off.type)}</strong>
+                                        <span class={"pill pill-" + off.status}>{lyn::upper(off.status)}</span>
+                                    </div>
+                                    <div class="small muted">{off.start_date} → {off.end_date}</div>
+                                    <p class="req-reason">{off.reason}</p>
+                                    {off.status == "pending" && plans &&
+                                        <div class="row-gap">
+                                            <button type="button" class="btn btn-sm btn-primary" onClick={[&]{ decideOff(off.id, "approved"); }}>Approve</button>
+                                            <button type="button" class="btn btn-sm btn-danger" onClick={[&]{ decideOff(off.id, "rejected"); }}>Reject</button>
+                                        </div>}
+                                    {!off.reviewed_by.empty() && <div class="small muted">Reviewed by {off.reviewed_by}</div>}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+            </div>
+
+            <div class="two-col">
+                <section class="panel">
+                    <h2>Request a Shift Swap</h2>
+                    {data.myShifts.empty() ? (
+                        <p class="muted">You have no upcoming assigned shifts to swap.</p>
+                    ) : (
+                        <form onSubmit={submitSwap} class="stack">
+                            <label class="field">
+                                <span>Your Upcoming Shift</span>
+                                <select value={swapShiftId} onChange={[&](const lyn::Event& e){ swapShiftId = lyn::toInt(e.target.value); }}>
+                                    {data.myShifts.map([&](const ShiftChoice& shift) { return <option key={shift.id} value={shift.id}>{shift.label}</option>; })}
+                                </select>
+                            </label>
+                            <label class="field">
+                                <span>Proposed Replacement</span>
+                                <select value={swapTargetId} onChange={[&](const lyn::Event& e){ swapTargetId = lyn::toInt(e.target.value); }}>
+                                    <option value="0">— Open Swap (Release to Pool) —</option>
+                                    {data.employees.map([&](const Colleague& c) { return <option key={c.id} value={c.id}>{c.name} ({c.title})</option>; })}
+                                </select>
+                            </label>
+                            <label class="field">
+                                <span>Reason</span>
+                                <input type="text" value={swapReason} onInput={[&](const lyn::Event& e){ swapReason = e.target.value; }} placeholder="e.g. Medical appointment" required />
+                            </label>
+                            {!swapError.empty() && <div class="alert alert-danger">{swapError}</div>}
+                            <button type="submit" class="btn btn-primary">Submit Swap Request</button>
+                        </form>
+                    )}
+                </section>
+
+                <section class="panel">
+                    <h2>Request Time Off</h2>
+                    <form onSubmit={submitOff} class="stack">
+                        <div class="form-grid">
+                            <label class="field">
+                                <span>Start Date</span>
+                                <input type="date" value={offStart} onInput={[&](const lyn::Event& e){ offStart = e.target.value; }} required />
+                            </label>
+                            <label class="field">
+                                <span>End Date</span>
+                                <input type="date" value={offEnd} onInput={[&](const lyn::Event& e){ offEnd = e.target.value; }} required />
+                            </label>
+                        </div>
+                        <label class="field">
+                            <span>Leave Type</span>
+                            <select value={offType} onChange={[&](const lyn::Event& e){ offType = e.target.value; }}>
+                                <option value="pto">Paid Time Off (PTO)</option>
+                                <option value="sick">Sick Leave</option>
+                                <option value="unpaid">Unpaid Leave</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            <span>Reason</span>
+                            <input type="text" value={offReason} onInput={[&](const lyn::Event& e){ offReason = e.target.value; }} placeholder="e.g. Family trip" required />
+                        </label>
+                        {!offError.empty() && <div class="alert alert-danger">{offError}</div>}
+                        <button type="submit" class="btn btn-primary">Submit Time-Off Request</button>
+                    </form>
+                </section>
+            </div>
+        </div>
+    );
+}
+
+}

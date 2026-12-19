@@ -1,0 +1,39 @@
+#include <lyn/lyn.hpp>
+
+#include <cstdint>
+#include <string>
+
+using namespace kanban::actions;
+
+namespace kanban::components {
+
+// A job while it runs: every step that it reports arrives by itself
+lyn::Node JobProgressBar(int64_t jobId, const std::string& label = "Background Job") {
+    auto job = lyn::live("job:" + std::to_string(jobId), lyn::Queue::get(jobId), get_job_status, lyn::Json::array({jobId}));
+    const std::string status = job.str("status", "queued");
+    const std::string width = std::to_string(job.integer("progress")) + "%";
+    const std::string message = job.str("message");
+    const std::string summary = job["result"].str("summary");
+    const std::string download = job["result"].str("downloadUrl");
+    const std::string error = job.str("error");
+
+    return (
+        <div class={"job-box job-" + status}>
+            <div class="row-between">
+                <strong>{label} · #{jobId}</strong>
+                <span class={"pill pill-" + status}>{lyn::upper(status)} · {width}</span>
+            </div>
+            <div class="progress-track">
+                <div class="progress-fill" style={"width:" + width}></div>
+            </div>
+            <div class="small muted">{message.empty() ? "Waiting for worker..." : message}</div>
+            {!summary.empty() && <div class="small ok-text">{summary}</div>}
+            {!error.empty() && <div class="alert alert-danger">{error}</div>}
+            {!download.empty() && status == "completed" && (
+                <a class="btn btn-primary btn-sm" href={download} data-reload>⤓ Download Export CSV</a>
+            )}
+        </div>
+    );
+}
+
+}

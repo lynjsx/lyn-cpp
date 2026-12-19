@@ -1,0 +1,108 @@
+#include "coop.hpp"
+
+using namespace coop::actions;
+
+namespace coop::components {
+
+lyn::Node SignOutBtn() {
+    auto busy = lyn::state(false);
+    auto doOut = [&] {
+        busy = true;
+        sign_out_member();
+        lyn::navigate("/login");
+    };
+    return (
+        <button class="btn btn-sm" style="width:100%" type="button" disabled={busy} onClick={doOut}>
+            Sign Out
+        </button>
+    );
+}
+
+// The frame of every page for members: the menu with what waits for them, their name and their balances
+lyn::Node Shell(const lyn::Node& children, const std::string& title, const std::string& subtitle, const std::string& activePath) {
+    lyn::Page::title(title + " — BayaniCoop");
+    const Member member = current_member().value_or(Member{});
+    const Badges waiting = badges();
+    const bool staff = member.staff();
+    const auto link = [&](const std::string& path) { return activePath == path ? "nav-link active" : "nav-link"; };
+
+    return (
+        <div class="layout">
+            <aside class="sidebar">
+                <div class="brand">
+                    <div class="brand-mark">BC</div>
+                    <div>
+                        <div class="brand-title">BayaniCoop</div>
+                        <div class="brand-sub">Member &amp; Treasury Portal</div>
+                    </div>
+                </div>
+
+                <div>
+                    <div class="nav-section-label">Member Services</div>
+                    <nav class="nav-list">
+                        <a class={link("/")} href="/"><span>Dashboard</span></a>
+                        <a class={link("/balances")} href="/balances"><span>Balance View</span></a>
+                        <a class={link("/savings")} href="/savings"><span>Savings &amp; CBU</span></a>
+                        <a class={link("/loans")} href="/loans">
+                            <span>Loans &amp; Co-Makers</span>
+                            {waiting.pendingCoMaker > 0 && <span class="nav-pill">{waiting.pendingCoMaker}</span>}
+                        </a>
+                        <a class={link("/appliances")} href="/appliances"><span>Appliance Loans</span></a>
+                        <a class={link("/store")} href="/store">
+                            <span>Online Store</span>
+                            {staff && waiting.pendingOrders > 0 && <span class="nav-pill">{waiting.pendingOrders}</span>}
+                        </a>
+                        <a class={link("/raffles")} href="/raffles"><span>Raffle Draws</span></a>
+                    </nav>
+                </div>
+
+                {staff &&
+                    <div>
+                        <div class="nav-section-label">Operations &amp; Governance</div>
+                        <nav class="nav-list">
+                            <a class={link("/approvals")} href="/approvals">
+                                <span>Approvals Queue</span>
+                                {waiting.pendingApprovals > 0 && <span class="nav-pill">{waiting.pendingApprovals}</span>}
+                            </a>
+                            <a class={link("/employees")} href="/employees"><span>Employees &amp; Config</span></a>
+                            <a class={link("/board")} href="/board">
+                                <span>Board of Directors</span>
+                                {waiting.pendingBoard > 0 && <span class="nav-pill">{waiting.pendingBoard}</span>}
+                            </a>
+                            <a class={link("/petty-cash")} href="/petty-cash"><span>Petty Cash</span></a>
+                            <a class="nav-link" href="/_lyn/studio" data-reload><span>⚙ Lyn Studio</span></a>
+                            <a class="nav-link" href="/_lyn/admin" data-reload><span>🛡 Admin Console</span></a>
+                        </nav>
+                    </div>}
+
+                <div class="sidebar-footer">
+                    <div class="user-chip">
+                        <div class="user-chip-name">{member.name}</div>
+                        <div class="user-chip-role">{member.memberCode}</div>
+                        <div class="user-chip-role">{member.roleLabel}</div>
+                    </div>
+                    <SignOutBtn />
+                </div>
+            </aside>
+
+            <div class="main-col">
+                <header class="topbar">
+                    <div>
+                        <h1>{title}</h1>
+                        {!subtitle.empty() && <div class="topbar-sub">{subtitle}</div>}
+                    </div>
+                    <div class="topbar-actions">
+                        <span class="badge badge-primary">CBU: {member.shareCapitalFmt}</span>
+                        <span class="badge badge-success">Savings: {member.regularSavingsFmt}</span>
+                        <span class="badge">Pts: {member.rewardPoints}</span>
+                    </div>
+                </header>
+                <main class="content">
+                    {children}
+                </main>
+            </div>
+        </div>
+    );
+}
+
+}

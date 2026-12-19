@@ -1,0 +1,437 @@
+#include "roster.hpp"
+
+#include <algorithm>
+
+using namespace roster::actions;
+
+namespace roster::pages {
+
+// @Route("/")
+lyn::Node Index() {
+    const auto user = current_user();
+    if (!user) {
+        lyn::Page::redirect("/login");
+        return {};
+    }
+    const bool plans = user->plans();
+    const auto request = lyn::request();
+    const Week first = week(request.query("week"));
+    const std::string monday = first.week, weekLabel = first.weekLabel;
+    lyn::Page::title("Roster " + weekLabel + " — ShiftGrid");
+
+    auto roster = lyn::live("shifts", first, list_week_roster, lyn::Json::array({monday}));
+    auto toast = lyn::context("toast", "");
+    auto dept = lyn::state(request.query("dept", "ALL"));
+    auto search = lyn::state(request.query("q"));
+    auto view = lyn::state(request.query("view") == "coverage" ? "coverage" : "grid");
+
+    /* Auto-fill: a job of the queue */
+    auto filling = lyn::state(false);
+    auto filled = lyn::state(false);
+    auto fillJob = lyn::state(int64_t{0});
+    auto fillError = lyn::state("");
+
+    /* The form of a shift */
+    auto form = lyn::state(ShiftForm{.work_date = monday});
+    auto formOpen = lyn::state(false);
+    auto formError = lyn::state("");
+    auto saving = lyn::state(false);
+    auto found = lyn::state(Conflicts{});
+
+    /* ---- what is shown ---- */
+    auto ofDept = [&](const std::string& code) { return dept == "ALL" || code == dept; };
+    auto shown = [&](const WeekEmployee& emp) {
+        const std::string text = lyn::lower(emp.name + " " + emp.title + " " + emp.skills);
+        return ofDept(emp.dept_code) && text.find(lyn::lower(lyn::trim(search))) != std::string::npos;
+    };
+    auto dayClass = [](const std::string& name, const Day& day) {
+        return name + (day.isToday ? " today" : "") + (day.isWeekend ? " weekend" : "");
+    };
+    auto shiftClass = [](const Shift& shift) {
+        return std::string("shift-pill") + (shift.status == "draft" ? " shift-draft" : "") + (shift.shift_type == "night" ? " shift-night" : "");
+    };
+
+    /* ---- what the buttons do ---- */
+    auto refresh = [&] { roster = list_week_roster(monday); };
+    auto preview = [&] {
+        found = preview_shift_conflicts(form.employee_id, form.work_date, form.start_time, form.end_time, form.break_mins, form.id);
+    };
+    auto openNew = [&](int64_t employeeId, int64_t departmentId, const std::string& date) {
+        form = ShiftForm{.id = 0, .employee_id = employeeId, .department_id = departmentId, .work_date = date,
+                         .start_time = "08:00", .end_time = "16:30", .break_mins = 30, .shift_type = "morning",
+                         .status = employeeId > 0 ? "draft" : "open", .notes = ""};
+        formError = "";
+        formOpen = true;
+        preview();
+    };
+    auto openEdit = [&](const Shift& shift) {
+        form = ShiftForm{.id = shift.id, .employee_id = shift.employee_id, .department_id = shift.department_id,
+                         .work_date = shift.work_date, .start_time = shift.start_time, .end_time = shift.end_time,
+                         .break_mins = shift.break_mins, .shift_type = shift.shift_type, .status = shift.status, .notes = shift.notes};
+        formError = "";
+        formOpen = true;
+        preview();
+    };
+    auto submit = [&](const lyn::Event& e) {
+        e.preventDefault();
+        saving = true;
+        formError = "";
+        try {
+            const auto saved = save_shift(form.id, form.employee_id, form.department_id, form.work_date, form.start_time,
+                                          form.end_time, form.break_mins, form.shift_type, form.status, form.notes);
+            refresh();
+            const std::string done = form.id > 0 ? "Shift updated" : "Shift scheduled";
+            toast = saved.warnings.empty() ? done : done + " (with compliance warning)";
+            formOpen = false;
+        } catch (const std::exception& err) {
+            formError = err.what();
+        }
+        saving = false;
+    };
+    auto remove = [&] {
+        saving = true;
+        try {
+            delete_shift(form.id);
+            refresh();
+            toast = "Shift deleted.";
+            formOpen = false;
+        } catch (const std::exception& err) {
+            formError = err.what();
+        }
+        saving = false;
+    };
+    auto publishDrafts = [&] {
+        try {
+            const auto count = publish_week(monday);
+            refresh();
+            toast = count > 0 ? "Published " + std::to_string(count) + " draft shift(s) for " + weekLabel + "." : "No draft shifts to publish.";
+        } catch (const std::exception& err) {
+            toast = err.what();
+        }
+    };
+    auto copyPrevious = [&] {
+        try {
+            const auto done = copy_previous_week(monday);
+            refresh();
+            const std::string skipped = done.skipped > 0 ? " (" + std::to_string(done.skipped) + " skipped)." : ".";
+            toast = "Copied " + std::to_string(done.copied) + " shift(s) from previous week" + skipped;
+        } catch (const std::exception& err) {
+            toast = err.what();
+        }
+    };
+    auto autoFill = [&] {
+        filling = true;
+        filled = false;
+        fillError = "";
+        try {
+            fillJob = dispatch_auto_schedule(monday).jobId;
+            refresh();
+            toast = "Auto-Fill job #" + std::to_string(fillJob) + " finished!";
+            filled = true;
+        } catch (const std::exception& err) {
+            fillError = err.what();
+        }
+        filling = false;
+    };
+    auto claimShift = [&](int64_t id) {
+        try {
+            claim_open_shift(id);
+            refresh();
+            toast = "Open shift claimed and added to your schedule!";
+        } catch (const std::exception& err) {
+            toast = err.what();
+        }
+    };
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <div class="week-nav">
+                        <a href={"/?week=" + first.prevWeek} class="btn btn-sm btn-ghost">← Prev</a>
+                        <h1 class="week-title">Weekly Roster · {weekLabel}</h1>
+                        <a href={"/?week=" + first.nextWeek} class="btn btn-sm btn-ghost">Next →</a>
+                    </div>
+                    <p class="muted">Real-time shift grid with conflict detection, overtime compliance &amp; durable Queue auto-scheduling</p>
+                </div>
+
+                <div class="head-actions">
+                    {plans && <button type="button" class="btn btn-ghost" onClick={copyPrevious}>⎘ Copy Prev Week</button>}
+                    {plans && (
+                        <button type="button" class="btn btn-ghost" onClick={autoFill} disabled={filling}>
+                            {filling ? "⚡ Auto-Filling..." : "⚡ Auto-Fill Open Shifts"}
+                        </button>
+                    )}
+                    {plans && (
+                        <button type="button" class="btn btn-primary" onClick={publishDrafts}>
+                            ✓ Publish Drafts ({roster.summary.draft})
+                        </button>
+                    )}
+                </div>
+            </header>
+
+            {filled && (
+                <div class="alert alert-ok row-between">
+                    <span>Auto-Fill job <strong>#{fillJob}</strong> completed!</span>
+                    <a href={"/jobs/" + std::to_string(fillJob)} class="btn btn-sm btn-primary">Inspect Job →</a>
+                </div>
+            )}
+            {!fillError.empty() && <div class="alert alert-danger">{fillError}</div>}
+
+            <section class="kpi-strip">
+                <div class="kpi-card">
+                    <div class="kpi-label">Scheduled Labor Cost</div>
+                    <div class="kpi-val">{roster.summary.costFormatted}</div>
+                    <div class="kpi-sub">{roster.summary.hours}h scheduled · {roster.summary.assigned} shifts</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Open Shifts</div>
+                    <div class={roster.summary.open > 0 ? "kpi-val text-warn" : "kpi-val"}>{roster.summary.open}</div>
+                    <div class="kpi-sub">Click Claim or run Auto-Fill</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Overtime Hours</div>
+                    <div class={roster.summary.overtime > 0 ? "kpi-val text-danger" : "kpi-val"}>{roster.summary.overtime}h</div>
+                    <div class="kpi-sub">1.5× multiplier above weekly cap</div>
+                </div>
+                <div class="kpi-card">
+                    <div class="kpi-label">Published Status</div>
+                    <div class="kpi-val">{roster.summary.published} / {roster.summary.assigned}</div>
+                    <div class="kpi-sub">{roster.summary.draft} draft(s) pending publish</div>
+                </div>
+            </section>
+
+            <section class="toolbar">
+                <div class="dept-pills">
+                    <button type="button" class={dept == "ALL" ? "chip active" : "chip"} onClick={[&]{ dept = "ALL"; }}>
+                        All Depts
+                    </button>
+                    {roster.departments.map([&](const Department& d) {
+                        return (
+                            <button key={d.id} type="button" class={dept == d.code ? "chip active" : "chip"} onClick={[&]{ dept = d.code; }}>
+                                <span class="dot" style={"background:" + d.color}></span>
+                                {d.code}
+                            </button>
+                        );
+                    })}
+                </div>
+
+                <div class="toolbar-right">
+                    <input type="search" class="search-input" placeholder="Search staff, title, skill..." value={search} onInput={[&](const lyn::Event& e){ search = e.target.value; }} />
+                    <div class="seg">
+                        <button type="button" class={view == "grid" ? "seg-btn active" : "seg-btn"} onClick={[&]{ view = "grid"; }}>Grid</button>
+                        <button type="button" class={view == "coverage" ? "seg-btn active" : "seg-btn"} onClick={[&]{ view = "coverage"; }}>Coverage</button>
+                    </div>
+                </div>
+            </section>
+
+            {view == "coverage" ? (
+                <section class="panel">
+                    <h2>Daily Coverage Overview · {weekLabel}</h2>
+                    <div class="cov-grid">
+                        {roster.days.map([&](const Day& d) {
+                            return (
+                                <div key={d.date} class="cov-card">
+                                    <div class="cov-date">{d.label}</div>
+                                    <div class="cov-num">{d.assignedCount} <span>staffed</span></div>
+                                    <div class="small muted">{d.openCount} open shift(s)</div>
+                                    {!d.holiday.empty() && <div class="holiday-pill">{d.holiday}</div>}
+                                </div>
+                            );
+                        })}
+                    </div>
+                </section>
+            ) : (
+                <section class="roster-wrap">
+                    <table class="roster-table">
+                        <thead>
+                            <tr>
+                                <th class="col-emp">Employee / Open Pool</th>
+                                {roster.days.map([&](const Day& d) {
+                                    return (
+                                        <th key={d.date} class={dayClass("col-day", d)}>
+                                            <div class="day-head">
+                                                <span class="day-dow">{d.dow}</span>
+                                                <span class="day-num">{d.dayNum}</span>
+                                            </div>
+                                            {!d.holiday.empty() && <div class="holiday-pill" title={d.holiday}>{d.holiday}</div>}
+                                        </th>
+                                    );
+                                })}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr class="open-row">
+                                <td class="emp-cell">
+                                    <div class="emp-top">
+                                        <span class="open-badge">OPEN</span>
+                                        <strong>Unassigned Pool</strong>
+                                    </div>
+                                    <div class="small muted">{roster.summary.open} shift(s) available</div>
+                                </td>
+                                {roster.days.map([&](const Day& d) {
+                                    return (
+                                        <td key={d.date} class={dayClass("shift-cell", d)}>
+                                            {roster.shifts.filter([&](const Shift& s) { return s.employee_id == 0 && s.work_date == d.date && ofDept(s.dept_code); }).map([&](const Shift& s) {
+                                                return (
+                                                    <div key={s.id} class="shift-pill shift-open" style={"border-left-color:" + s.dept_color}>
+                                                        <div class="shift-top">
+                                                            <span class="shift-time">{s.start_time}–{s.end_time}</span>
+                                                            <span class="shift-dept">{s.dept_code}</span>
+                                                        </div>
+                                                        <div class="shift-meta">{s.notes.empty() ? "Open shift" : s.notes} ({s.hours}h)</div>
+                                                        <div class="shift-actions">
+                                                            <button type="button" class="mini-btn mini-claim" onClick={[&]{ claimShift(s.id); }}>Claim</button>
+                                                            {plans && <button type="button" class="mini-btn" onClick={[&]{ openEdit(s); }}>Assign</button>}
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                            {plans && <button type="button" class="cell-add" onClick={[&]{ openNew(0, 1, d.date); }}>+ Open</button>}
+                                        </td>
+                                    );
+                                })}
+                            </tr>
+
+                            {roster.employees.filter(shown).map([&](const WeekEmployee& emp) {
+                                return (
+                                    <tr key={emp.id}>
+                                        <td class="emp-cell">
+                                            <div class="emp-top">
+                                                <span class="dot" style={"background:" + emp.dept_color}></span>
+                                                <strong>{emp.name}</strong>
+                                            </div>
+                                            <div class="small muted">{emp.title} · {emp.dept_code}</div>
+                                            <div class="util-row">
+                                                <div class="util-bar">
+                                                    <div class={emp.util_pct > 100 ? "util-fill over" : "util-fill"} style={"width:" + std::to_string(emp.bar_pct) + "%"}></div>
+                                                </div>
+                                                <span class={emp.overtime_hours > 0 ? "small text-danger" : "small muted"}>
+                                                    {emp.week_hours}/{emp.max_hours_week}h
+                                                </span>
+                                            </div>
+                                        </td>
+                                        {roster.days.map([&](const Day& d) {
+                                            return (
+                                                <td key={d.date} class={dayClass("shift-cell", d)}>
+                                                    {std::ranges::count(emp.off_dates, d.date) > 0 && <div class="off-pill">Approved PTO</div>}
+                                                    {roster.shifts.filter([&](const Shift& s) { return s.employee_id == emp.id && s.work_date == d.date; }).map([&](const Shift& s) {
+                                                        return (
+                                                            <button key={s.id} type="button" class={shiftClass(s)} style={"border-left-color:" + s.dept_color} onClick={[&]{ if (plans) openEdit(s); }}>
+                                                                <div class="shift-top">
+                                                                    <span class="shift-time">{s.start_time}–{s.end_time}</span>
+                                                                    <span class="shift-dept">{s.dept_code}</span>
+                                                                </div>
+                                                                <div class="shift-meta">{s.hours}h · {s.status}{s.notes.empty() ? "" : " · " + s.notes}</div>
+                                                            </button>
+                                                        );
+                                                    })}
+                                                    {plans && <button type="button" class="cell-add" onClick={[&]{ openNew(emp.id, emp.department_id, d.date); }}>+ Shift</button>}
+                                                </td>
+                                            );
+                                        })}
+                                    </tr>
+                                );
+                            })}
+
+                            <tr class="coverage-row">
+                                <td><strong>Daily Coverage</strong></td>
+                                {roster.days.map([&](const Day& d) {
+                                    return (
+                                        <td key={d.date} class="cov-cell">
+                                            <strong>{d.assignedCount}</strong> <span class="small muted">staff</span>
+                                            {d.openCount > 0 && <div class="small text-warn">{d.openCount} open</div>}
+                                        </td>
+                                    );
+                                })}
+                            </tr>
+                        </tbody>
+                    </table>
+                </section>
+            )}
+
+            {formOpen && (
+                <div class="modal-backdrop" style="z-index: 2100" onClick={[&]{ formOpen = false; }}>
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={[&](const lyn::Event& e){ e.stopPropagation(); }}>
+                        <div class="modal-head">
+                            <h2>{form.id > 0 ? "Edit Shift" : "Schedule New Shift"}</h2>
+                            <button type="button" class="btn btn-sm btn-ghost" onClick={[&]{ formOpen = false; }}>×</button>
+                        </div>
+                        <form class="stack" onSubmit={submit}>
+                            <div class="form-grid">
+                                <label class="field">
+                                    <span>Employee</span>
+                                    <select value={form.employee_id} onChange={[&](const lyn::Event& e){ form.employee_id = lyn::toInt(e.target.value); preview(); }}>
+                                        <option value="0">— Open / Unassigned Shift —</option>
+                                        {roster.employees.map([&](const WeekEmployee& emp) { return <option key={emp.id} value={emp.id}>{emp.name} ({emp.dept_code})</option>; })}
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Department</span>
+                                    <select value={form.department_id} onChange={[&](const lyn::Event& e){ form.department_id = lyn::toInt(e.target.value); }}>
+                                        {roster.departments.map([&](const Department& d) { return <option key={d.id} value={d.id}>{d.name}</option>; })}
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Date</span>
+                                    <input type="date" value={form.work_date} onInput={[&](const lyn::Event& e){ form.work_date = e.target.value; preview(); }} required />
+                                </label>
+                                <label class="field">
+                                    <span>Shift Type</span>
+                                    <select value={form.shift_type} onChange={[&](const lyn::Event& e){ form.shift_type = e.target.value; }}>
+                                        <option value="morning">Morning</option>
+                                        <option value="afternoon">Afternoon</option>
+                                        <option value="night">Night</option>
+                                        <option value="on_call">On-Call</option>
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Start Time</span>
+                                    <input type="time" value={form.start_time} onInput={[&](const lyn::Event& e){ form.start_time = e.target.value; preview(); }} required />
+                                </label>
+                                <label class="field">
+                                    <span>End Time</span>
+                                    <input type="time" value={form.end_time} onInput={[&](const lyn::Event& e){ form.end_time = e.target.value; preview(); }} required />
+                                </label>
+                                <label class="field">
+                                    <span>Unpaid Break (mins)</span>
+                                    <input type="number" min="0" max="120" value={form.break_mins} onInput={[&](const lyn::Event& e){ form.break_mins = lyn::toInt(e.target.value); preview(); }} />
+                                </label>
+                                <label class="field">
+                                    <span>Status</span>
+                                    <select value={form.status} onChange={[&](const lyn::Event& e){ form.status = e.target.value; }}>
+                                        <option value="draft">Draft</option>
+                                        <option value="published">Published</option>
+                                        <option value="open">Open</option>
+                                    </select>
+                                </label>
+                            </div>
+                            <label class="field">
+                                <span>Notes</span>
+                                <input type="text" value={form.notes} onInput={[&](const lyn::Event& e){ form.notes = e.target.value; }} placeholder="e.g. Trauma coverage" />
+                            </label>
+
+                            {!found.hard.empty() && <div class="alert alert-danger">{lyn::join(found.hard, " · ")}</div>}
+                            {!found.warnings.empty() && <div class="alert alert-warn">{lyn::join(found.warnings, " · ")}</div>}
+                            {!formError.empty() && <div class="alert alert-danger">{formError}</div>}
+
+                            <div class="modal-foot">
+                                {form.id > 0 ? (
+                                    <button type="button" class="btn btn-sm btn-danger" onClick={remove} disabled={saving}>Delete Shift</button>
+                                ) : <span></span>}
+                                <div class="row-gap">
+                                    <button type="button" class="btn btn-ghost" onClick={[&]{ formOpen = false; }}>Cancel</button>
+                                    <button type="submit" class="btn btn-primary" disabled={saving}>
+                                        {saving ? "Saving..." : form.id > 0 ? "Save Shift" : "Create Shift"}
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}
+
+}

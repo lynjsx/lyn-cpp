@@ -1,0 +1,205 @@
+#include "coop.hpp"
+
+using namespace coop::actions;
+using namespace coop::components;
+
+namespace coop::pages {
+
+lyn::Node LoansPortal() {
+    auto data = lyn::state(loans());
+    auto cfgId = lyn::state(int64_t{1});
+    auto principal = lyn::state("20000");
+    auto term = lyn::state("12");
+    auto purpose = lyn::state("");
+    auto cm1 = lyn::state(int64_t{0});
+    auto cm2 = lyn::state(int64_t{0});
+    auto msg = lyn::state("");
+    auto error = lyn::state("");
+    auto busy = lyn::state(false);
+
+    auto doApply = [&](const lyn::Event& e) {
+        e.preventDefault();
+        busy = true;
+        msg = "";
+        error = "";
+        try {
+            const NewLoan made = apply_loan_rpc(cfgId, lyn::toDouble(principal), lyn::toInt(term), purpose, cm1, cm2, 0, 0);
+            data = load_loans_rpc();
+            msg = "Submitted loan application " + made.loanNumber + "!";
+            purpose = "";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+        busy = false;
+    };
+    auto doPay = [&](int64_t id) {
+        msg = "";
+        error = "";
+        try {
+            pay_installment_rpc(id);
+            data = load_loans_rpc();
+            msg = "Installment payment posted from Regular Savings.";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+    };
+    auto doCoMaker = [&](int64_t id, const std::string& decision) {
+        msg = "";
+        error = "";
+        try {
+            respond_comaker_rpc(id, decision, "Responded in Loans Portal");
+            data = load_loans_rpc();
+            msg = decision == "accept" ? "Co-maker guarantee accepted!" : "Co-maker request declined.";
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+    };
+
+    return (
+        <div class="grid" style="gap:18px;">
+            {!msg.empty() && <div class="alert alert-success">{msg}</div>}
+            {!error.empty() && <div class="alert alert-danger">{error}</div>}
+
+            <div class="grid grid-2">
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Apply for a Cooperative Loan</h2>
+                            <div class="card-sub">Diminishing or flat rate amortization with co-maker routing</div>
+                        </div>
+                    </div>
+                    <form class="form-grid" onSubmit={doApply}>
+                        <div class="field full">
+                            <label>Loan Product</label>
+                            <select value={cfgId} onChange={[&](const lyn::Event& e){ cfgId = lyn::toInt(e.target.value); }}>
+                                {data.configs.map([&](const LoanConfig& c) {
+                                    return (
+                                        <option key={c.id} value={c.id}>{c.code} — {c.name} ({c.interest_rate_annual}% p.a., {c.interest_method})</option>
+                                    );
+                                })}
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label>Principal Amount (₱)</label>
+                            <input type="number" min="2000" step="1000" value={principal} onInput={[&](const lyn::Event& e){ principal = e.target.value; }} required />
+                        </div>
+                        <div class="field">
+                            <label>Term (Months)</label>
+                            <input type="number" min="3" max="36" value={term} onInput={[&](const lyn::Event& e){ term = e.target.value; }} required />
+                        </div>
+                        <div class="field">
+                            <label>Co-Maker #1 (Optional)</label>
+                            <select value={cm1} onChange={[&](const lyn::Event& e){ cm1 = lyn::toInt(e.target.value); }}>
+                                <option value="0">— None —</option>
+                                {data.eligibleCoMakers.map([&](const CoMaker& m) { return <option key={m.id} value={m.id}>{m.name} ({m.member_code})</option>; })}
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label>Co-Maker #2 (Optional)</label>
+                            <select value={cm2} onChange={[&](const lyn::Event& e){ cm2 = lyn::toInt(e.target.value); }}>
+                                <option value="0">— None —</option>
+                                {data.eligibleCoMakers.map([&](const CoMaker& m) { return <option key={m.id} value={m.id}>{m.name} ({m.member_code})</option>; })}
+                            </select>
+                        </div>
+                        <div class="field full">
+                            <label>Purpose</label>
+                            <input type="text" value={purpose} onInput={[&](const lyn::Event& e){ purpose = e.target.value; }} placeholder="e.g. Tuition, home repair, emergency" required />
+                        </div>
+                        <div class="field full">
+                            <button class="btn btn-primary" type="submit" disabled={busy}>{busy ? "Submitting..." : "Submit Loan Application"}</button>
+                        </div>
+                    </form>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">
+                        <div>
+                            <h2 class="card-title">Co-Maker Guarantee Invitations</h2>
+                            <div class="card-sub">Requests from fellow members</div>
+                        </div>
+                    </div>
+                    {data.coMakerRequests.empty() ? (
+                        <div class="empty-state">No co-maker requests.</div>
+                    ) : (
+                        <div class="table-wrap">
+                            <table>
+                                <thead><tr><th>Loan #</th><th>Borrower</th><th class="num">Share</th><th>Status</th><th>Action</th></tr></thead>
+                                <tbody>
+                                    {data.coMakerRequests.map([&](const CoMakerRequest& r) {
+                                        return (
+                                            <tr key={r.id}>
+                                                <td class="mono">{r.loan_number}</td>
+                                                <td>{r.borrower_name}</td>
+                                                <td class="num">{r.guaranteedFmt}</td>
+                                                <td><span class="badge">{r.status}</span></td>
+                                                <td>
+                                                    {r.status == "pending" ? (
+                                                        <div class="row-actions">
+                                                            <button class="btn btn-primary btn-sm" onClick={[&]{ doCoMaker(r.id, "accept"); }}>Accept</button>
+                                                            <button class="btn btn-danger btn-sm" onClick={[&]{ doCoMaker(r.id, "decline"); }}>Decline</button>
+                                                        </div>
+                                                    ) : <span class="card-sub">—</span>}
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">My Loans &amp; Repayment</h2>
+                        <div class="card-sub">Active loans, pending approvals, and monthly installment payments</div>
+                    </div>
+                </div>
+                {data.myLoans.empty() ? (
+                    <div class="empty-state">You have no loan applications yet.</div>
+                ) : (
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>Loan #</th><th>Product</th><th class="num">Principal</th><th class="num">Monthly</th><th class="num">Remaining</th><th>Progress</th><th>Status</th><th>Action</th></tr></thead>
+                            <tbody>
+                                {data.myLoans.map([&](const MyLoan& l) {
+                                    return (
+                                        <tr key={l.id}>
+                                            <td class="mono">{l.loan_number}</td>
+                                            <td>{l.config_name}</td>
+                                            <td class="num">{l.principalFmt}</td>
+                                            <td class="num">{l.monthlyFmt}</td>
+                                            <td class="num">{l.remainingFmt}</td>
+                                            <td>{l.paid_months} / {l.term_months} mos</td>
+                                            <td><span class="badge badge-info">{l.status}</span></td>
+                                            <td>
+                                                {l.status == "active" ? (
+                                                    <button class="btn btn-primary btn-sm" onClick={[&]{ doPay(l.id); }}>Pay Installment</button>
+                                                ) : <span class="card-sub">—</span>}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+}
+
+// @Route("/loans")
+lyn::Node LoansPage() {
+    if (!page_member()) return {};
+    return (
+        <Shell title={"Loans & Co-Makers"} subtitle={"Apply for multi-purpose loans, manage co-maker guarantees & pay installments"} activePath={"/loans"}>
+            <LoansPortal />
+            <CoMakerCheck />
+        </Shell>
+    );
+}
+
+}

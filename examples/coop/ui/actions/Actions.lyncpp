@@ -1,0 +1,183 @@
+#include "coop.hpp"
+
+namespace coop::actions {
+
+/* ---- signing in and up ---- */
+
+// @Public @RateLimit(30, 60)
+SignedIn sign_in_member(const std::string& email, const std::string& password) { return sign_in(email, password); }
+
+// Signs in without a password, so it works only while developing
+// @Public @RateLimit(60, 60)
+Redirect switch_demo_member(const std::string& email) {
+    if (!lyn::isDev()) throw lyn::RpcError("Not found", 404);
+    return sign_in_demo(email);
+}
+
+// @Public
+bool sign_out_member() {
+    sign_out();
+    return true;
+}
+
+// @Public @RateLimit(10, 60)
+Redirect sign_up_member(const std::string& name, const std::string& email, const std::string& phone, const std::string& dept,
+                        const std::string& address, double pledge, const std::string& password) {
+    return sign_up({name, email, phone, dept, address, pledge, password});
+}
+
+/* ---- what every member does ---- */
+
+// @Permission("coop.member")
+Balances savings_transact(const std::string& kind, const std::string& account_type, double amount, const std::string& note) {
+    return move_savings(kind, account_type, amount, note);
+}
+
+// @Permission("coop.member")
+NewLoan apply_loan_rpc(int64_t config_id, double principal, int64_t term_months, const std::string& purpose, int64_t comaker1,
+                       int64_t comaker2, int64_t appliance_id, double down_payment) {
+    return apply_for_loan({config_id, principal, term_months, purpose, comaker1, comaker2, appliance_id, down_payment});
+}
+
+// @Permission("coop.member")
+Done respond_comaker_rpc(int64_t req_id, const std::string& decision, const std::string& note) {
+    answer_comaker(req_id, decision, note);
+    return {};
+}
+
+// @Permission("coop.member")
+Payment pay_installment_rpc(int64_t loan_id) { return pay_installment(loan_id); }
+
+// @Permission("coop.member")
+Loans load_loans_rpc() { return loans(); }
+
+// @Permission("coop.member")
+NewOrder place_order_rpc(int64_t product_id, int64_t qty, const std::string& pay_method, const std::string& notes = "") {
+    return order(product_id, qty, pay_method);
+}
+
+// @Permission("coop.member")
+Store load_store_rpc() { return store(); }
+
+// @Permission("coop.member")
+Done buy_raffle_tickets_rpc(int64_t raffle_id, int64_t qty) {
+    buy_tickets(raffle_id, qty);
+    return {};
+}
+
+// @Permission("coop.member")
+Raffles load_raffles_rpc() { return raffles(); }
+
+/* ---- staff ---- */
+
+// @Permission("coop.manage")
+Done update_order_status_rpc(int64_t order_id, const std::string& status) {
+    set_order_status(order_id, status);
+    return {};
+}
+
+// @Permission("coop.manage")
+Winner draw_raffle_rpc(int64_t raffle_id) { return draw(raffle_id); }
+
+// @Permission("coop.manage")
+Approvals load_approvals_rpc() { return approvals(); }
+
+// @Permission("coop.manage")
+Done review_member_rpc(int64_t member_id, const std::string& decision) {
+    review_member(member_id, decision);
+    return {};
+}
+
+// @Permission("coop.manage")
+Done review_loan_rpc(int64_t loan_id, const std::string& decision, const std::string& reason = "") {
+    review_loan(loan_id, decision);
+    return {};
+}
+
+// @Permission("coop.manage")
+Employees load_employees_rpc() { return employees(); }
+
+// @Permission("coop.manage")
+Done update_loan_config_rpc(int64_t cfg_id, double rate, double max_amt, int64_t max_term) {
+    set_loan_config(cfg_id, rate, max_amt, max_term);
+    return {};
+}
+
+// @Permission("coop.manage")
+PettyCash load_petty_cash_rpc() { return petty_cash(); }
+
+// @Permission("coop.manage")
+PettyCash record_petty_cash_rpc(const std::string& kind, const std::string& category, double amount, const std::string& payee,
+                                const std::string& purpose) {
+    return record_voucher(kind, category, amount, payee, purpose);
+}
+
+/* ---- the board ---- */
+
+// @Permission("coop.manage")
+Board load_board_rpc() { return board(); }
+
+// @Permission("coop.board")
+Done vote_loan_rpc(int64_t loan_id, const std::string& vote, const std::string& note) {
+    vote_on_loan(loan_id, vote, note);
+    return {};
+}
+
+// @Permission("coop.board")
+NewResolution create_resolution_rpc(const std::string& title, const std::string& summary) { return propose(title, summary); }
+
+// @Permission("coop.board")
+Done vote_resolution_rpc(int64_t res_id, const std::string& vote) {
+    vote_on_resolution(res_id, vote);
+    return {};
+}
+
+/* ---- addresses for other programs, and panels of the admin console ---- */
+
+// @Permission("coop.manage")
+// @Endpoint("GET", "/api/v1/summary")
+// @Admin(group="Treasury", type="stats", title="BayaniCoop Summary", description="Total members, CBU share capital, savings, and active loans", order=1)
+lyn::Json api_v1_summary() {
+    const lyn::Json members = lyn::Db::one(
+        "SELECT COUNT(*) AS n, SUM(share_capital) AS cbu, SUM(regular_savings) AS savings, SUM(time_deposit) AS deposits "
+        "FROM members WHERE status='active'");
+    const lyn::Json loans = lyn::Db::one("SELECT COUNT(*) AS n, SUM(remaining_balance) AS balance FROM loans WHERE status='active'");
+    return lyn::Json::object({
+        {"ok", true},
+        {"cooperative", "BayaniCoop Multi-Purpose Cooperative (Lyn-C++)"},
+        {"activeMembers", members.integer("n")},
+        {"totalShareCapital", members.num("cbu")},
+        {"totalRegularSavings", members.num("savings")},
+        {"totalTimeDeposits", members.num("deposits")},
+        {"activeLoans", loans.integer("n")},
+        {"activeLoanPortfolio", loans.num("balance")},
+    });
+}
+
+// @Permission("coop.manage")
+// @Endpoint("GET", "/api/v1/members")
+// @Admin(group="Members", type="table", title="Cooperative Members", description="Registered cooperative members and share capital balances", order=1)
+lyn::Json api_v1_members() {
+    return lyn::Db::query(
+        "SELECT id,member_code,name,email,department,status,share_capital,regular_savings,time_deposit,reward_points "
+        "FROM members ORDER BY id");
+}
+
+// @Permission("coop.manage")
+// @Endpoint("GET", "/api/v1/loans")
+// @Admin(group="Treasury", type="table", title="Loan Portfolio", description="All cooperative loan applications and active balances", order=2)
+lyn::Json api_v1_loans() {
+    return lyn::Db::query(
+        "SELECT id,loan_number,config_code,principal,term_months,monthly_payment,remaining_balance,status,created_at "
+        "FROM loans ORDER BY id DESC");
+}
+
+// @Public
+// @Endpoint("GET", "/api/v1/products")
+// @Admin(group="Coop Mart", type="table", title="Store Inventory", description="Coop Mart appliances and grocery catalog", order=1)
+lyn::Json api_v1_products() {
+    return lyn::Db::query(
+        "SELECT id,sku,name,category,retail_price,member_price,stock,appliance_eligible FROM store_products ORDER BY id");
+}
+
+}

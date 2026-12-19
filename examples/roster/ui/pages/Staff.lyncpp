@@ -1,0 +1,184 @@
+#include "roster.hpp"
+
+using namespace roster::actions;
+using namespace roster::components;
+
+namespace roster::pages {
+
+// @Route("/staff")
+lyn::Node Staff() {
+    if (!current_user()) {
+        lyn::Page::redirect("/login");
+        return {};
+    }
+    lyn::Page::title("Staff & Departments — ShiftGrid");
+    const bool manages = lyn::can("staff.manage");
+
+    auto staff = lyn::live("employees", directory(), list_staff_directory);
+    auto toast = lyn::context("toast", "");
+    auto dept = lyn::state("ALL");
+    auto search = lyn::state("");
+    auto form = lyn::state(EmployeeForm{});
+    auto formOpen = lyn::state(false);
+    auto error = lyn::state("");
+    auto busy = lyn::state(false);
+
+    auto shown = [&](const StaffMember& member) {
+        if (dept != "ALL" && member.dept_code != dept) return false;
+        const std::string text = lyn::lower(member.name + " " + member.title + " " + member.skills);
+        return text.find(lyn::lower(lyn::trim(search))) != std::string::npos;
+    };
+
+    auto openAdd = [&] {
+        form = EmployeeForm{.id = 0, .name = "", .email = "", .department_id = staff.departments.front().id, .role = "staff",
+                            .title = "", .hourly_rate = 32, .max_hours_week = 40, .skills = ""};
+        error = "";
+        formOpen = true;
+    };
+    auto openEdit = [&](const StaffMember& m) {
+        form = EmployeeForm{.id = m.id, .name = m.name, .email = m.email, .department_id = m.department_id, .role = m.role,
+                            .title = m.title, .hourly_rate = m.hourly_rate, .max_hours_week = m.max_hours_week, .skills = m.skills};
+        error = "";
+        formOpen = true;
+    };
+    auto submit = [&](const lyn::Event& e) {
+        e.preventDefault();
+        busy = true;
+        error = "";
+        try {
+            save_employee(form.id, form.name, form.email, form.department_id, form.role, form.title, form.hourly_rate, form.max_hours_week, form.skills);
+            staff = list_staff_directory();
+            toast = form.id > 0 ? "Updated " + form.name + "." : "Added " + form.name + " to roster.";
+            formOpen = false;
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+        busy = false;
+    };
+    auto toggle = [&](int64_t id) {
+        try {
+            const bool active = toggle_employee_active(id);
+            staff = list_staff_directory();
+            toast = active ? "Employee reactivated." : "Employee deactivated.";
+        } catch (const std::exception& err) {
+            toast = err.what();
+        }
+    };
+
+    return (
+        <div class="page">
+            <header class="page-head">
+                <div>
+                    <h1>Staff &amp; Departments</h1>
+                    <p class="muted">Utilization for week of {staff.weekLabel} · Skills, pay rates &amp; weekly hour caps</p>
+                </div>
+                {manages && <button type="button" class="btn btn-primary" onClick={openAdd}>+ Add Employee</button>}
+            </header>
+
+            <section class="dept-cards">
+                {staff.departments.map([&](const Department& d) {
+                    return (
+                        <button key={d.id} type="button" class={dept == d.code ? "dept-card active" : "dept-card"} onClick={[&]{ dept = dept == d.code ? "ALL" : d.code; }}>
+                            <div class="row-between">
+                                <strong><span class="dot" style={"background:" + d.color}></span>{d.name}</strong>
+                                <span class="pill pill-subtle">{d.code}</span>
+                            </div>
+                            <div class="small muted">Min {d.min_daily_staff}/day · Budget ${d.weekly_budget}/wk</div>
+                        </button>
+                    );
+                })}
+            </section>
+
+            <div class="toolbar">
+                <input type="search" class="search-input" placeholder="Search staff by name, title, or skill (e.g. ACLS)..." value={search} onInput={[&](const lyn::Event& e){ search = e.target.value; }} />
+                {dept != "ALL" && (
+                    <button type="button" class="btn btn-sm btn-ghost" onClick={[&]{ dept = "ALL"; }}>Clear {dept} Filter</button>
+                )}
+            </div>
+
+            <div class="staff-grid">
+                {staff.employees.filter(shown).map([&](const StaffMember& m) {
+                    return (
+                        <article key={m.id} class={m.active ? "staff-card" : "staff-card inactive"}>
+                            <div class="row-between">
+                                <div class="row-gap">
+                                    <div class="avatar" style={"background:" + m.dept_color}>{m.initials}</div>
+                                    <div>
+                                        <strong>{m.name}</strong>
+                                        <div class="small muted">{m.title} · {m.dept_code}</div>
+                                    </div>
+                                </div>
+                                <span class={m.active ? "pill pill-ok" : "pill pill-subtle"}>{m.active ? lyn::upper(m.role) : "INACTIVE"}</span>
+                            </div>
+
+                            <div class="staff-stats">
+                                <div><span class="muted">Rate</span><strong>{m.rateFormatted}/h</strong></div>
+                                <div><span class="muted">Cap</span><strong>{m.max_hours_week}h/wk</strong></div>
+                                <div><span class="muted">Scheduled</span><strong>{m.week_hours}h ({m.util_pct}%)</strong></div>
+                            </div>
+
+                            <div class="progress-track">
+                                <div class={m.util_pct > 100 ? "progress-fill fill-danger" : "progress-fill"} style={"width:" + std::to_string(m.bar_pct) + "%"}></div>
+                            </div>
+
+                            <div class="skill-row">
+                                {m.skill_list.map([&](const std::string& skill) { return <span key={skill} class="pill pill-subtle">{skill}</span>; })}
+                            </div>
+
+                            {manages &&
+                                <div class="row-between" style="margin-top:10px">
+                                    <button type="button" class="btn btn-sm btn-ghost" onClick={[&]{ openEdit(m); }}>Edit Profile</button>
+                                    <button type="button" class="btn btn-sm btn-ghost" onClick={[&]{ toggle(m.id); }}>
+                                        {m.active ? "Deactivate" : "Reactivate"}
+                                    </button>
+                                </div>}
+                        </article>
+                    );
+                })}
+            </div>
+
+            {formOpen && (
+                <div class="modal-backdrop" style="z-index:2100" onClick={[&]{ formOpen = false; }}>
+                    <div class="modal-card" role="dialog" aria-modal="true" onClick={[&](const lyn::Event& e){ e.stopPropagation(); }}>
+                        <div class="modal-head">
+                            <h2>{form.id > 0 ? "Edit Employee" : "Add Employee"}</h2>
+                            <button type="button" class="btn btn-sm btn-ghost" onClick={[&]{ formOpen = false; }}>×</button>
+                        </div>
+                        <form onSubmit={submit} class="stack">
+                            <div class="form-grid">
+                                <label class="field"><span>Full Name</span><input type="text" value={form.name} onInput={[&](const lyn::Event& e){ form.name = e.target.value; }} required /></label>
+                                <label class="field"><span>Work Email</span><input type="email" value={form.email} onInput={[&](const lyn::Event& e){ form.email = e.target.value; }} required /></label>
+                                <label class="field">
+                                    <span>Department</span>
+                                    <select value={form.department_id} onChange={[&](const lyn::Event& e){ form.department_id = lyn::toInt(e.target.value); }}>
+                                        {staff.departments.map([&](const Department& d) { return <option key={d.id} value={d.id}>{d.name}</option>; })}
+                                    </select>
+                                </label>
+                                <label class="field">
+                                    <span>Role</span>
+                                    <select value={form.role} onChange={[&](const lyn::Event& e){ form.role = e.target.value; }}>
+                                        <option value="staff">Staff</option>
+                                        <option value="lead">Lead</option>
+                                        <option value="manager">Manager</option>
+                                    </select>
+                                </label>
+                                <label class="field"><span>Job Title</span><input type="text" value={form.title} onInput={[&](const lyn::Event& e){ form.title = e.target.value; }} required /></label>
+                                <label class="field"><span>Hourly Rate (USD)</span><input type="number" step="0.5" min="10" value={form.hourly_rate} onInput={[&](const lyn::Event& e){ form.hourly_rate = lyn::toDouble(e.target.value); }} required /></label>
+                                <label class="field"><span>Max Hours / Week</span><input type="number" min="8" max="72" value={form.max_hours_week} onInput={[&](const lyn::Event& e){ form.max_hours_week = lyn::toInt(e.target.value); }} required /></label>
+                                <label class="field"><span>Skills (CSV)</span><input type="text" value={form.skills} onInput={[&](const lyn::Event& e){ form.skills = e.target.value; }} placeholder="ACLS,Triage" /></label>
+                            </div>
+                            {!error.empty() && <div class="alert alert-danger">{error}</div>}
+                            <div class="modal-foot">
+                                <button type="button" class="btn btn-ghost" onClick={[&]{ formOpen = false; }}>Cancel</button>
+                                <button type="submit" class="btn btn-primary" disabled={busy}>{busy ? "Saving..." : "Save Employee"}</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+            <ShiftCheck />
+        </div>
+    );
+}
+
+}

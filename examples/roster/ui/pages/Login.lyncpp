@@ -1,0 +1,73 @@
+#include "roster.hpp"
+
+using namespace roster::actions;
+
+namespace roster::pages {
+
+// @Route("/login")
+lyn::Node Login() {
+    lyn::Page::title("Sign In — ShiftGrid");
+    const auto personas = lyn::isDev() ? accounts() : std::vector<Employee>();
+    auto email = lyn::state("elena@shiftgrid.io");
+    auto password = lyn::state("demo1234");
+    auto error = lyn::state("");
+    auto busy = lyn::state(false);
+
+    auto submit = [&](const lyn::Event& e) {
+        e.preventDefault();
+        busy = true;
+        error = "";
+        try {
+            sign_in_employee(email, password);
+            lyn::navigate("/");
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+        busy = false;
+    };
+    auto pick = [&](int64_t id) {
+        switch_persona(id);
+        lyn::navigate("/");
+    };
+
+    return (
+        <div class="page" style="max-width:460px;margin:40px auto">
+            <div class="panel stack">
+                <div class="brand">
+                    <span class="brand-mark">SG</span>
+                    <div>
+                        <div class="brand-name">ShiftGrid</div>
+                        <div class="brand-sub">Lyn-C++ Workforce Shift Roster</div>
+                    </div>
+                </div>
+                <form class="stack" onSubmit={submit}>
+                    <label class="field">
+                        <span>Work Email</span>
+                        <input type="email" value={email} onInput={[&](const lyn::Event& e){ email = e.target.value; }} required />
+                    </label>
+                    <label class="field">
+                        <span>Password (demo1234)</span>
+                        <input type="password" value={password} onInput={[&](const lyn::Event& e){ password = e.target.value; }} required />
+                    </label>
+                    {!error.empty() && <div class="alert alert-danger">{error}</div>}
+                    <button type="submit" class="btn btn-primary btn-block" disabled={busy}>
+                        {busy ? "Signing in..." : "Sign In"}
+                    </button>
+                </form>
+                {!personas.empty() && <div class="small muted" style="text-align:center">Or pick a demo persona</div>}
+                <div class="form-grid">
+                    {personas.slice(0, 6).map([&](const Employee& u) {
+                        return (
+                            <button key={u.id} type="button" class="persona-opt" onClick={[&]{ pick(u.id); }}>
+                                <span>{u.name}</span>
+                                <span class="pill pill-subtle">{u.role}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+}

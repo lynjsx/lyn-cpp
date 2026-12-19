@@ -1,0 +1,35 @@
+#include "coop.hpp"
+
+using namespace coop::components;
+
+namespace coop::pages {
+
+// @Route("/pending")
+lyn::Node Pending() {
+    lyn::Page::title("Membership Pending — BayaniCoop");
+    const auto m = current_member();
+    if (!m) {
+        lyn::Page::redirect("/login");
+        return {};
+    }
+    return (
+        <div class="auth-page">
+            <div class="auth-card">
+                <div class="brand" style="padding:0; margin-bottom:16px;">
+                    <div class="brand-mark">BC</div>
+                    <div>
+                        <div class="brand-title">Application Pending Approval</div>
+                        <div class="brand-sub">{m->memberCode} · {m->name}</div>
+                    </div>
+                </div>
+                <div class="alert alert-warning" style="margin-bottom:14px;">
+                    Your BayaniCoop membership application is currently under review by Staff / Board of Directors.
+                </div>
+                <p class="card-sub">Once approved, your initial Share Capital (CBU) pledge will be activated and you will gain full access to Savings, Loans, Coop Mart, and Raffles.</p>
+                <div style="margin-top:16px"><SignOutBtn /></div>
+            </div>
+        </div>
+    );
+}
+
+}

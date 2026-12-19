@@ -1,0 +1,100 @@
+#include "coop.hpp"
+
+using namespace coop::actions;
+using namespace coop::components;
+
+namespace coop::pages {
+
+lyn::Node AppliancePortal() {
+    auto data = lyn::state(loans());
+    auto selId = lyn::state(int64_t{1});
+    auto down = lyn::state("2500");
+    auto term = lyn::state("12");
+    auto cm1 = lyn::state(int64_t{0});
+    auto msg = lyn::state("");
+    auto error = lyn::state("");
+
+    auto applyApp = [&](const lyn::Event& e) {
+        e.preventDefault();
+        msg = "";
+        error = "";
+        try {
+            // Loan product 3 is the one for appliances: the server takes the price from the store
+            const NewLoan made = apply_loan_rpc(3, 0, lyn::toInt(term), "Appliance financing", cm1, 0, selId, lyn::toDouble(down));
+            msg = "Appliance loan " + made.loanNumber + " submitted!";
+            data = load_loans_rpc();
+        } catch (const std::exception& err) {
+            error = err.what();
+        }
+    };
+
+    return (
+        <div class="grid" style="gap:18px;">
+            {!msg.empty() && <div class="alert alert-success">{msg}</div>}
+            {!error.empty() && <div class="alert alert-danger">{error}</div>}
+
+            <div class="grid grid-3">
+                {data.appliances.map([&](const Product& ap) {
+                    return (
+                        <div key={ap.id} class="card">
+                            <div class="card-header">
+                                <div>
+                                    <div class="mono" style="font-size:0.75rem;color:var(--muted)">{ap.sku}</div>
+                                    <h3 class="card-title">{ap.name}</h3>
+                                </div>
+                                <span class="badge badge-primary">{ap.warranty_months}m warranty</span>
+                            </div>
+                            <p class="card-sub" style="margin-bottom:10px;">{ap.description}</p>
+                            <div class="row-actions" style="justify-content:space-between;align-items:center;">
+                                <div>
+                                    <div style="font-weight:700;color:var(--primary)">Member: {ap.memberFmt}</div>
+                                    <div class="card-sub">Retail: {ap.retailFmt} · Stock: {ap.stock}</div>
+                                </div>
+                                <button type="button" class="btn btn-primary btn-sm" onClick={[&]{ selId = ap.id; }}>Select</button>
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+
+            <div class="card">
+                <div class="card-header">
+                    <div>
+                        <h2 class="card-title">Appliance Loan Application (10% p.a. Flat)</h2>
+                        <div class="card-sub">Finance Coop Mart appliances over 6 to 24 months</div>
+                    </div>
+                </div>
+                <form class="form-grid" onSubmit={applyApp}>
+                    <div class="field full">
+                        <label>Selected Appliance</label>
+                        <select value={selId} onChange={[&](const lyn::Event& e){ selId = lyn::toInt(e.target.value); }}>
+                            {data.appliances.map([&](const Product& ap) { return <option key={ap.id} value={ap.id}>{ap.name} ({ap.memberFmt})</option>; })}
+                        </select>
+                    </div>
+                    <div class="field"><label>Downpayment (₱)</label><input type="number" min="0" step="500" value={down} onInput={[&](const lyn::Event& e){ down = e.target.value; }} /></div>
+                    <div class="field"><label>Term (6–24 Months)</label><input type="number" min="6" max="24" value={term} onInput={[&](const lyn::Event& e){ term = e.target.value; }} /></div>
+                    <div class="field full">
+                        <label>Co-Maker (Optional)</label>
+                        <select value={cm1} onChange={[&](const lyn::Event& e){ cm1 = lyn::toInt(e.target.value); }}>
+                            <option value="0">— None —</option>
+                            {data.eligibleCoMakers.map([&](const CoMaker& m) { return <option key={m.id} value={m.id}>{m.name}</option>; })}
+                        </select>
+                    </div>
+                    <div class="field full"><button class="btn btn-primary" type="submit">Apply for Appliance Loan</button></div>
+                </form>
+            </div>
+        </div>
+    );
+}
+
+// @Route("/appliances")
+lyn::Node Appliances() {
+    if (!page_member()) return {};
+    return (
+        <Shell title={"Appliance Loans"} subtitle={"Exclusive member pricing and flexible installment terms on Coop Mart appliances"} activePath={"/appliances"}>
+            <AppliancePortal />
+        </Shell>
+    );
+}
+
+}

@@ -1,0 +1,32 @@
+#include <lyn/lyn.hpp>
+
+namespace coop::components {
+
+// Whether a loan this big needs a co-maker
+// @Public
+std::string check_comaker(int64_t amount) { return amount >= 5000 ? "This loan needs a co-maker" : "No co-maker needed"; }
+
+// Asks the server with check_comaker and shows the answer: the if follows the state in the browser
+lyn::Node CoMakerCheck() {
+    auto count = lyn::state(1000);
+    auto answer = lyn::state("");
+
+    if (!answer.empty()) {
+        return (
+            <div class="card" style="display:block;margin-top:16px;padding:16px">
+                <strong>{answer}</strong>
+                {" "}<button type="button" class="btn btn-sm" onClick={[&]{ answer = ""; }}>Change</button>
+            </div>
+        );
+    }
+    return (
+        <div class="card" style="display:block;margin-top:16px;padding:16px">
+            <strong>Co-maker check:</strong> {count} to borrow
+            {" "}<button type="button" class="btn btn-sm" disabled={count <= 1000} onClick={[&]{ count -= 1000; }}>Less</button>
+            {" "}<button type="button" class="btn btn-sm" onClick={[&]{ count += 1000; }}>More</button>
+            {" "}<button type="button" class="btn btn-sm btn-primary" onClick={[&]{ answer = check_comaker(count); }}>Ask the co-op</button>
+        </div>
+    );
+}
+
+}

@@ -1,0 +1,10 @@
+#include <lyn/lyn.hpp>
+
+namespace app::components {
+
+// A link that looks like a button: <Button label="New order" href="/orders/new" variant="primary" />
+lyn::Node Button(const std::string& label = "Open", const std::string& href = "/", const std::string& variant = "primary") {
+    return <a class={"btn btn-" + variant} href={href}>{label}</a>;
+}
+
+}  // namespace app::components

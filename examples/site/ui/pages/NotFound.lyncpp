@@ -1,0 +1,16 @@
+#include <lyn/lyn.hpp>
+
+namespace shop::pages {
+
+// @NotFound
+lyn::Node NotFound() {
+    lyn::Page::title("Not found");
+    return (
+        <section>
+            <h1>Nothing here</h1>
+            <p>There is no page at {lyn::Page::path()}. <a href="/">Go home</a></p>
+        </section>
+    );
+}
+
+}

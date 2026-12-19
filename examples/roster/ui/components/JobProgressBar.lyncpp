@@ -1,0 +1,33 @@
+#include "roster.hpp"
+
+using namespace roster::actions;
+
+namespace roster::components {
+
+// A job of the queue: follows its channel while it runs
+lyn::Node JobProgressBar(int64_t jobId, const std::string& label = "Background Job") {
+    auto job = lyn::live("job:" + std::to_string(jobId), lyn::Queue::get(jobId), get_roster_job, lyn::Json::array({jobId}));
+    const std::string status = job.str("status", "queued"), message = job.str("message");
+    const std::string percent = std::to_string(job.integer("progress")) + "%";
+    const std::string summary = job["result"].str("summary"), download = job["result"].str("downloadUrl");
+
+    return (
+        <div class="job-card">
+            <div class="job-head">
+                <strong>{label} · #{jobId}</strong>
+                <span class={"pill pill-" + status}>{lyn::upper(status)} · {percent}</span>
+            </div>
+            <div class="progress-track">
+                <div class="progress-fill" style={"width:" + percent}></div>
+            </div>
+            <p class="job-msg">{message.empty() ? "Waiting for worker..." : message}</p>
+            {!summary.empty() && <div class="alert alert-ok">{summary}</div>}
+            {job["error"] && <div class="alert alert-danger">{job["error"]}</div>}
+            {!download.empty() && status == "completed" && (
+                <div><a href={download} class="btn btn-primary btn-sm" data-reload>⤓ Download Payroll CSV</a></div>
+            )}
+        </div>
+    );
+}
+
+}

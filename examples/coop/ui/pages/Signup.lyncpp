@@ -1,0 +1,60 @@
+#include "coop.hpp"
+
+using namespace coop::actions;
+
+namespace coop::pages {
+
+// @Route("/signup")
+lyn::Node Signup() {
+    lyn::Page::title("New Member Signup — BayaniCoop");
+    auto name = lyn::state("");
+    auto email = lyn::state("");
+    auto phone = lyn::state("");
+    auto dept = lyn::state("");
+    auto addr = lyn::state("");
+    auto pledge = lyn::state("5000");
+    auto pw = lyn::state("");
+    auto error = lyn::state("");
+    auto busy = lyn::state(false);
+
+    auto doSignup = [&](const lyn::Event& e) {
+        e.preventDefault();
+        busy = true;
+        error = "";
+        try {
+            const Redirect done = sign_up_member(name, email, phone, dept, addr, lyn::toDouble(pledge), pw);
+            lyn::navigate(done.redirect);
+        } catch (const std::exception& err) {
+            error = err.what();
+            busy = false;
+        }
+    };
+
+    return (
+        <div class="auth-page">
+            <div class="auth-card">
+                <div class="brand" style="padding:0; margin-bottom:16px;">
+                    <div class="brand-mark">BC</div>
+                    <div>
+                        <div class="brand-title">New Member Signup</div>
+                        <div class="brand-sub">Submit membership application for Staff / Board approval</div>
+                    </div>
+                </div>
+                {!error.empty() && <div class="alert alert-danger" style="margin-bottom:14px;">{error}</div>}
+                <form class="form-grid" onSubmit={doSignup}>
+                    <div class="field"><label>Full Name</label><input required placeholder="Juan Dela Cruz" value={name} onInput={[&](const lyn::Event& e){ name = e.target.value; }} /></div>
+                    <div class="field"><label>Email</label><input type="email" required placeholder="juan@coop.local" value={email} onInput={[&](const lyn::Event& e){ email = e.target.value; }} /></div>
+                    <div class="field"><label>Mobile Number</label><input placeholder="0917-123-4567" value={phone} onInput={[&](const lyn::Event& e){ phone = e.target.value; }} /></div>
+                    <div class="field"><label>Department / Group</label><input placeholder="Logistics / Engineering" value={dept} onInput={[&](const lyn::Event& e){ dept = e.target.value; }} /></div>
+                    <div class="field full"><label>Residential Address</label><input placeholder="Street, Barangay, City" value={addr} onInput={[&](const lyn::Event& e){ addr = e.target.value; }} /></div>
+                    <div class="field"><label>Initial Share Capital Pledge (₱)</label><input type="number" min="500" step="500" required value={pledge} onInput={[&](const lyn::Event& e){ pledge = e.target.value; }} /></div>
+                    <div class="field"><label>Password (min 4 chars)</label><input type="password" required minlength="4" value={pw} onInput={[&](const lyn::Event& e){ pw = e.target.value; }} /></div>
+                    <div class="field full"><button class="btn btn-primary" type="submit" disabled={busy}>Submit Membership Application</button></div>
+                </form>
+                <p style="margin-top:16px; font-size:0.88rem; text-align:center;">Already registered? <a href="/login">Sign In</a></p>
+            </div>
+        </div>
+    );
+}
+
+}
