@@ -60,6 +60,6 @@ make SAN=1
 
 ```yaml
 - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev build-essential
-- run: git clone --depth 1 -b v0.1.0 https://github.com/lynjsx/lyn-cpp /tmp/lyn && make -C /tmp/lyn
+- run: git clone --depth 1 -b v0.1.1 https://github.com/lynjsx/lyn-cpp /tmp/lyn && make -C /tmp/lyn
 - run: /tmp/lyn/bin/lyncpp check .
 ```

@@ -841,7 +841,9 @@ bool lyn_admin_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
             lyn_obj_set_str(e, "error", "Admin Console access denied");
             lyn_http_resp_set_json(resp, 403, e); lyn_free(e);
         } else {
-            char *html = render_admin_forbidden_html(app, "Admin Console access requires an administrator account or localhost dev mode.");
+            /* Nobody is signed in: the sign-in page. Somebody is, but no administrator: why not, and a way to switch */
+            char *html = rc->user ? render_admin_forbidden_html(app, "Admin Console access requires an administrator account or localhost dev mode.")
+                                  : render_admin_login_html(app, rc);
             lyn_http_resp_set_body(resp, 403, "text/html; charset=utf-8", html, strlen(html));
             free(html);
         }
