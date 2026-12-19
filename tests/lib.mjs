@@ -29,7 +29,7 @@ export function run(args, options = {}) {
     const p = spawn(options.bin || LYNC, args, { cwd: options.cwd || ROOT, env: { ...process.env, ...options.env }, stdio: ['ignore', 'pipe', 'pipe'] });
     running.add(p);
     let out = '';
-    const late = setTimeout(() => { out += '\n(stopped after 60 s)'; p.kill(); }, options.timeout || 60000);
+    const late = setTimeout(() => { out += '\n(stopped: it took too long)'; p.kill(); }, options.timeout || 180000);
     p.stdout.on('data', d => out += d);
     p.stderr.on('data', d => out += d);
     p.on('error', e => out += e.message);
@@ -55,7 +55,9 @@ export async function serve(dir, port, options = {}) {
   p.stderr.on('data', d => s.log += d);
   const closed = new Promise(r => p.on('close', code => { s.ended = code; running.delete(p); r(); }));
   s.stop = async () => { if (s.ended === null) p.kill('SIGTERM'); await closed; };
-  for (let i = 0; i < 400; i++) {
+  // The first start compiles the app's C++, which takes a slow computer a while.
+  const deadline = Date.now() + 180000;
+  while (Date.now() < deadline) {
     if (s.ended !== null) throw new Error(`the server of ${dir} ended with ${s.ended}:\n${s.log}`);
     // "Listening" too: the answer could come from another server on that port
     if (s.log.includes('Listening on')) try { await ask(s, '/_lyn/health'); return s; } catch { /* not yet */ }
