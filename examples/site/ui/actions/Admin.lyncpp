@@ -1,0 +1,4 @@
+#include "catalog.hpp"
+
+// @Admin(title="Catalog", type="table", group="Shop", description="Every product with its price")
+std::vector<Tea> admin_catalog() { return catalog::list("price", ""); }

@@ -275,6 +275,9 @@ try {
   // the console's own sign-in page
   const enter = (email, password) => post(s, '/_lyn/admin/api/login', { email, password }, JSON_ADMIN);
   const open = async cookie => (await ask(s, '/_lyn/admin/api/schema', { headers: { Cookie: cookie } })).status;
+  const guestPage = await ask(s, '/_lyn/admin'), memberPage = await ask(s, '/_lyn/admin', { headers: { Cookie: await as(s, 3) } });
+  check(guestPage.status === 403 && /type="password"/.test(guestPage.text) && !/data-fn|data-view/.test(guestPage.text), 'a guest gets the sign-in page at the address of the console', guestPage.text.slice(0, 300));
+  check(memberPage.status === 403 && /Access Denied/.test(memberPage.text), 'a member is told why not', memberPage.text.slice(0, 300));
   const loginPage = await ask(s, '/_lyn/admin/login');
   check(loginPage.status === 200 && !/Ann|data-dev-id="/.test(loginPage.text), 'the sign-in page names no account');
   const a = await enter('ann@x.y', 'right-password');
