@@ -15,7 +15,10 @@
 
     Nd *flow_expr(size_t s, size_t e, Scope *sc) { Nd *x = parse_expr(src, s, e); Res r{sc, false}; res(r, x); return x; }
 
-    void verbatim(Stmt *x) { out(line(x->s) + text_of(x->s, x->e) + "\n"); }
+    void verbatim(Stmt *x) {
+        if (x->k == ST_DECL && x->vars[0]->computed) { out(line(x->s) + x->type + " " + x->vars[0]->name + "=lyn::rt::start" + x->targ + "(" + (x->inits[1] ? line(x->inits[0]) + text_of(x->inits[0], x->inits[1]) : "") + ");\n"); return; }
+        out(line(x->s) + text_of(x->s, x->e) + "\n");
+    }
     void unused(Var *v) { out("(void)" + v->name + ";"); }
 
     void companions(Var *v) { out("bool " + v->name + "__y=1," + v->name + "__n=1;int " + v->name + "__b=0;(void)" + v->name + "__y;(void)" + v->name + "__n;(void)" + v->name + "__b;"); }
@@ -25,6 +28,7 @@
 
     void emit_decl(Stmt *x) {
         bool any = false, all = true;
+        if (x->depth && x->vars[0]->computed) { err(x->s, "STATE", x->vars[0]->name + " = lyn::state(...) can't stand under a condition on state"); return; }
         for (Var *v : x->vars) { any = any || v->kind == V_DERIVED; all = all && v->kind == V_DERIVED; }
         if (x->vars.size() == 1 && x->vars[0]->kind == V_FN) {
             Var *v = x->vars[0];

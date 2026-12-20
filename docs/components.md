@@ -103,6 +103,22 @@ lyn::Node Counter() {
 }
 ```
 
+State that the component itself gives a value is worked out like that too:
+
+```cpp
+lyn::Node Level() {
+    auto count = lyn::state(0);
+    auto level = lyn::state("low");
+    if (count > 2) { level = "high"; } else { level = "low"; }
+    return <p>{level} <button onClick={[&]{ count++; }}>{count}</button></p>;
+}
+```
+
+`level` is a `std::string` that starts with `"low"` and follows `count`, as `std::string level = "low";` would. When nothing it
+reads is state, the server works it out once and it stays as it is. A handler can't change it as well: the next change of
+`count` would overwrite that. `lyncpp check` says `state variable "level" is computed in the component body and also changed in
+an event handler`. Let handlers change one value, and work out a second one from it.
+
 A function of your own runs on the server only, so it can't follow the state: write it as a lambda in the component.
 `lyncpp check` says so, with the line.
 
@@ -161,7 +177,8 @@ These are errors when compiling, with the line:
 
 - a component inside a part that the browser draws, or with changing values for a component that the server draws
 - a function of the server in markup on a value that follows the state
-- changing state outside of a handler
+- changing a `lyn::context(...)` or `lyn::live(...)` value outside of a handler
+- changing the same state in the component and in a handler
 - `lyn::state(...)` inside an expression
 - a handler given to a component: put the handler inside it
 - a component as a template

@@ -110,6 +110,9 @@ template <class T = void, class U> auto state(Rt &rt, const char *name, U &&firs
     return x;
 }
 template <class T> T state(Rt &rt, const char *name) { return state<T>(rt, name, T{}); }
+/* State that the component's body gives a value: an ordinary variable of the same type */
+template <class T = void, class U> auto start(U &&first) { return first_of<std::conditional_t<std::is_void_v<T>, kept<U>, T>>(std::forward<U>(first)); }
+template <class T> T start() { return T{}; }
 template <class T = void, class U> auto context(Rt &rt, const char *name, const char *key, U &&first) {
     using X = std::conditional_t<std::is_void_v<T>, kept<U>, T>;
     return fromJson<X>(from_c(lyn_rt_context(&rt.r, name, key, val(first_of<X>(std::forward<U>(first))))));

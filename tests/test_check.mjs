@@ -37,7 +37,13 @@ const wrong = {
   'a function of C': [P('    return <p onClick={[&]{ std::strlen("x"); }}>x</p>;', '#include <cstring>\n'), /:6: .*strlen/],
   'too few values': [P('    return <p onClick={[&]{ keep(1); }}>x</p>;', SAVE.replace('save', 'keep')), /:7: keep .*2 values.*1/],
   'a value of C++ that a handler changes': [P('    int c = 0;\n    return <p onClick={[&]{ c = 1; }}>{c}</p>;'), /:6: c can't change in the browser.*lyn::state/],
-  'state that C++ changes': [P('    n = 2;\n    return <p>{n}</p>;'), /:5: n is state/],
+  'a context that C++ changes': [page('Index', '    auto n = lyn::context("n", 1);\n    n = 2;\n    return <p>{n}</p>;'), /:5: n is state/],
+  'a live value that C++ changes': [page('Index', '    auto n = lyn::live("n", 1);\n    n++;\n    return <p>{n}</p>;'), /:5: n is state/],
+  'state that the body and a handler change': [P('    auto m = lyn::state(0);\n    m = n * 2;\n    return <p onClick={[&]{ m = 1; }}>{m}</p>;'), /:7: state variable "m" is computed in the component body and also changed in an event handler\. Change it in one place/],
+  'state that the body and a lambda change': [P('    auto m = lyn::state(0);\n    if (n > 1) m++;\n    auto go = [&] { m += 1; };\n    return <p onClick={go}>{m}</p>;'), /:7: state variable "m" is computed in the component body and also/],
+  'a list that the body and a handler change': [P('    auto m = lyn::state(std::vector<int>{});\n    for (int i = 0; i < 2; i++) m.push_back(i);\n    return <p onClick={[&]{ m.clear(); }}>{m}{n}</p>;'), /:7: state variable "m" is computed in the component body and also/],
+  'computed state with two first values': [P('    auto m = lyn::state(0, 1);\n    m = n * 2;\n    return <p>{m}</p>;'), /:5: lyn::state takes its first value/],
+  'computed state from a function of the server': [P('    auto m = lyn::state(std::string());\n    m = std::getenv(std::to_string(n).c_str());\n    return <p>{m}</p>;'), /:6: m comes from state.*std::getenv\(\) runs on the server only/],
   'a return in a switch on state': [P('    switch (n) { case 1: return <p>one</p>; default: return <p>more</p>; }'), /:5: /],
   'a return in a loop over state': [P('    for (int i = 0; i < n; i++) return <p>one</p>;\n    return <p>none</p>;'), /:5: /],
   'a function of the server on state': [P('    const std::string t = std::getenv(std::to_string(n).c_str());\n    return <p>{t}</p>;'), /:5: t comes from state.*std::getenv\(\) runs on the server only/],
@@ -80,6 +86,7 @@ const right = {
   'ui/pages/Plain.lyncpp': P('    int sum = 0;\n    for (int i = 0; i < 4; i++) { if (i == 2) continue; sum += i; }\n    switch (sum) { case 4: sum = 5; break; default: break; }\n    return <p onClick={[&]{ n = n + 1; }}>{sum} {n}</p>;').replace('Index', 'Plain'),
   // a struct in the file of the function that gives it, under a name that Lyn could have had
   'ui/pages/Loops.lyncpp': P('    int sum = 0;\n    for (int i = 0; i < n; i++) sum += i;\n    if (n > 1) { for (int i = 0; i < 3; i++) sum += i; }\n    std::string t;\n    switch (n) { case 1: t = "one"; break; default: t = "more"; }\n    return <p onClick={[&]{ n++; }}>{sum} {t}</p>;').replace('Index', 'Loops'),
+  'ui/pages/Computed.lyncpp': P('    auto m = lyn::state(0);\n    m = n * 2;\n    auto go = [&](int m) { m = m + 1; n = m; };\n    return <p onClick={[&]{ int m = 3; m = 4; go(m); }}>{m}</p>;').replace('Index', 'Computed'),
   'ui/pages/Own.lyncpp': page('Own', '    auto id = lyn::state(0);\n    return <p onClick={[&]{ id = make_it().id; }}>{id}</p>;', 'struct User { int id = 0; };\nLYN_JSON(User, id);\n// @Public\nUser make_it() { return {1}; }\n'),
   'ui/pages/Text.lyncpp': page('Text', '    return <Bar label="Two &quot;words&quot;" />;', 'lyn::Node Bar(const std::string& label) { return <p>{label}</p>; }\n'),
 };

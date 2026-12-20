@@ -52,10 +52,12 @@
         return o + "]";
     }
 
+    /* What came with the page is there once: D runs after every change, and a list that it makes longer would stay longer */
+    bool mine(Nd *n) { return fresh(n) && (literal(n) || evident(n) || !sent(n)); }
     std::string own(Nd *n) { /* the value itself, not the same thing as elsewhere */
         if (n->k == N_LIST && n->type.empty()) throw Cant{n->s, "BROWSER", "Write the type before the {, so that the browser knows what it makes"};
         std::string v = js(n);
-        return fresh(n) ? v : "$c.copy(" + v + ")";
+        return mine(n) ? v : "$c.copy(" + v + ")";
     }
     /* n as a value of the type k; from: JavaScript that gives the type when k is not known */
     std::string to_js(Nd *n, char k, const std::string &from) {
@@ -64,7 +66,7 @@
         char h = n->k == N_STR ? 's' : evident(n);
         std::string v = js(n);
         if (k && (k == h || (integral(k) && integral(h)) || (k == 'd' && numeric(h)) || (k == 's' && h == 'c'))) return v;
-        if (k == 'j' || (k && !numeric(k) && k != 's' && k != 'b' && k != 'c')) return fresh(n) ? v : "$c.copy(" + v + ")";
+        if (k == 'j' || (k && !numeric(k) && k != 's' && k != 'b' && k != 'c')) return mine(n) ? v : "$c.copy(" + v + ")";
         if (k) return "$c.to(\"" + std::string(1, k) + "\"," + v + (h ? "" : "," + kind_js(n)) + (h == 'c' ? ",\"c\"" : "") + ")";
         if (from.empty()) return own(n);
         if (h == 's' || h == 'b') return v;

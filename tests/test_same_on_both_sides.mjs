@@ -128,6 +128,16 @@ const VIEWS = {
   Lambda: `auto name = [&](int x) { switch (x) { case 0: return "zero"; case 1: return "one"; default: return "many"; } }; return <p>{name(n)}${NEXT}</p>;`,
   Erase: `std::vector<int> l{0, 1, 2, 3}; l.erase(std::remove_if(l.begin(), l.end(), [&](int x) { return x == n; }), l.end()); std::sort(l.begin(), l.end(), std::greater<int>()); return <p>{l}${NEXT}</p>;`,
   Function: `auto go = [&] { n = n == 2 ? 0 : n + 1; };\n return <div>{n}<button onClick={go}>next</button></div>;`,
+  // state that the body gives a value is a variable like the ones above
+  StateIfElse: `auto t = lyn::state("low"); if (n > 1) { t = "high"; } else { t = "low"; } return <div class={t}>{t} {t.size()}${NEXT}</div>;`,
+  StateFirst: `std::string t = lyn::state("low"); if (n > 1) t = "high"; return <div>{t}${NEXT}</div>;`,
+  StateChain: `auto a = lyn::state(0); a = n * 2; auto b = lyn::state<std::string>("small"); if (a > 2) { b = "big"; } auto c = lyn::state<double>(1); c += a / 4.0; c++; return <p>{a} {b} {c}${NEXT}</p>;`,
+  StateTypes: `auto d = lyn::state<double>(7); if (n) d = d / 2; auto i = lyn::state(7); if (n) i = i / 2; auto u = lyn::state<std::string>(); u += 'a'; if (n == 1) u += "b"; return <p>{d} {i} {u}${NEXT}</p>;`,
+  StateMixed: `auto fixed = lyn::state(1); fixed = fixed + 1; if (fixed == 2) fixed += 5; auto t = lyn::state(fixed); t = n + fixed; return <p>{fixed} {t}${NEXT}</p>;`,
+  StateFromState: `auto t = lyn::state(n * 10); if (t > 10) t = 5; return <p>{t}${NEXT}</p>;`,
+  StateLists: `auto list = lyn::state(std::vector<int>{3}); for (int i = 0; i < n; i++) list.push_back(i); std::sort(list.begin(), list.end()); auto m = lyn::state(std::map<std::string, int>{}); m["x"] = n; return <ul>{list.map([&](int x) { return <li>{x}</li>; })}<li>{m.at("x")}</li>${NEXT}</ul>;`,
+  StateReturn: `auto t = lyn::state(false); t = n == 1; if (t) return <p>one${NEXT}</p>; return <p>{t ? "?" : "other"}${NEXT}</p>;`,
+  StateAfter: `if (n == 1) return <p>one${NEXT}</p>; auto t = lyn::state("a"); t = "n" + std::to_string(n); return <p>{t}${NEXT}</p>;`,
   WhileLoop: `int i = 0, s = 0; while (true) { if (++i > n + 2) break; s += i; } return <p>{s}${NEXT}</p>;`,
 };
 

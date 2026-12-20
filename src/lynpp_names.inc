@@ -374,6 +374,7 @@
             return;
         }
         if (!v) return;
+        if (v->computed) throw Cant{to->s, "STATE", "state variable \"" + v->name + "\" is computed in the component body and also changed in an event handler. Change it in one place: compute it in the body, or let handlers change it and compute a second variable from it"};
         if (v->kind == V_STATE || v->kind == V_LOCAL) return;
         throw Cant{to->s, "STATE", v->kind == V_DERIVED ? v->name + " follows the state by itself: change the state it comes from" : v->name + " can't change in the browser. For that it has to be state: auto " + v->name + " = lyn::state(...);"};
     }
