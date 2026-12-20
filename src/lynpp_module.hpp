@@ -43,6 +43,7 @@ struct Module {
 struct Project {
     std::deque<Module>    m;
     std::set<std::string> header_names;   /* functions that a header of the app declares */
+    bool                  debug = false;  /* browser code with source maps, too */
     bool                  alone = false;  /* one file without its app: what other files have isn't known */
 };
 

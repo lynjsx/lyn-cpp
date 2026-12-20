@@ -23,9 +23,10 @@ LynCompileResult *lyn_compile_file(const char *filepath);
 void              lyn_compile_free(LynCompileResult *res);
 
 /* All .lyncpp files of an app together: names, permissions and who calls what are checked across them. sources may be
- * NULL (read from disk); helpers: the .cpp files of the app, for the permissions its roles get. */
+ * NULL (read from disk); helpers: the .cpp files of the app, for the permissions its roles get. debug: components also get
+ * "js_debug", their browser code with a source map. */
 LynCompileResult **lyn_compile_files(const char *root, const char *const *paths, const char *const *sources, size_t n,
-                                     const char *const *helpers, size_t nh);
+                                     const char *const *helpers, size_t nh, bool debug);
 
 /* Start the C++ compiler without a shell; captures stdout/stderr in out */
 const char *lyn_cc_bin(void);

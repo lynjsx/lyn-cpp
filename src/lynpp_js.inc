@@ -151,7 +151,7 @@
         bool aw = n->b->fl & F_AWAIT;
         std::string o = std::string(aw ? "async " : "") + "(" + params_js(n) + ")=>";
         if (n->b->v.size() == 1 && n->b->v[0]->k == S_RETURN && n->b->v[0]->a) return o + "(" + (n->b->v[0]->a->fl & F_MARK ? js_show(n->b->v[0]->a) : js(n->b->v[0]->a)) + ")";
-        return o + js(n->b);
+        return o + body_js(n->b);
     }
     std::string fn_call(Var *v, const std::string &args) {
         std::string dd = "null";
@@ -192,7 +192,7 @@
             o = "function($s,$p,$e){return " + (v->kind == V_FN ? fn_call(v, e) : v->js + "(" + e + ")") + "}";
         } else {
             if (f->v.size() > 1) throw Cant{f->s, "EVENT", "A handler takes nothing or the event: [&](const lyn::Event& e){ ... }"};
-            o = std::string(f->b->fl & F_AWAIT ? "async " : "") + "function($s,$p" + (f->v.empty() ? "" : "," + params_js(f)) + ")" + js(f->b);
+            o = std::string(f->b->fl & F_AWAIT ? "async " : "") + "function($s,$p" + (f->v.empty() ? "" : "," + params_js(f)) + ")" + body_js(f->b);
         }
         in_handler = h; in_fn = fnw;
         return o;
@@ -399,8 +399,20 @@
         return before + (any ? o + (with_end ? ";" : "") : "");
     }
 
+    /* Marks for the source map, see lyn_sourcemap.h. A statement of a handler starts a line of its own in the code for
+     * debugging: on a line that also runs when the page loads, a breakpoint would stop there. */
+    static std::string mark(size_t pos) { return "\x01" + std::to_string(pos) + "\x02"; }
+    static constexpr const char *MARK_END = "\x01\x02";
+
+    std::string body_js(Nd *n) { std::string o = "{"; for (Nd *x : n->v) o += js(x); return o + (in_handler ? MARK_END : "") + "}"; }
+
     std::string js(Nd *n) {
         if (!n) return "";
+        bool one = n->k == S_DECL || n->k == S_BIND || n->k == S_EXPR || n->k == S_IF || n->k == S_FOR || n->k == S_RANGE || n->k == S_WHILE || n->k == S_DO || n->k == S_RETURN
+            || n->k == S_BREAK || n->k == S_CONTINUE || n->k == S_THROW || n->k == S_SWITCH || n->k == S_TRY;
+        return one && in_handler ? mark(n->s) + js_of(n) : js_of(n);
+    }
+    std::string js_of(Nd *n) {
         if (sent(n)) return "$p." + key_of(n);
         switch (n->k) {
             case N_NUM: return number_js(n->num);

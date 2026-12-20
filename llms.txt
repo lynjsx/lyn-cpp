@@ -109,5 +109,7 @@ lyn::Json, or nothing. Endpoints take `const lyn::Request& request` or nothing, 
 ## Commands
 
 lyncpp new|serve|check|list|compile|migrate|queue:work|queue:stats|schedule:list|ui:list|ui:add|clear|lsp
+`serve --reuse` ends with status 0 when this app's server already has the port. `lyncpp new` writes .vscode/ with breakpoints in
+handlers (development pages carry a source map, production pages none) and in C++ (`serve --debug`, port 8090). See docs/editors.md.
 
 More: docs/README.md

@@ -29,6 +29,8 @@ void lyn_http_resp_set_body(LynHttpResponse *r, int status, const char *ctype, c
 void lyn_http_resp_set_json(LynHttpResponse *r, int status, const LynVal *val);
 
 /* In-process full HTTP dispatcher (used by TCP server AND direct tests) */
+/* Which project a development server has, without telling its folder */
+void    lyn_project_id(const char *dir, char out[17]);
 void lyn_http_handle(LynApp *app, LynVal *req, LynHttpResponse *resp);
 
 /* Route pattern matcher: supports /a/:id and /a/[slug] */

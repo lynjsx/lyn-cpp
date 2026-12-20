@@ -73,7 +73,7 @@
             }
             c = was;
             out(code);
-            *d += one;
+            *d += mark(x->s) + one;
             if (x->bind) return;
         }
     }
@@ -114,7 +114,7 @@
         }
         c = was;
         out(code);
-        *d += one;
+        *d += mark(x->s) + one;
     }
     bool follows_pending = false;
 
@@ -264,7 +264,7 @@
         cap(n, "*", "0");
         if (!passive) verbatim(x);
         out("__rt.mark();}");
-        *d += std::string("$d.$") + K[k] + (k == 1 ? "+=$c.s(" : "=") + js(n) + (k == 1 ? ");\n" : ";\n");
+        *d += mark(x->s) + "$d.$" + K[k] + (k == 1 ? "+=$c.s(" : "=") + js(n) + (k == 1 ? ");\n" : ";\n");
         uses_d = true;
     }
 
@@ -359,7 +359,7 @@
             if (has_d[x]) {
                 std::string k = cond_key(n);
                 out("__rt.told(\"" + k + "\"," + q + ");");
-                *d += "if($p." + k + "){" + da + "}" + (db.empty() ? "" : "else{" + db + "}") + "\n";
+                *d += mark(x->s) + "if($p." + k + "){" + da + "}" + (db.empty() ? "" : "else{" + db + "}") + "\n";
             }
             out("}");
             return;
@@ -406,7 +406,7 @@
         }
         for (size_t i = 0; i < ch.size(); i++) { const std::string &v = ch[i]->name; out(v + "__y=" + id("Y", i) + ";" + v + "__n=" + id("N", i) + ";" + v + "__b=" + id("m", i) + ";"); }
         if (!reach.empty()) out(reach + "=" + r1 + "||" + r2 + ";"); else out("(void)" + r1 + ";(void)" + r2 + ";");
-        if (!passive && (!da.empty() || !db.empty())) *d += "if(" + js_cond(n) + "){" + da + "}" + (db.empty() ? "" : "else{" + db + "}") + "\n";
+        if (!passive && (!da.empty() || !db.empty())) *d += mark(x->s) + "if(" + js_cond(n) + "){" + da + "}" + (db.empty() ? "" : "else{" + db + "}") + "\n";
         out("}");
     }
 
@@ -499,7 +499,7 @@
                 bool h = in_handler, fnw = in_fn;
                 in_handler = true; in_fn = true;
                 std::string ps = params_js(v->fn);
-                fns += std::string(v->async_ ? "async " : "") + "function f$" + v->js + "($s,$p,$d" + (ps.empty() ? "" : "," + ps) + ")" + js(v->fn->b) + "\n";
+                fns += std::string(v->async_ ? "async " : "") + "function f$" + v->js + "($s,$p,$d" + (ps.empty() ? "" : "," + ps) + ")" + body_js(v->fn->b) + "\n";
                 in_handler = h; in_fn = fnw;
             }
         } catch (const Cant &why) { if (!failed) err(why); return false; }
