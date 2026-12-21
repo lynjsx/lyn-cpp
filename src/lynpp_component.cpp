@@ -38,6 +38,8 @@ struct Var {
     bool        node = false, multi = false, ctx = false, live = false, konst = false, byref = false;
     char        kindc = 0;        /* what is known of its type */
     std::string key;              /* name of a context */
+    std::string first;            /* ... its first value as written */
+    bool        changed = false;  /* state that a handler changes */
     bool        bad = false;      /* browser code can't have its value */
     size_t      bad_at = 0;
     std::string bad_why;

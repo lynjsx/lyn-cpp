@@ -307,6 +307,7 @@
             Nd *k = parse_expr(src, x->args[0], x->args[1]);
             if (k->k != N_STR) err(x->args[0], "STATE", "The name of a context is text in quotes: lyn::context(\"cart\", lyn::Json::object())");
             else x->vars[0]->key = k->str;
+            if (x->args.size() >= 4) x->vars[0]->first = text_between(x->args[2], x->args[3]);
         }
         context_keys(x->init); context_keys(x->a); context_keys(x->b);
         for (Stmt *y : x->v) context_keys(y);
@@ -446,7 +447,27 @@
 
     /* ================= One component ================= */
 
+    /* The contexts of the component, for Studio's graph: what is known when the compiler stops */
     bool component(CompOut &o) {
+        bool ok = component_body(o);
+        for (const Var &v : vars) if (v.ctx && !v.key.empty()) o.contexts.push_back({v.key, v.name, v.first, v.changed});
+        return ok;
+    }
+
+    std::string text_between(size_t s, size_t e) const { /* on one line, without comments */
+        std::string o;
+        for (size_t i = s; i < e;) {
+            size_t j = space(t, i, e);
+            if (j != i) { if (!o.empty() && j < e) o += ' '; i = j; continue; }
+            j = skip(t, i, e);
+            if (j == i) j = i + 1;
+            o.append(t, i, j - i);
+            i = j;
+        }
+        return o;
+    }
+
+    bool component_body(CompOut &o) {
         Scope *sc = nullptr;
         std::string head;
         size_t props_n = 0, kids_n = 0, own_n = 0;

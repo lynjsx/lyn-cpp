@@ -3,12 +3,15 @@
  * annotations and the names; lynpp_component.cpp turns the body of one component into C++ and browser code. */
 
 #include "lynpp_parse.hpp"
+#include "lyn_compiler.h"
 
+#include <functional>
 #include <set>
 
 namespace lynpp {
 
 struct Param { std::string type, name, def; };
+struct CtxUse { std::string key, var, first; bool writes = false; };   /* a lyn::context of a component: first as written */
 struct Proto { std::string name, ret; std::vector<Param> params; bool is_static = false; };
 
 enum DeclKind { D_RAW, D_FN, D_COMP };
@@ -24,6 +27,7 @@ struct Decl {
     bool        reactive = false;         /* components: has state or handlers */
     Proto       proto;
     LynVal     *anns = nullptr;
+    std::vector<CtxUse> ctx;              /* components: the contexts they read, and write in a handler */
 };
 
 struct Using { size_t at, end; std::string name, alias; bool space; };   /* using namespace a::b; using a::b; namespace x = a::b; */
@@ -50,6 +54,7 @@ struct CompOut {
     std::string cpp, js;                  /* js: "" for a component without interactive parts */
     bool blocks = false, context = false, server = false, live = false;
     int  kinds = 0;                       /* how many types the browser code asks for */
+    std::vector<CtxUse> contexts;
 };
 
 bool compile_component(Module &m, Decl &d, CompOut &out);
@@ -58,6 +63,9 @@ std::string plain_text(Module &m, size_t s, size_t e, const std::string &ns);
 
 /* The component or function that a name means at a place of a file; nullptr: none. With `say` an error is reported. */
 Decl *find_decl(Module &m, const std::string &name, const std::string &ns, size_t pos, DeclKind kind, bool say);
+/* The .lyncpp files of an app, as lyn_compile_files; look sees what was read before it is let go (Studio's graph) */
+LynCompileResult **compile_all(const char *root, const char *const *paths, const char *const *sources, size_t n, const char *const *helpers, size_t nh, bool alone,
+                               const std::function<void(Project &)> &look);
 std::string type_base(const std::string &type);   /* without const, & and std:: */
 char        type_kind(const std::string &type);   /* i l u U b d s c j, n a Node, or 0: not known here */
 
