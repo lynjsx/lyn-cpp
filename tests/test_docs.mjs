@@ -5,7 +5,7 @@ import path from 'node:path';
 import { ROOT, app, check, done, run, same } from './lib.mjs';
 
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
-const docs = ['README.md', 'SECURITY.md', 'llms.txt', 'editors/vscode/README.md', ...fs.readdirSync(path.join(ROOT, 'docs')).map(f => `docs/${f}`)];
+const docs = ['README.md', 'SECURITY.md', 'llms.txt', ...fs.readdirSync(path.join(ROOT, 'docs')).map(f => `docs/${f}`)];
 const source = fs.readdirSync(path.join(ROOT, 'src')).map(f => read(`src/${f}`)).join('\n');
 const header = read('include/lyn/lyn.hpp').replace(/\/\*[^]*?\*\//g, '').replace(/^namespace detail \{[^]*?^\}.*$/gm, '').replace(/^#define[^]*?[^\\]$/gm, '').replace(/^private:[^]*?^\};/gm, '};');
 // What lyn.hpp has: functions in namespaces as Db::query, the members of Request, Response and Props, and what stands in lyn itself
@@ -48,8 +48,9 @@ for (const f of docs) {
   same(text.match(/\blync\b|\blyn-c\b|lyn-cp{3,}|\bLyn C(?!\+\+)/g), null, `${f}: names this port, not the one for C`);
   same(text.match(/\/(?:Users|Volumes|home)\/\w+/g), null, `${f}: no folder of somebody's computer`);
 }
-// The snippets of the editor are right, too
-const snippets = JSON.parse(read('editors/vscode/snippets/lyncpp.json'));
+// The snippets of the Lyn extension are right, too: from lyn-editors (LYN_EDITORS, or a checkout next to this one)
+const snippetFile = path.join(process.env.LYN_EDITORS || path.join(ROOT, '..', 'lyn-editors'), 'vscode', 'snippets', 'lyncpp.json');
+const snippets = fs.existsSync(snippetFile) ? JSON.parse(fs.readFileSync(snippetFile, 'utf8')) : {};
 for (const [name, { body }] of Object.entries(snippets)) queue.push(async () => {
   let code = body.join('\n').replace(/\$\{\d+\|([^,|]*)[^}]*\}/g, '$1');
   for (let was = ''; was !== code;) { was = code; code = code.replace(/\$\{\d+:([^{}]*)\}/g, '$1').replace(/\$\{?\d+\}?/g, ''); }
