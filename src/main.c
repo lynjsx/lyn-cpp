@@ -17,6 +17,8 @@ static void print_help(void) {
     printf("%s: pages, server functions and browser code in one .lyncpp file, written in C++20\n\n"
         "  lyncpp new <dir>                          a new project\n"
         "  lyncpp serve [dir] [--port N] [--host A]  the server; changed files are on the page at once\n"
+        "               --reuse                      fine, too: this app is already served there\n"
+        "               --debug                      in one process, compiled for lldb or gdb\n"
         "  lyncpp check [dir]                        compiles everything and names every mistake\n"
         "  lyncpp list [dir] [--json]                pages, endpoints and functions of an app\n"
         "  lyncpp compile <file.lyncpp>                prints the C++ and the JavaScript made from a file\n"
@@ -59,13 +61,16 @@ static void print_json(LynVal *v) {
 
 static int serve(int argc, char **argv) {
     const char *dir = ".", *host = "127.0.0.1", *port = NULL;
+    bool reuse = false, debug = false;
     for (int i = 2; i < argc; i++) {
         bool more = i + 1 < argc;
         if (strcmp(argv[i], "--port") == 0 && more) port = argv[++i];
         else if (strncmp(argv[i], "--port=", 7) == 0) port = argv[i] + 7;
         else if (strcmp(argv[i], "--host") == 0 && more) host = argv[++i];
         else if (strncmp(argv[i], "--host=", 7) == 0) host = argv[i] + 7;
-        else if (argv[i][0] == '-') { fprintf(stderr, "serve doesn't know %s. Usage: lyncpp serve [dir] [--port N] [--host ADDRESS]\n", argv[i]); return 1; }
+        else if (strcmp(argv[i], "--reuse") == 0) reuse = true;
+        else if (strcmp(argv[i], "--debug") == 0) debug = true;
+        else if (argv[i][0] == '-') { fprintf(stderr, "serve doesn't know %s. Usage: lyncpp serve [dir] [--port N] [--host ADDRESS] [--reuse] [--debug]\n", argv[i]); return 1; }
         else dir = argv[i];
     }
     char path[PATH_MAX], *end = NULL;
@@ -76,7 +81,7 @@ static int serve(int argc, char **argv) {
     lyn_free(cfg);
     free(raw);
     if ((port && (!*port || *end)) || n < 0 || n > 65535) { fprintf(stderr, "%s is not a port\n", port ? port : "\"port\" in lyn.json"); return 1; }
-    return lyn_serve(dir, host, (int)n);
+    return lyn_serve(dir, host, (int)n, reuse, debug);
 }
 
 static int list(int argc, char **argv) {

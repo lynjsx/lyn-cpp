@@ -189,12 +189,14 @@ static const char *const SANITIZE[] = {NULL};
 #endif
 
 /* What every file of the app is compiled with. "cc" in lyn.json adds to it: ["-DX", "-Ithird", "-lcurl"] */
+bool lyn_app_debug_build;
 static void compile_flags(LynApp *app, Args *a) {
     char t[PATH_MAX + 32];
     static const char *const FLAGS[] = {"-O1", "-std=c++20", "-fPIC", "-fvisibility=hidden", "-fvisibility-inlines-hidden", "-Wno-unused", "-Werror=return-type", NULL};
     arg(a, lyn_cc_bin());
     for (int i = 0; FLAGS[i]; i++) arg(a, FLAGS[i]);
     for (int i = 0; SANITIZE[i]; i++) arg(a, SANITIZE[i]);
+    if (lyn_app_debug_build) { arg(a, "-g"); arg(a, "-O0"); }
     const LynVal *more = lyn_obj_get(app->config, "cc");
     for (size_t i = 0; i < lyn_arr_len(more); i++) {
         const char *m = lyn_as_str(lyn_arr_get(more, i), "");
@@ -470,10 +472,11 @@ static void write_sdk(const char *root, LynBuf *hash) {
 /* The browser code of a component asks for the types of some values ("$t"). Only the C++ compiler knows them (auto),
  * so they come from the compiled app. */
 static void patch_kinds(LynApp *app) {
+    static const char *const KEYS[] = {"js", "js_debug"};
     const char *(*kinds)(const char *) = (const char *(*)(const char *))dlsym(app->native_dl, "lyn_module_kinds");
-    for (size_t i = 0; kinds && app->comp_js && i < app->comp_js->u.o.len; i++) {
+    for (size_t i = 0; kinds && app->comp_js && i < app->comp_js->u.o.len; i++) for (int k = 0; k < 2; k++) {
         LynVal *c = app->comp_js->u.o.entries[i].val;
-        const char *js = lyn_obj_get_str(c, "js", ""), *at = strstr(js, "@@K@"), *end = at ? strstr(at + 4, "@@") : NULL;
+        const char *js = lyn_obj_get_str(c, KEYS[k], ""), *at = strstr(js, "@@K@"), *end = at ? strstr(at + 4, "@@") : NULL;
         const char *is = end ? kinds(lyn_obj_get_str(c, "name", "")) : NULL;
         if (!is) continue;
         LynBuf b;
@@ -481,7 +484,7 @@ static void patch_kinds(LynApp *app) {
         lynbuf_append(&b, js, (size_t)(at - js));
         lynbuf_puts(&b, is);
         lynbuf_puts(&b, end + 2);
-        lyn_obj_set(c, "js", lyn_strn(b.data, b.len));
+        lyn_obj_set(c, KEYS[k], lyn_strn(b.data, b.len));
         lynbuf_free(&b);
     }
 }
@@ -504,7 +507,7 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
     const char **paths = (const char **)calloc(n + 1, sizeof(char *)), **hp = (const char **)calloc(nh + 1, sizeof(char *));
     for (size_t i = 0; i < n; i++) paths[i] = lyn_as_str(lyn_arr_get(lync, i), "");
     for (size_t i = 0; i < nh; i++) hp[i] = lyn_as_str(lyn_arr_get(helpers, i), "");
-    app->files = lyn_compile_files(app->root_dir, paths, NULL, n, hp, nh);
+    app->files = lyn_compile_files(app->root_dir, paths, NULL, n, hp, nh, !lyn_env_is_prod(&app->env));
     app->file_count = n;
 
     char pages_dir[PATH_MAX + 300];
@@ -924,8 +927,8 @@ bool lyn_app_scaffold_new(const char *target_dir, char *err, size_t cap) {
     for (int writing = 0; writing < 2; writing++) { /* first look, so nothing half-made stays behind */
         for (const LynRuntimeFile *f = lyn_runtime_files; f->name; f++) {
             if (strncmp(f->name, "new/", 4) != 0) continue;
-            const char *name = strcmp(f->name, "new/gitignore") == 0 ? ".gitignore" : f->name + 4;
-            if (snprintf(p, sizeof(p), "%s/%s", target_dir, name) >= (int)sizeof(p)) { snprintf(err, cap, "The path is too long"); return false; }
+            const char *name = f->name + 4, *dot = strcmp(name, "gitignore") == 0 || strncmp(name, "vscode/", 7) == 0 ? "." : "";
+            if (snprintf(p, sizeof(p), "%s/%s%s", target_dir, dot, name) >= (int)sizeof(p)) { snprintf(err, cap, "The path is too long"); return false; }
             if (!writing && access(p, F_OK) == 0) { snprintf(err, cap, "%s is already there", p); return false; }
             char *sl = strrchr(p, '/');
             if (writing) { *sl = '\0'; lyn_mkdir_p(p); *sl = '/'; }

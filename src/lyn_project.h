@@ -8,6 +8,7 @@
 extern "C" {
 #endif
 
+extern bool lyn_app_debug_build;                      /* compile apps for a debugger */
 LynApp *lyn_app_load(const char *root_dir, LynVal **errors_out);
 LynApp *lyn_app_broken(const char *root_dir, const LynVal *errors);
 void    lyn_app_free(LynApp *app);

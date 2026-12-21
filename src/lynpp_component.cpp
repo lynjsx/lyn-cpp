@@ -52,6 +52,8 @@ struct Var {
     bool        async_ = false, busy = false;
     int         fnfl = 0;
     bool        done = false;
+    Stmt       *st = nullptr;     /* V_STATE: its declaration */
+    bool        computed = false; /* state(x) that the body gives a value */
 };
 struct Scope { Var *v; Scope *up; };
 
@@ -63,14 +65,14 @@ struct Stmt {
     bool        has_x = false, loop = false, konst_if = false;
     std::vector<Var *> vars;      /* declared, or changed */
     std::vector<size_t> inits;    /* ST_DECL: from, to of each first value (0, 0: none) */
-    std::string type, op;         /* op: state, context, live; title, head, redirect */
+    std::string type, targ, op;   /* targ: the <T> of state<T>(...) that the body computes. op: state, context, live; title, head, redirect */
     bool        bind = false;
     Scope      *sc = nullptr;     /* names before it */
     Stmt       *a = nullptr, *b = nullptr, *init = nullptr;
     std::vector<Stmt *> v;
     Nd         *ast = nullptr;
     int         depth = 0, nret = 0;
-    std::vector<size_t> args;     /* ST_HOOK: from, to */
+    std::vector<size_t> args;     /* ST_HOOK, and state that the body computes: from, to */
 };
 
 struct Cant { size_t at; std::string code, msg; };   /* browser code for this isn't possible */

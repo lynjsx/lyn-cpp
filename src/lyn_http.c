@@ -922,6 +922,13 @@ static void record_request(LynApp *app, const LynVal *req, const LynVal *user, b
     lyn_rt_unlock();
 }
 
+void lyn_project_id(const char *dir, char out[17]) {
+    char hash[65];
+    lyn_sha256_hex((const uint8_t *)dir, strlen(dir), hash);
+    memcpy(out, hash, 16);
+    out[16] = '\0';
+}
+
 void lyn_http_handle(LynApp *app, LynVal *req, LynHttpResponse *resp) {
     lyn_http_resp_init(resp);
     struct timespec t0, t1;
@@ -944,6 +951,9 @@ void lyn_http_handle(LynApp *app, LynVal *req, LynHttpResponse *resp) {
     if (strcmp(path, "/_lyn/hmr") == 0) {
         const char *why = "";
         if (!lyn_http_dev_allowed(app, req, &why)) { json_error(resp, 403, why); goto done; }
+        char id[17];
+        lyn_project_id(app->root_dir, id);
+        lyn_obj_set_str(resp->headers, "X-Lyn-Project", id); /* for serve --reuse */
         lyn_obj_set_str(resp->headers, "Cache-Control", "no-store");
         resp->stream = LYN_STREAM_HMR;
         goto done;

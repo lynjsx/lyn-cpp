@@ -12,6 +12,7 @@
 #include "lyn_html.h"
 #include "lyn_project.h"
 #include "lyn_runtime_files.h"
+#include "lyn_sourcemap.h"
 
 #include <algorithm>
 #include <cctype>
@@ -924,11 +925,14 @@ static void write_module(Module &m, LynCompileResult *res, const std::set<std::s
         o += c.cpp;
         o += "extern \"C\" char *__lyn_comp_" + d.sym + "(LynReqCtx *rc,const LynVal *props,const char *children){return lyn::rt::run(rc,\"" + d.qname + "\",props,children,&__comp_" + d.sym + ");}\n";
         if (c.kinds) o += "extern \"C\" const char *__lyn_kinds_" + d.sym + "(){return __K_" + d.sym + ";}\n";
-        js += c.js;
+        char *code = lyn_map_strip(c.js.c_str());
+        js += code;
         p = d.e;
         LynVal *cm = base_of(m, d);
         lyn_obj_set_bool(cm, "is_reactive", !c.js.empty());
-        lyn_obj_set_str(cm, "js", c.js.c_str());
+        lyn_obj_set_str(cm, "js", code);
+        if (*code && m.pr->debug) { char *map = lyn_map_debug(c.js.c_str(), m.src.path.c_str(), t.c_str(), d.qname.c_str()); lyn_obj_set_str(cm, "js_debug", map); free(map); }
+        free(code);
         lyn_obj_set_int(cm, "kinds", c.kinds);
         lyn_obj_set_bool(cm, "needs_blocks", c.blocks);
         lyn_obj_set_bool(cm, "needs_context", c.context);
@@ -944,11 +948,12 @@ static void write_module(Module &m, LynCompileResult *res, const std::set<std::s
     res->js_src = lyn_strdup(js.c_str());
 }
 
-static LynCompileResult **compile_all(const char *root, const char *const *paths, const char *const *sources, size_t n, const char *const *helpers, size_t nh, bool alone) {
+static LynCompileResult **compile_all(const char *root, const char *const *paths, const char *const *sources, size_t n, const char *const *helpers, size_t nh, bool alone, bool debug) {
     LynCompileResult **out = static_cast<LynCompileResult **>(calloc(n + 1, sizeof(*out)));
     auto keep = std::make_unique<Project>();
     Project &pr = *keep;
     pr.alone = alone;
+    pr.debug = debug;
     g_root = root ? root : "";
     g_headers = Headers();
     std::vector<std::set<std::string>> words(n);
@@ -1169,12 +1174,12 @@ char *lyn_cc_name(const char *sym) {
     return st == 0 && s ? s : lyn_strdup(sym);
 }
 
-LynCompileResult **lyn_compile_files(const char *root, const char *const *paths, const char *const *sources, size_t n, const char *const *helpers, size_t nh) {
-    return lynpp::compile_all(root, paths, sources, n, helpers, nh, false);
+LynCompileResult **lyn_compile_files(const char *root, const char *const *paths, const char *const *sources, size_t n, const char *const *helpers, size_t nh, bool debug) {
+    return lynpp::compile_all(root, paths, sources, n, helpers, nh, false, debug);
 }
 
 static LynCompileResult *alone(const char *path, const char *source) {
-    LynCompileResult **all = lynpp::compile_all(nullptr, &path, source ? &source : nullptr, 1, nullptr, 0, true), *one = all[0];
+    LynCompileResult **all = lynpp::compile_all(nullptr, &path, source ? &source : nullptr, 1, nullptr, 0, true, false), *one = all[0];
     free(all);
     return one;
 }

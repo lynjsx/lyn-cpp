@@ -164,7 +164,7 @@
                 st->k = ST_HOOK;
                 st->op = op; st->args = args; st->xs = a; st->xe = b;
                 v->kind = V_STATE;
-                v->ctx = op == "context"; v->live = op == "live";
+                v->ctx = op == "context"; v->live = op == "live"; v->st = st;
                 size_t first = op == "state" ? 0 : 2;
                 if (!v->kindc && args.size() > first + 1) v->kindc = evident_text(args[first], args[first + 1]);
                 if (!targ.empty()) v->kindc = type_kind(targ.substr(1, targ.size() - 2));
@@ -376,6 +376,20 @@
         for (Nd *x : n->attr) if (!is_event_attr(x)) each_change(x, alias, cb);
     }
 
+    static std::string in_handlers(const Var *v) { return v->name + " is state: give it its first value in lyn::state(...). It changes in handlers: onClick={[&]{ " + v->name + " = ...; }}"; }
+
+    /* The body gives this state a value: it is an ordinary variable then, and what stands in state(...) is its first value */
+    bool compute(Var *v) {
+        if (v->ctx || v->live || !v->st) return false;
+        if (v->st->args.size() > 2) return true; /* emit_hook says so */
+        v->kind = V_SERVER; v->computed = v->multi = true;
+        v->st->k = ST_DECL;
+        v->st->inits = v->st->args.empty() ? std::vector<size_t>{0, 0} : v->st->args;
+        size_t o = t.find_first_of("<(", v->st->xs);
+        if (t[o] == '<') { v->st->targ = t.substr(o, angle_end(t, o, v->st->xe) - o); if (type_base(v->type) == "auto") v->type = v->st->targ.substr(1, v->st->targ.size() - 2); }
+        return true;
+    }
+
     void changes_of(Stmt *r) {
         r->ast = parse_body(src, r->s, r->e);
         auto add = [&](Var *v) {
@@ -387,26 +401,29 @@
             each_change(r->ast, alias, [&](const std::string &name, size_t at) {
                 Var *v = lookup(r->sc, name);
                 if (!v) return;
-                if (v->kind == V_STATE) err(at, "STATE", v->name + " is state: give it its first value in lyn::state(...). It changes in handlers: onClick={[&]{ " + v->name + " = ...; }}");
-                else if (v->kind == V_SERVER) add(v);
+                if (v->kind == V_STATE && !compute(v)) err(at, "STATE", in_handlers(v));
+                if (v->kind == V_SERVER) add(v);
             });
-        } else each_name(r->s, r->e, r->sc, [&](Var *v, size_t s, size_t e) { if (v->kind == V_SERVER && text_changes(s, e)) add(v); });
+        } else each_name(r->s, r->e, r->sc, [&](Var *v, size_t s, size_t e) {
+            if (v->kind == V_STATE && text_changes(s, e, true) && !compute(v)) { err(s, "STATE", in_handlers(v)); return; }
+            if (v->kind == V_SERVER && text_changes(s, e)) add(v);
+        });
         for (Var *v : r->vars) v->multi = true;
         each_name(r->s, r->e, r->sc, [&](Var *v, size_t, size_t) { if (v->kind == V_SERVER && !v->konst) v->multi = true; });
         if (!r->vars.empty()) r->k = ST_MUT;
     }
 
-    bool text_changes(size_t s, size_t e) const { /* is the name at [s, e) given a value here? */
+    bool text_changes(size_t s, size_t e, bool plainly = false) const { /* is the name at [s, e) given a value here? */
         size_t j = e, n = t.size();
         while (j < n && isspace(static_cast<unsigned char>(t[j]))) j++;
         if (j + 1 >= n) return false;
         if (t[j] == '=' && t[j + 1] != '=') return true;
         if (t[j + 1] == '=' && strchr("+-*/%|&^", t[j])) return true;
         if ((t[j] == '+' && t[j + 1] == '+') || (t[j] == '-' && t[j + 1] == '-')) return true;
-        if (t[j] == '[') return true;
+        if (t[j] == '[' && !plainly) return true;
         if (t[j] == '.') { size_t a = space(t, j + 1, n), b = word_end(t, a, n); if (known(CHANGES, t.substr(a, b - a))) return true; }
         j = s;
         while (j && isspace(static_cast<unsigned char>(t[j - 1]))) j--;
         if (j >= 2 && ((t[j - 1] == '+' && t[j - 2] == '+') || (t[j - 1] == '-' && t[j - 2] == '-'))) return true;
-        return j >= 1 && t[j - 1] == '&' && (j < 2 || t[j - 2] != '&');
+        return !plainly && j >= 1 && t[j - 1] == '&' && (j < 2 || t[j - 2] != '&');
     }

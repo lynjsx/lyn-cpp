@@ -15,7 +15,10 @@
 
     Nd *flow_expr(size_t s, size_t e, Scope *sc) { Nd *x = parse_expr(src, s, e); Res r{sc, false}; res(r, x); return x; }
 
-    void verbatim(Stmt *x) { out(line(x->s) + text_of(x->s, x->e) + "\n"); }
+    void verbatim(Stmt *x) {
+        if (x->k == ST_DECL && x->vars[0]->computed) { out(line(x->s) + x->type + " " + x->vars[0]->name + "=lyn::rt::start" + x->targ + "(" + (x->inits[1] ? line(x->inits[0]) + text_of(x->inits[0], x->inits[1]) : "") + ");\n"); return; }
+        out(line(x->s) + text_of(x->s, x->e) + "\n");
+    }
     void unused(Var *v) { out("(void)" + v->name + ";"); }
 
     void companions(Var *v) { out("bool " + v->name + "__y=1," + v->name + "__n=1;int " + v->name + "__b=0;(void)" + v->name + "__y;(void)" + v->name + "__n;(void)" + v->name + "__b;"); }
@@ -25,6 +28,7 @@
 
     void emit_decl(Stmt *x) {
         bool any = false, all = true;
+        if (x->depth && x->vars[0]->computed) { err(x->s, "STATE", x->vars[0]->name + " = lyn::state(...) can't stand under a condition on state"); return; }
         for (Var *v : x->vars) { any = any || v->kind == V_DERIVED; all = all && v->kind == V_DERIVED; }
         if (x->vars.size() == 1 && x->vars[0]->kind == V_FN) {
             Var *v = x->vars[0];
@@ -69,7 +73,7 @@
             }
             c = was;
             out(code);
-            *d += one;
+            *d += mark(x->s) + one;
             if (x->bind) return;
         }
     }
@@ -110,7 +114,7 @@
         }
         c = was;
         out(code);
-        *d += one;
+        *d += mark(x->s) + one;
     }
     bool follows_pending = false;
 
@@ -260,7 +264,7 @@
         cap(n, "*", "0");
         if (!passive) verbatim(x);
         out("__rt.mark();}");
-        *d += std::string("$d.$") + K[k] + (k == 1 ? "+=$c.s(" : "=") + js(n) + (k == 1 ? ");\n" : ";\n");
+        *d += mark(x->s) + "$d.$" + K[k] + (k == 1 ? "+=$c.s(" : "=") + js(n) + (k == 1 ? ");\n" : ";\n");
         uses_d = true;
     }
 
@@ -355,7 +359,7 @@
             if (has_d[x]) {
                 std::string k = cond_key(n);
                 out("__rt.told(\"" + k + "\"," + q + ");");
-                *d += "if($p." + k + "){" + da + "}" + (db.empty() ? "" : "else{" + db + "}") + "\n";
+                *d += mark(x->s) + "if($p." + k + "){" + da + "}" + (db.empty() ? "" : "else{" + db + "}") + "\n";
             }
             out("}");
             return;
@@ -402,7 +406,7 @@
         }
         for (size_t i = 0; i < ch.size(); i++) { const std::string &v = ch[i]->name; out(v + "__y=" + id("Y", i) + ";" + v + "__n=" + id("N", i) + ";" + v + "__b=" + id("m", i) + ";"); }
         if (!reach.empty()) out(reach + "=" + r1 + "||" + r2 + ";"); else out("(void)" + r1 + ";(void)" + r2 + ";");
-        if (!passive && (!da.empty() || !db.empty())) *d += "if(" + js_cond(n) + "){" + da + "}" + (db.empty() ? "" : "else{" + db + "}") + "\n";
+        if (!passive && (!da.empty() || !db.empty())) *d += mark(x->s) + "if(" + js_cond(n) + "){" + da + "}" + (db.empty() ? "" : "else{" + db + "}") + "\n";
         out("}");
     }
 
@@ -495,7 +499,7 @@
                 bool h = in_handler, fnw = in_fn;
                 in_handler = true; in_fn = true;
                 std::string ps = params_js(v->fn);
-                fns += std::string(v->async_ ? "async " : "") + "function f$" + v->js + "($s,$p,$d" + (ps.empty() ? "" : "," + ps) + ")" + js(v->fn->b) + "\n";
+                fns += std::string(v->async_ ? "async " : "") + "function f$" + v->js + "($s,$p,$d" + (ps.empty() ? "" : "," + ps) + ")" + body_js(v->fn->b) + "\n";
                 in_handler = h; in_fn = fnw;
             }
         } catch (const Cant &why) { if (!failed) err(why); return false; }

@@ -37,6 +37,8 @@ lyn::Node Tickets() {
 
 Everything is C++20. `lyn::state`, `lyn::context` and `lyn::live` stand alone at the start of a component: `auto x = lyn::state(...)`.
 Handlers are lambdas `[&]{ ... }` or `[&](const lyn::Event& e) { ... }`; they change state with = += ++ push_back and so on.
+`lyn::state` that the component body assigns (`auto level = lyn::state("low"); if (count > 2) level = "high";`) is worked out again in
+the browser when what it reads changes; a handler can't change it too. The body never assigns context or live values.
 Markup, loops, if, switch and lambdas that follow state also run in the browser and keep the meaning of C++. What can't is an error.
 Lists: `{items.map([&](const Item& i) { return <li key={i.id}>{i.name}</li>; })}` on state, std::vector and lyn::Json; or
 lyn::map(list, f). Conditions: `{cond && <p/>}`, `{cond ? <a/> : <b/>}`, `if (...) return <a/>;`. cond must be bool.
@@ -107,5 +109,7 @@ lyn::Json, or nothing. Endpoints take `const lyn::Request& request` or nothing, 
 ## Commands
 
 lyncpp new|serve|check|list|compile|migrate|queue:work|queue:stats|schedule:list|ui:list|ui:add|clear|lsp
+`serve --reuse` ends with status 0 when this app's server already has the port. `lyncpp new` writes .vscode/ with breakpoints in
+handlers (development pages carry a source map, production pages none) and in C++ (`serve --debug`, port 8090). See docs/editors.md.
 
 More: docs/README.md

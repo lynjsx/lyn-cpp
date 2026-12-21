@@ -187,7 +187,7 @@ static void use_code(LynReqCtx *rc, const char *comp, const char *reg, const cha
     if (lyn_obj_get_bool(info, "needs_context", false)) rc->needs_context = true;
     if (lyn_obj_get_bool(info, "needs_server", false))  rc->needs_server = true;
     if (lyn_obj_get_bool(info, "needs_live", false))    rc->needs_live = true;
-    if (!lyn_obj_has(rc->used_comps, comp)) lyn_obj_set_str(rc->used_comps, comp, lyn_obj_get_str(info, "js", ""));
+    if (!lyn_obj_has(rc->used_comps, comp)) lyn_obj_set_str(rc->used_comps, comp, lyn_obj_get_str(info, rc->dev ? "js_debug" : "js", ""));
     lynbuf_puts(name, reg);
     if (!*missing) return;
     lynbuf_appendf(name, "!%s", missing); /* a context that only a part reads which isn't there */
