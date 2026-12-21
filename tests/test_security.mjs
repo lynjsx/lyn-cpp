@@ -11,7 +11,10 @@ const endpoint = (name, above) => `${above}lyn::Json ${name}() { return lyn::Jso
 // The browser code on this page is what makes these functions callable
 const CALLED = ['openOne', 'limited', 'forStaff', 'forPermission', 'forAdmin', 'signOut', 'throws', 'watch', 'newPassword'];
 
+// .env secrets: Studio shows them with the middle hidden, and env/reveal gives the full value to Studio's page only
+const ENV = { SHORT_TOKEN: 'abc1234', MID_SECRET: 'abcdefghij12', LONG_API_KEY: 'sk_live_0123456789abcdef3f9a', UTF8_PASSWORD: 'äöüß1234567890€€', EMPTY_TOKEN: '', APP_NAME: 'Lyn Test' };
 const dir = app('security', {
+  '.env': Object.entries(ENV).map(([k, v]) => `${k}=${v}`).join('\n') + '\n',
   'ui/pages/index.lyncpp': `#include <lyn/lyn.hpp>
 lyn::Node Index() {
     auto r = lyn::state("");
@@ -89,7 +92,7 @@ const CROSS = [['another Origin', { Origin: 'https://evil.example' }], ['Origin 
 const JSON_ADMIN = { 'X-Lyn-Admin': '1', 'Content-Type': 'application/json' };
 const post = (s, url, body, headers) => ask(s, url, { method: 'POST', headers, body: JSON.stringify(body) });
 
-let s = await serve(dir, PORT, { env: { LYN_JOBS: 'off', LYN_ENV: 'development' } });
+let s = await serve(dir, PORT, { env: { LYN_JOBS: 'off', LYN_ENV: 'development', PROCESS_ONLY_TOKEN: 'from-the-process' } });
 try {
   // ---- one visitor's data in another's page ----
   const first = await ask(s, '/leak?q=name');
@@ -238,6 +241,22 @@ try {
 
   // ---- Studio ----
   const studio = (act, body, cookie) => post(s, `/_lyn/studio/api/${act}`, body, { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) });
+  const overview = await admin('/_lyn/studio/api/overview');
+  same(overview.json?.env, [
+    { key: 'SHORT_TOKEN', value: '••••••••', masked: true }, { key: 'MID_SECRET', value: 'ab••••••••12', masked: true },
+    { key: 'LONG_API_KEY', value: 'sk_l••••••••3f9a', masked: true }, { key: 'UTF8_PASSWORD', value: 'äöüß••••••••90€€', masked: true },
+    { key: 'EMPTY_TOKEN', value: '', masked: false }, { key: 'APP_NAME', value: 'Lyn Test', masked: false },
+  ], 'the .env view hides the middle of secrets, by character');
+  for (const v of ['abc1234', 'abcdefghij12', 'sk_live_0123456789abcdef3f9a', 'äöüß1234567890€€', 'from-the-process']) check(!overview.text.includes(v), `the overview never carries ${v}`, overview.text.slice(0, 300));
+  for (const key of ['SHORT_TOKEN', 'LONG_API_KEY', 'UTF8_PASSWORD', 'APP_NAME']) same((await studio('env/reveal', { key })).json, { key, value: ENV[key] }, `env/reveal gives ${key}`);
+  for (const key of ['PROCESS_ONLY_TOKEN', 'PATH', 'NOPE', '']) same((await studio('env/reveal', { key })).status, 404, `env/reveal has no ${key || 'empty key'}`);
+  same((await studio('env/reveal', { key: 42 })).status, 404, 'env/reveal wants a string');
+  same((await admin('/_lyn/studio/api/env/reveal')).status, 405, 'env/reveal is POST only');
+  same((await post(s, '/_lyn/studio/api/env/reveal', { key: 'LONG_API_KEY' }, { 'Content-Type': 'application/json' })).status, 403, 'env/reveal needs its header');
+  for (const [what, h] of CROSS) {
+    const r = await post(s, '/_lyn/studio/api/env/reveal', { key: 'LONG_API_KEY' }, { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json', ...h });
+    check(r.status === 403 && !r.text.includes('0123456789'), `env/reveal with ${what}`, `${r.status} ${r.text}`);
+  }
   for (const file of ['.env', 'bootstrap.cpp', '../secret.lyncpp', '/etc/passwd', 'lyn.json']) same((await studio('ui/export', { file })).status, 400, `no export of ${file}`);
   for (const q of ['DELETE FROM notes', 'SELECT 1; DELETE FROM notes', 'WITH a AS (SELECT 1) DELETE FROM notes', 'SELECT * FROM lyn_sessions', 'SELECT * FROM LYN_SESSIONS', "ATTACH 'x' AS y", 'PRAGMA journal_mode=DELETE'])
     same((await studio('db/query', { sql: q })).status, 403, `not run: ${q}`);

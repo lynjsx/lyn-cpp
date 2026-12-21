@@ -63,17 +63,35 @@ static bool env_key_is_secret(const char *k) {
            strstr(low, "credential") || strstr(low, "auth");
 }
 
-static LynVal *masked_env(const LynEnv *env) {
-    LynVal *out = lyn_obj();
+/* Hides the middle of a secret, by character (UTF-8), keeping a few characters at each end so two values can be
+ * told apart: shorter than 8 characters is hidden whole, 8-15 keeps 2 at each end, 16 or more keeps 4. */
+static char *mask_middle(const char *v) {
+    size_t n = 0, len = strlen(v);
+    for (size_t i = 0; i < len; i++) if (((unsigned char)v[i] & 0xC0) != 0x80) n++;
+    if (n < 8) return lyn_strdup("••••••••");
+    size_t keep = n >= 16 ? 4 : 2, head, tail = len, seen = 0;
+    for (head = 0; head < len; head++) if (((unsigned char)v[head] & 0xC0) != 0x80 && seen++ == keep) break;
+    for (seen = 0; tail > 0 && seen < keep; ) { tail--; if (((unsigned char)v[tail] & 0xC0) != 0x80) seen++; }
+    LynBuf b; lynbuf_init(&b);
+    lynbuf_appendf(&b, "%.*s••••••••%s", (int)head, v, v + tail);
+    return b.data ? b.data : lyn_strdup("••••••••");
+}
+
+/* The .env variables for Studio: [{key, value, masked}], a secret with its middle hidden. Its full value is only
+ * sent by env/reveal. */
+static LynVal *partly_masked_env(const LynEnv *env) {
+    LynVal *out = lyn_arr();
     if (!env || !env->vars || env->vars->type != LYN_OBJ) return out;
     for (size_t i = 0; i < env->vars->u.o.len; i++) {
         const char *k = env->vars->u.o.entries[i].key;
         const char *v = lyn_as_str(env->vars->u.o.entries[i].val, "");
-        if (env_key_is_secret(k) && *v) {
-            lyn_obj_set_str(out, k, "••••••••");
-        } else {
-            lyn_obj_set_str(out, k, v);
-        }
+        bool secret = env_key_is_secret(k) && *v;
+        LynVal *o = lyn_obj();
+        lyn_obj_set_str(o, "key", k);
+        if (secret) { char *m = mask_middle(v); lyn_obj_set_str(o, "value", m); free(m); }
+        else lyn_obj_set_str(o, "value", v);
+        lyn_obj_set_bool(o, "masked", secret);
+        lyn_arr_push(out, o);
     }
     return out;
 }
@@ -317,7 +335,7 @@ bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
         lyn_obj_set_int(o, "tablesCount", (int64_t)lyn_arr_len(tables));
         lyn_obj_set_int(o, "recentRequests", (int64_t)recent_reqs);
         lyn_obj_set_int(o, "recentErrors", (int64_t)recent_errs);
-        lyn_obj_set(o, "env", masked_env(app ? &app->env : NULL));
+        lyn_obj_set(o, "env", partly_masked_env(app ? &app->env : NULL));
 
         /* Backward-compatible fields */
         lyn_obj_set(o, "routes", app && app->routes ? lyn_clone(app->routes) : lyn_arr());
@@ -616,6 +634,22 @@ bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
         lyn_obj_set_int(out, "page", page);
         lyn_obj_set_int(out, "perPage", per_page);
         lyn_obj_set(out, "columns", lyn_db_table_info(app->db, tbl));
+        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
+        return true;
+    }
+    /* A secret's full value: a POST from Studio's own page only, so no other site can read it. Only values loaded
+     * from the .env file, never the process environment. */
+    if (strcmp(act, "env/reveal") == 0) {
+        if (!studio_require_mutation(rc, resp)) return true;
+        const char *key = lyn_as_str(lyn_obj_get(lyn_obj_get(rc->req, "body"), "key"), "");
+        const LynVal *vars = app ? app->env.vars : NULL;
+        if (!*key || !vars || !lyn_obj_has(vars, key)) {
+            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Unknown .env variable");
+            lyn_http_resp_set_json(resp, 404, e); lyn_free(e); return true;
+        }
+        LynVal *out = lyn_obj();
+        lyn_obj_set_str(out, "key", key);
+        lyn_obj_set_str(out, "value", lyn_obj_get_str(vars, key, ""));
         lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
         return true;
     }
