@@ -2,6 +2,7 @@
 #include "lyn_http.h"
 #include "lyn_core.h"
 #include "lyn_runtime_files.h"
+#include "lyn_project.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -269,8 +270,19 @@ bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
 
     /* 1. The page */
     if (strcmp(path, "/_lyn/studio") == 0 || strcmp(path, "/_lyn/studio/") == 0) {
-        const LynRuntimeFile *f = lyn_runtime_file("studio/index.html");
-        if (f) {
+        const LynRuntimeFile *f = lyn_runtime_file("studio/index.html"), *graph = lyn_runtime_file("studio/studio-graph.js");
+        const char *end = f ? strstr((const char *)f->data, "</body>") : NULL;
+        if (f && graph && end) {
+            /* The component graph view is one file shared by every Lyn port */
+            LynBuf b; lynbuf_init(&b);
+            lynbuf_append(&b, (const char *)f->data, (size_t)(end - (const char *)f->data));
+            lynbuf_puts(&b, "<script>\n");
+            lynbuf_append(&b, (const char *)graph->data, graph->len);
+            lynbuf_puts(&b, "</script>\n");
+            lynbuf_puts(&b, end);
+            lyn_http_resp_set_body(resp, 200, "text/html; charset=utf-8", b.data, b.len);
+            lynbuf_free(&b);
+        } else if (f) {
             lyn_http_resp_set_body(resp, 200, "text/html; charset=utf-8", f->data, f->len);
         } else {
             const char *fb = "<!doctype html><html><head><title>Lyn Studio</title></head><body><h1>Lyn Studio</h1></body></html>";
@@ -330,7 +342,14 @@ bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
         return true;
     }
 
-    /* 3. Routes & RPC */
+    /* Components: props, what renders what, and the contexts each component reads or writes */
+    if (strcmp(act, "graph") == 0) {
+        LynVal *g = lyn_app_graph(app && app->root_dir ? app->root_dir : ".", app ? app->config : NULL);
+        lyn_http_resp_set_json(resp, 200, g); lyn_free(g);
+        return true;
+    }
+
+        /* 3. Routes & RPC */
     if (strcmp(act, "routes") == 0) {
         LynVal *pages = lyn_arr();
         for (size_t i = 0; app && app->routes && i < lyn_arr_len(app->routes); i++) {
