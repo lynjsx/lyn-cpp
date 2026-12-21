@@ -23,7 +23,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -921,6 +923,7 @@ static void write_module(Module &m, LynCompileResult *res, const std::set<std::s
         CompOut c;
         o += line(d.s);
         compile_component(m, d, c);
+        d.ctx = c.contexts;
         o += c.cpp;
         o += "extern \"C\" char *__lyn_comp_" + d.sym + "(LynReqCtx *rc,const LynVal *props,const char *children){return lyn::rt::run(rc,\"" + d.qname + "\",props,children,&__comp_" + d.sym + ");}\n";
         if (c.kinds) o += "extern \"C\" const char *__lyn_kinds_" + d.sym + "(){return __K_" + d.sym + ";}\n";
@@ -944,7 +947,10 @@ static void write_module(Module &m, LynCompileResult *res, const std::set<std::s
     res->js_src = lyn_strdup(js.c_str());
 }
 
-static LynCompileResult **compile_all(const char *root, const char *const *paths, const char *const *sources, size_t n, const char *const *helpers, size_t nh, bool alone) {
+LynCompileResult **compile_all(const char *root, const char *const *paths, const char *const *sources, size_t n, const char *const *helpers, size_t nh, bool alone,
+                               const std::function<void(Project &)> &look) {
+    static std::mutex one_at_a_time; /* the headers read and the root are kept between the files */
+    std::lock_guard<std::mutex> hold(one_at_a_time);
     LynCompileResult **out = static_cast<LynCompileResult **>(calloc(n + 1, sizeof(*out)));
     auto keep = std::make_unique<Project>();
     Project &pr = *keep;
@@ -997,6 +1003,7 @@ static LynCompileResult **compile_all(const char *root, const char *const *paths
         lyn_obj_set_str(out[i]->ast, "namespace", ns.c_str());
         out[i]->ok = lyn_arr_len(out[i]->errors) == 0;
     }
+    if (look) look(pr);
     for (Module &m : pr.m) for (Decl &d : m.d) lyn_free(d.anns);
     return out;
 }
@@ -1170,11 +1177,11 @@ char *lyn_cc_name(const char *sym) {
 }
 
 LynCompileResult **lyn_compile_files(const char *root, const char *const *paths, const char *const *sources, size_t n, const char *const *helpers, size_t nh) {
-    return lynpp::compile_all(root, paths, sources, n, helpers, nh, false);
+    return lynpp::compile_all(root, paths, sources, n, helpers, nh, false, nullptr);
 }
 
 static LynCompileResult *alone(const char *path, const char *source) {
-    LynCompileResult **all = lynpp::compile_all(nullptr, &path, source ? &source : nullptr, 1, nullptr, 0, true), *one = all[0];
+    LynCompileResult **all = lynpp::compile_all(nullptr, &path, source ? &source : nullptr, 1, nullptr, 0, true, nullptr), *one = all[0];
     free(all);
     return one;
 }

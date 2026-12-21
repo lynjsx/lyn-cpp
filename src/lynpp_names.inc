@@ -374,6 +374,7 @@
             return;
         }
         if (!v) return;
+        if (v->kind == V_STATE) v->changed = true;
         if (v->kind == V_STATE || v->kind == V_LOCAL) return;
         throw Cant{to->s, "STATE", v->kind == V_DERIVED ? v->name + " follows the state by itself: change the state it comes from" : v->name + " can't change in the browser. For that it has to be state: auto " + v->name + " = lyn::state(...);"};
     }

@@ -395,7 +395,10 @@ static void hash_files(LynBuf *b, const LynVal *paths) {
 
 static bool under(const char *dir, const char *path) { size_t n = strlen(dir); return strncmp(path, dir, n) == 0 && path[n] == '/'; }
 
-static void add_route(LynApp *app, const LynVal *comp, const char *path, LynVal *errors) {
+/* What find_pages finds: the routes, the layout and the "not found" page */
+typedef struct { LynVal *routes; char **layout, **notfound; } Pages;
+
+static void add_route(Pages *app, const LynVal *comp, const char *path, LynVal *errors) {
     for (size_t i = 0; i < lyn_arr_len(app->routes); i++) {
         const LynVal *r = lyn_arr_get(app->routes, i);
         if (strcmp(lyn_obj_get_str(r, "path", ""), path) != 0) continue;
@@ -424,7 +427,7 @@ static void one_only(char **slot, const LynVal *comp, const char *what, LynVal *
 }
 
 /* Which address, layout and "not found" page the components of one file are */
-static void find_pages(LynApp *app, const char *pages_dir, const char *file, const LynVal *comps, LynVal *errors) {
+static void find_pages(Pages *app, const char *pages_dir, const char *file, const LynVal *comps, LynVal *errors) {
     const char *base = strrchr(file, '/');
     base = base ? base + 1 : file;
     bool routed = false;
@@ -433,9 +436,9 @@ static void find_pages(LynApp *app, const char *pages_dir, const char *file, con
         const LynVal *cm = lyn_arr_get(comps, k), *anns = lyn_obj_get(cm, "annotations");
         const char *name = lyn_obj_get_str(cm, "short", "");
         bool page = under(pages_dir, file) && k == 0;
-        if (lyn_obj_has(anns, "Layout") || lyn_strcasecmp(name, "Layout") == 0 || (page && lyn_strcasecmp(base, "layout" LYN_EXT) == 0)) one_only(&app->layout_comp, cm, "layout", errors);
+        if (lyn_obj_has(anns, "Layout") || lyn_strcasecmp(name, "Layout") == 0 || (page && lyn_strcasecmp(base, "layout" LYN_EXT) == 0)) one_only(app->layout, cm, "layout", errors);
         else if (lyn_obj_has(anns, "NotFound") || lyn_strcasecmp(name, "NotFound") == 0 || (page && (lyn_strcasecmp(base, "notfound" LYN_EXT) == 0 || lyn_strcasecmp(base, "not_found" LYN_EXT) == 0)))
-            one_only(&app->notfound_comp, cm, "page for wrong addresses", errors);
+            one_only(app->notfound, cm, "page for wrong addresses", errors);
         else if (lyn_obj_has(anns, "Route")) add_route(app, cm, lyn_as_str(lyn_arr_get(lyn_obj_get(lyn_obj_get(anns, "Route"), "_args"), 0), "/"), errors);
         else if (page && !routed) {
             char path[512];
@@ -443,6 +446,25 @@ static void find_pages(LynApp *app, const char *pages_dir, const char *file, con
             add_route(app, cm, path, errors);
         }
     }
+}
+
+static void pages_dir_of(const char *root, const LynVal *config, char *out, size_t cap) {
+    snprintf(out, cap, "%s/%s", root, lyn_obj_get_str(config, "pages", "ui/pages"));
+    static const char *const OTHER[] = {"ui/Pages", "src/pages", NULL};
+    for (int i = 0; access(out, F_OK) != 0 && OTHER[i]; i++) {
+        char alt[PATH_MAX + 300];
+        snprintf(alt, sizeof(alt), "%s/%s", root, OTHER[i]);
+        if (access(alt, F_OK) == 0) snprintf(out, cap, "%s", alt);
+    }
+}
+
+void lyn_app_pages(const char *root, const LynVal *config, LynCompileResult *const *files, const char *const *paths, size_t n, LynVal *routes, char **layout, char **notfound) {
+    char pages_dir[PATH_MAX + 300];
+    pages_dir_of(root, config, pages_dir, sizeof(pages_dir));
+    Pages found = {routes, layout, notfound};
+    LynVal *errors = lyn_arr();
+    for (size_t i = 0; i < n; i++) find_pages(&found, pages_dir, paths[i], lyn_obj_get(files[i]->ast, "components"), errors);
+    lyn_free(errors);
 }
 
 static void write_if_new(const char *path, const char *text) {
@@ -508,13 +530,8 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
     app->file_count = n;
 
     char pages_dir[PATH_MAX + 300];
-    snprintf(pages_dir, sizeof(pages_dir), "%s/%s", app->root_dir, lyn_obj_get_str(app->config, "pages", "ui/pages"));
-    static const char *const OTHER[] = {"ui/Pages", "src/pages", NULL};
-    for (int i = 0; access(pages_dir, F_OK) != 0 && OTHER[i]; i++) {
-        char alt[PATH_MAX + 300];
-        snprintf(alt, sizeof(alt), "%s/%s", app->root_dir, OTHER[i]);
-        if (access(alt, F_OK) == 0) snprintf(pages_dir, sizeof(pages_dir), "%s", alt);
-    }
+    pages_dir_of(app->root_dir, app->config, pages_dir, sizeof(pages_dir));
+    Pages found = {app->routes, &app->layout_comp, &app->notfound_comp};
 
     LynBuf man, reg, code, kinds;
     lynbuf_init(&kinds);
@@ -563,7 +580,7 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
                 lynbuf_appendf(&kinds, "    if (!strcmp(name, \"%s\")) return __lyn_kinds_%s();\n", S(c, "name"), S(c, "sym"));
             }
         }
-        find_pages(app, pages_dir, paths[i], comps, errors);
+        find_pages(&found, pages_dir, paths[i], comps, errors);
         EACH(fns) {
             LynVal *f = lyn_arr_get(fns, k);
             lyn_obj_set(app->functions, S(f, "name"), lyn_clone(f));

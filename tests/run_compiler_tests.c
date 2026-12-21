@@ -125,6 +125,19 @@ int main(void) {
     CHECK(resp.status == 200 && strstr(resp.body, "\".lyncpp\"") != NULL, "Studio overview JSON");
     lyn_http_resp_free(&resp); lyn_free(req);
 
+    req = mk_req("GET", "/_lyn/studio");
+    lyn_http_resp_init(&resp);
+    lyn_http_handle(app, req, &resp);
+    CHECK(strstr(resp.body, "data-tab=\"graph\">Components<") != NULL, "Studio has the Components tab");
+    CHECK(strstr(resp.body, "window.LynGraph") != NULL && strstr(resp.body, "LynGraph.mount(box, data)") != NULL, "Studio carries the graph view");
+    lyn_http_resp_free(&resp); lyn_free(req);
+
+    req = mk_req("GET", "/_lyn/studio/api/graph");
+    lyn_http_resp_init(&resp);
+    lyn_http_handle(app, req, &resp);
+    CHECK(resp.status == 200 && strstr(resp.body, "\"components\"") != NULL && strstr(resp.body, "app.components.Tickets") != NULL, "Studio graph JSON");
+    lyn_http_resp_free(&resp); lyn_free(req);
+
     req = mk_req("GET", "/_lyn/admin");
     lyn_http_resp_init(&resp);
     lyn_http_handle(app, req, &resp);
@@ -135,7 +148,99 @@ int main(void) {
     char rm[512]; snprintf(rm, sizeof(rm), "rm -rf \"%s\"", tmpdir);
     (void)system(rm);
 
-    /* 5. LSP 3.17 protocol handshake + diagnostics + symbols + completion */
+    /* 5. The component graph of Studio */
+    {
+        char gdir[512];
+        snprintf(gdir, sizeof(gdir), "%s/lyn-cpp-graph-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+        CHECK(mkdtemp(gdir) != NULL, "Create temp graph project");
+        static const char *const FILES[][2] = {
+            {"ui/components/Card.lyncpp",
+             "#include <lyn/lyn.hpp>\n"
+             "namespace shop {\n"
+             "lyn::Node Badge(int count) { return <span>{count}</span>; }\n"
+             "\n"
+             "lyn::Node Card(const lyn::Node& children, const std::string& title, int count = 2) {\n"
+             "    auto basket = lyn::context(\"basket\", 0);\n"
+             "    return <div><h2>{title}</h2>{count > 0 ? <Badge count={count} /> : <i>none</i>}{children}<p>{basket}</p></div>;\n"
+             "}\n"
+             "\n"
+             "lyn::Node AddButton() {\n"
+             "    auto basket = lyn::context(\"basket\", 0);\n"
+             "    return <button onClick={[&]{ basket++; }}>Add</button>;\n"
+             "}\n"
+             "}\n"},
+            {"ui/pages/Layout.lyncpp", "lyn::Node Layout(const lyn::Node& children) { return <main>{children}</main>; }\n"},
+            {"ui/pages/Index.lyncpp",
+             "using namespace shop;\n"
+             "lyn::Node Index() {\n"
+             "    return (\n"
+             "        <section>\n"
+             "            <Card title=\"Tea\"><AddButton /></Card>\n"
+             "        </section>\n"
+             "    );\n"
+             "}\n"},
+            {"ui/pages/Receipt.lyncpp", "// @NoLayout\nlyn::Node Receipt() { return <p>Paid</p>; }\n"},
+            {"ui/components/Broken.lyncpp", "lyn::Node Fine() { return <p>ok</p>; }\n\nlyn::Node Broken() { return <div><span>oops</div>; }\n"},
+        };
+        for (size_t i = 0; i < sizeof(FILES) / sizeof(FILES[0]); i++) {
+            char path[700], dir[700];
+            snprintf(path, sizeof(path), "%s/%s", gdir, FILES[i][0]);
+            snprintf(dir, sizeof(dir), "%s", path);
+            *strrchr(dir, '/') = '\0';
+            lyn_mkdir_p(dir);
+            CHECK(lyn_write_file_atomic(path, FILES[i][1], strlen(FILES[i][1]), 0644), "Write a graph project file");
+        }
+        LynVal *g = lyn_app_graph(gdir, NULL);
+        LynVal *comps = lyn_obj_get(g, "components");
+        const LynVal *card = NULL, *add = NULL, *index = NULL, *layout = NULL, *receipt = NULL, *fine = NULL;
+        for (size_t i = 0; i < lyn_arr_len(comps); i++) {
+            const LynVal *c = lyn_arr_get(comps, i);
+            const char *id = lyn_obj_get_str(c, "id", "");
+            if (!strcmp(id, "shop.Card")) card = c;
+            if (!strcmp(id, "shop.AddButton")) add = c;
+            if (!strcmp(id, "Index")) index = c;
+            if (!strcmp(id, "Layout")) layout = c;
+            if (!strcmp(id, "Receipt")) receipt = c;
+            if (!strcmp(id, "Fine")) fine = c;
+        }
+        CHECK(card && add && index && layout && receipt, "Graph: every component, with its id");
+        CHECK(!strcmp(lyn_obj_get_str(lyn_arr_get(comps, 0), "file", ""), "ui/components/Broken.lyncpp"), "Graph: sorted by file, shown from the app's folder");
+        CHECK(!strcmp(lyn_obj_get_str(card, "name", ""), "Card") && lyn_obj_get_int(card, "line", 0) == 5 && !strcmp(lyn_obj_get_str(card, "kind", ""), "component"), "Graph: name, line and kind");
+        LynVal *props = lyn_obj_get(card, "props");
+        CHECK(lyn_arr_len(props) == 3, "Graph: the parameters are the props");
+        CHECK(!strcmp(lyn_obj_get_str(lyn_arr_get(props, 1), "name", ""), "title") && !strcmp(lyn_obj_get_str(lyn_arr_get(props, 1), "type", ""), "const std::string&")
+              && lyn_obj_get_bool(lyn_arr_get(props, 1), "required", false), "Graph: a prop's type as written, required");
+        CHECK(!strcmp(lyn_obj_get_str(lyn_arr_get(props, 2), "default", ""), "2") && !lyn_obj_get_bool(lyn_arr_get(props, 2), "required", true), "Graph: a default makes a prop optional");
+        CHECK(!lyn_obj_get_bool(lyn_arr_get(props, 0), "required", true) && lyn_obj_get(lyn_arr_get(props, 0), "default")->type == LYN_NULL, "Graph: children are never missing");
+        LynVal *renders = lyn_obj_get(card, "renders");
+        CHECK(lyn_arr_len(renders) == 1 && !strcmp(lyn_obj_get_str(lyn_arr_get(renders, 0), "component", ""), "shop.Badge")
+              && !strcmp(lyn_as_str(lyn_arr_get(lyn_obj_get(lyn_arr_get(renders, 0), "props"), 0), ""), "count") && lyn_obj_get_int(lyn_arr_get(renders, 0), "line", 0) == 7,
+              "Graph: a tag inside {...} is rendered, with its props");
+        renders = lyn_obj_get(index, "renders");
+        CHECK(lyn_arr_len(renders) == 2 && !strcmp(lyn_obj_get_str(lyn_arr_get(renders, 0), "component", ""), "shop.Card") && !strcmp(lyn_obj_get_str(lyn_arr_get(renders, 1), "component", ""), "shop.AddButton"),
+              "Graph: tags found through using namespace, nested ones too");
+        LynVal *cp = lyn_obj_get(lyn_arr_get(renders, 0), "props");
+        CHECK(lyn_arr_len(cp) == 2 && !strcmp(lyn_as_str(lyn_arr_get(cp, 1), ""), "children"), "Graph: content is the children prop");
+        CHECK(!strcmp(lyn_obj_get_str(index, "kind", ""), "page") && !strcmp(lyn_obj_get_str(index, "route", ""), "/")
+              && !strcmp(lyn_as_str(lyn_arr_get(lyn_obj_get(index, "layouts"), 0), ""), "Layout"), "Graph: a page with its route and its layout");
+        CHECK(!strcmp(lyn_obj_get_str(layout, "kind", ""), "layout") && lyn_arr_len(lyn_obj_get(layout, "layouts")) == 0, "Graph: the layout");
+        CHECK(!strcmp(lyn_obj_get_str(receipt, "route", ""), "/receipt") && lyn_arr_len(lyn_obj_get(receipt, "layouts")) == 0, "Graph: @NoLayout has no layout");
+        const LynVal *cu = lyn_arr_get(lyn_obj_get(card, "contexts"), 0), *au = lyn_arr_get(lyn_obj_get(add, "contexts"), 0);
+        CHECK(cu && !strcmp(lyn_obj_get_str(cu, "id", ""), "client:basket") && !strcmp(lyn_obj_get_str(cu, "access", ""), "read") && !strcmp(lyn_obj_get_str(cu, "variable", ""), "basket"), "Graph: a component that reads a context");
+        CHECK(au && !strcmp(lyn_obj_get_str(au, "access", ""), "write"), "Graph: a handler that changes it writes it");
+        LynVal *ctxs = lyn_obj_get(g, "contexts");
+        const LynVal *basket = lyn_arr_get(ctxs, 0);
+        CHECK(lyn_arr_len(ctxs) == 1 && !strcmp(lyn_obj_get_str(basket, "key", ""), "basket") && !strcmp(lyn_obj_get_str(basket, "kind", ""), "client") && !strcmp(lyn_obj_get_str(basket, "default", ""), "0"), "Graph: the context with its first value");
+        CHECK(lyn_arr_len(lyn_obj_get(basket, "readers")) == 2 && lyn_arr_len(lyn_obj_get(basket, "writers")) == 1 && !strcmp(lyn_as_str(lyn_arr_get(lyn_obj_get(basket, "writers"), 0), ""), "shop.AddButton"), "Graph: who reads and who writes it");
+        LynVal *problems = lyn_obj_get(g, "problems");
+        CHECK(lyn_arr_len(problems) == 1 && !strcmp(lyn_obj_get_str(lyn_arr_get(problems, 0), "file", ""), "ui/components/Broken.lyncpp") && lyn_obj_get_int(lyn_arr_get(problems, 0), "line", 0) == 3, "Graph: a broken file is a problem");
+        CHECK(fine != NULL, "Graph: and what could be read of it is still drawn");
+        lyn_free(g);
+        char rmg[700]; snprintf(rmg, sizeof(rmg), "rm -rf \"%s\"", gdir);
+        (void)system(rmg);
+    }
+
+    /* 6. LSP 3.17 protocol handshake + diagnostics + symbols + completion */
     LynVal *init_msg = lyn_obj();
     lyn_obj_set_str(init_msg, "jsonrpc", "2.0"); lyn_obj_set_int(init_msg, "id", 1); lyn_obj_set_str(init_msg, "method", "initialize");
     LynVal *notif = NULL;
