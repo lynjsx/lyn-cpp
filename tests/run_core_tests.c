@@ -3,6 +3,7 @@
 #include "lyn_core.h"
 #include "lyn_crypto.h"
 #include "lyn_db.h"
+#include "lyn_http.h"
 #include "lyn_auth.h"
 #include "lyn_html.h"
 #include "lyn_batteries.h"
@@ -197,6 +198,21 @@ int main(void) {
     num = lyn_double(-1e300); all = all && lyn_to_int(num) == INT64_MIN; lyn_free(num);
     num = lyn_double(NAN); all = all && lyn_to_int(num) == 0; lyn_free(num);
     CHECK(all, "A number no int64_t holds");
+
+    /* 8. This computer: who connected and for whom it asks both have to be it. (Over HTTP the header that makes them
+     * differ is refused by itself; this is without it.) */
+    static const struct { const char *peer, *ip; bool here; } FROM[] = {
+        {"127.0.0.1", "127.0.0.1", true}, {"::1", "::1", true}, {"::ffff:127.0.0.1", "127.8.8.8", true}, {"10.0.0.5", "127.0.0.1", false}, {"127.0.0.1", "9.9.9.9", false},
+        {"10.0.0.5", "10.0.0.5", false}, {"", "127.0.0.1", false}, {"127.0.0.1", "", false}, {"1270.0.0.1", "127.0.0.1", false}, {"::ffff:10.0.0.1", "::1", false}, {"::12", "::1", false}};
+    for (size_t i = 0; i < sizeof FROM / sizeof *FROM; i++) {
+        LynVal *req = lyn_obj();
+        lyn_obj_set_str(req, "peer", FROM[i].peer);
+        lyn_obj_set_str(req, "ip", FROM[i].ip);
+        lyn_obj_set(req, "headers", lyn_obj());
+        if (lyn_http_is_this_computer(req) != FROM[i].here) fprintf(stderr, "peer %s, ip %s\n", FROM[i].peer, FROM[i].ip);
+        CHECK(lyn_http_is_this_computer(req) == FROM[i].here, "Only this computer");
+        lyn_free(req);
+    }
 
     lyn_db_close(db);
     printf("PASS: %d/%d core & security checks passed!\n", g_pass, g_pass);
