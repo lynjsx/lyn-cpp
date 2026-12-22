@@ -15,25 +15,10 @@
 
 ## Who can open it
 
-A browser on this computer that asks for `localhost`, a name that ends in `.localhost`, or an IP address. Other names are
-allowed in `.env`: `LYN_STUDIO_HOSTS=shop.test`. It is off in production and for requests from another site.
-
-**Not through a tunnel or a proxy that says for whom it asks.** ngrok, cloudflared and web servers connect from `127.0.0.1` for
-visitors anywhere, and name them in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded` and the like. Studio answers
-403, and says which header it was, unless every address there is this computer's; also at a name in `LYN_STUDIO_HOSTS`, and also
-when `X-Forwarded-Host` names another host than the one that is asked for.
-
-**What passes on no address opens Studio to everyone it lets in**, because nothing tells its visitors from you. Never put one of
-these in front of a development server that others can reach:
-
-- a bare connection that is passed on: `ssh -R`, `ngrok tcp`, a port that a router forwards;
-- a web server that isn't told to pass the address on, such as nginx with only `proxy_pass`. One on your own computer needs these
-  lines (Apache passes the address on by itself; add `ProxyPreserveHost On`):
-
-```nginx
-proxy_set_header Host $host;
-proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-```
+A browser on this computer that asks for `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`. Another name of this computer, such as one in
+`/etc/hosts`, is allowed in `.env`: `LYN_STUDIO_HOSTS=shop.test`. It is off in production, for the visitors of a tunnel or proxy, and for
+requests from another site. A refusal says which header it was. **Some tunnels can't be told from you**, and then everyone they
+let in gets Studio: [what Lyn can't see](security.md#while-developing).
 
 To use the Studio of another machine, bring its port to your own computer with `ssh -L 8080:127.0.0.1:8080 you@machine`, and open
 `http://localhost:8080/_lyn/studio`.

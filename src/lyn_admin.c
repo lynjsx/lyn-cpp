@@ -311,7 +311,7 @@ static void serve_page(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
     lyn_obj_set(login, "studioUrl", w->dev ? lyn_str("/_lyn/studio") : lyn_null());
     lyn_obj_set(login, "devAccounts", dev_accounts(app, w));
     char table[97];
-    if (lyn_quick_sign_in_elsewhere(app, rc->req) && lyn_app_accounts_table(app, table)) lyn_obj_set_bool(login, "openAtLocalhost", true);
+    if (w->dev && !w->guarded && !w->quick && lyn_app_accounts_table(app, table)) lyn_obj_set_bool(login, "openAtLocalhost", true);
     char *t = lyn_html_escape(title), *lj = lyn_script_json(login), *r = lyn_html_escape(reason ? reason : "");
     lyn_free(login);
     /* the last of each page isn't in the others, and then nothing is put in for it */
@@ -471,7 +471,7 @@ static void api_dev_login(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynH
             if (lyn_req_login(rc, a)) {
                 lyn_session_del(&rc->session, "_lyn_admin_mark");
                 lyn_session_set(&rc->session, "_lyn_admin_pwm", lyn_str(mark));
-                lyn_session_set(&rc->session, "_lyn_admin_quick", lyn_bool(true)); /* (see lyn_req_init) */
+                lyn_session_set(&rc->session, "_by", lyn_str("quick")); /* (see lyn_req_init) */
                 user = account_of(a);
             }
         }
@@ -1164,11 +1164,12 @@ static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *r
 
     /* 1. Host, against DNS rebinding; 2. while developing this computer only, not through a proxy or from another site */
     if (!host_ok(app, rc, token, resp)) return;
-    char why[360], no[480];
-    w->dev = lyn_visitor_is_local(rc->req, why, sizeof(why)) && !prod;
+    const char *why = "";
+    char no[480];
+    w->dev = !prod && lyn_http_is_this_computer_as(app, "LYN_ADMIN_HOSTS", rc->req, &why);
     if (!w->guarded) {
         if (!w->dev) {
-            snprintf(no, sizeof(no), "Lyn Admin is restricted to localhost while developing, until LYN_ADMIN_PASSWORD is set%s", why);
+            snprintf(no, sizeof(no), "Lyn Admin is restricted to localhost while developing, until LYN_ADMIN_PASSWORD is set: %s", why);
             lyn_admin_fail(resp, 403, no);
             return;
         }
@@ -1177,7 +1178,7 @@ static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *r
             return;
         }
     }
-    w->quick = !w->guarded && lyn_quick_sign_in(app, rc->req);
+    w->quick = !w->guarded && lyn_http_quick_sign_in(app, rc->req);
 
     /* 3. and 4. signing in needs no session */
     if (strcmp(path, "/login") == 0) {

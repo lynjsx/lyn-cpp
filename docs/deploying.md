@@ -12,8 +12,9 @@ APP_KEY=the-64-characters-of-openssl-rand-hex-32
 TRUSTED_PROXIES=127.0.0.1
 ```
 
-**Without `LYN_ENV=production` it runs in development**, with Studio, and the [Admin Console](admin.md#who-gets-in) of an app without
-accounts is open to this computer.
+**Without `LYN_ENV=production` it runs in development**: Studio, and the [Admin Console](admin.md#who-gets-in) of an app without
+accounts, are open to this computer, and to everybody behind a web server that [doesn't pass on the
+address](security.md#while-developing).
 
 ## 2. Look first
 
@@ -78,7 +79,7 @@ cd /srv/shop && git pull && lyncpp check . && lyncpp migrate . && sudo systemctl
 In production changed files don't restart the app.
 
 An app that moves to the [standard layout](project-structure.md) has its database and `storage/` moved on the server as well: see
-[Changes for existing apps](upgrading.md#after-020).
+[Changes for existing apps](upgrading.md#after-031).
 
 ## Copies
 

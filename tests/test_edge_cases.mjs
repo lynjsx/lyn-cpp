@@ -81,12 +81,14 @@ try {
     'a private address': { 'X-Forwarded-For': '192.168.1.20' }, 'an address in between': { 'X-Forwarded-For': `127.0.0.1,, ${X} ,127.0.0.1` }, '0.0.0.0': { 'X-Real-IP': '0.0.0.0' }, 'a number': { 'X-Real-IP': '2130706433' }, 'half an address': { 'X-Real-IP': '127.1' }, 'a name that begins right': { 'X-Real-IP': '127.0.0.1.evil.test' },
     'an address and a letter': { 'X-Real-IP': '127.0.0.1:80a' }, 'no port behind the colon': { 'X-Real-IP': '127.0.0.1:' }, 'an open bracket': { 'X-Real-IP': '[::1' }, 'nothing in the brackets': { 'X-Real-IP': '[]:80' }, 'more behind the bracket': { 'X-Real-IP': '[::1]x' }, 'an interface': { 'X-Real-IP': '::1%lo0' }, '::': { 'X-Real-IP': '::' }, 'IPv4 in IPv6': { 'X-Real-IP': '::ffff:10.0.0.1' },
     'a name of this computer': { 'X-Forwarded-For': 'app.localhost' }, 'an address without an end': { 'X-Real-IP': '1'.repeat(3000) }, 'Forwarded in capitals, with blanks': { Forwarded: `proto=http ; FOR = ${X}` }, 'Forwarded, the second one': { Forwarded: `by=127.0.0.1;for=127.0.0.1;for=${X}` },
-    'a second name': { 'X-Forwarded-Host': 'localhost, tunnel.test' }, 'a name without an end': { 'X-Forwarded-Host': 'a'.repeat(3000) + '.localhost' }, 'a name that isn\'t whole': { 'X-Forwarded-Host': '[::1' } };
+    'a second name': { 'X-Forwarded-Host': 'localhost, tunnel.test' }, 'a name without an end': { 'X-Forwarded-Host': 'a'.repeat(3000) + '.localhost' }, 'a name that isn\'t whole': { 'X-Forwarded-Host': '[::1' },
+    'a proxy that doesn\'t say for whom': { Via: '1.1 proxy', 'X-Forwarded-Proto': 'https', 'X-Forwarded-Port': '443' }, 'Forwarded without a visitor': { Forwarded: 'by=127.0.0.1;host=localhost;proto=https' }, 'Forwarded with nothing for him': { Forwarded: 'for=;proto=http, for=""' }, 'a word that ends in for': { Forwarded: 'therefor=127.0.0.1' },
+    'a quote left open, and nobody behind it': { Forwarded: 'for="127.0.0.1;proto=http' }, 'only a name of this computer': { Host: '127.0.0.1:80', 'X-Forwarded-Host': 'localhost:8080' }, 'an address of the network as the name': { Host: '192.168.1.9' } };
   const HERE = {
     localhost: { Host: `localhost:${PORT}`, Origin: `http://localhost:${PORT}`, 'Sec-Fetch-Site': 'same-origin' }, '127.0.0.1': { Host: '127.0.0.1:80' }, '[::1]': { Host: '[::1]:80' }, 'app.localhost': { Host: 'app.localhost' }, 'behind a local proxy that says so': { Host: 'localhost:8080', 'X-Forwarded-For': '127.0.0.1', 'X-Forwarded-Host': 'localhost:8080', 'X-Forwarded-Proto': 'http' },
     'another local proxy': { Forwarded: 'for="[::1]:4711";proto=http', 'X-Real-IP': '::1' }, 'an empty header': { 'X-Forwarded-For': '' }, 'a header of blanks': { 'X-Forwarded-For': ' \t ' }, 'every way to write it': { 'X-Forwarded-For': '127.0.0.1, 127.8.9.10:80, ::1, [::1], [0:0:0:0:0:0:0:1]:80, ::ffff:127.0.0.1, LOCALHOST, "127.0.0.1",, ' },
-    'Forwarded without a visitor': { Forwarded: 'by=203.0.113.9;host=tunnel.test;proto=https' }, 'Forwarded with nothing for him': { Forwarded: 'for=;proto=http, for=""' }, 'a word that ends in for': { Forwarded: 'therefor=9.9.9.9' }, 'a proxy that names itself': { Via: '1.1 proxy', 'X-Forwarded-Proto': 'https', 'X-Forwarded-Port': '443', 'CF-Ray': '7', 'X-Original-Host': 'tunnel.test' },
-    'a local proxy that passes the name on': { Host: 'app.localhost', 'X-Forwarded-Host': 'APP.localhost:443' } };
+   
+    'a local proxy that passes the name on': { Host: 'app.localhost', 'X-Forwarded-For': '127.0.0.1', 'X-Forwarded-Host': 'APP.localhost:443' } };
   const isDev = async headers => (await ask(s, '/dev', { headers })).text.match(/<b>(\w+)<\/b>/)?.[1];
   const everywhere = async h => { const p = await ask(s, '/_lyn/admin/login', { headers: h }); return [(await ask(s, '/_lyn/studio', { headers: h })).status, (await get('overview', { ...h, ...XS })).status, (await post('env/reveal', { key: 'API_TOKEN' }, h)).status, p.status, p.text.includes('ada@example.com'), (await admin('dev-login', { id: 1 }, h)).status, await isDev(h)]; };
   for (const [what, h] of Object.entries(TUNNELS)) same(await everywhere(h), [403, 403, 403, 403, false, 403, 'away'], `another computer: ${what}`);
@@ -94,11 +96,13 @@ try {
   /* A name the developer allowed, such as one in /etc/hosts: Studio and the console open, the one click is at localhost */
   const named = { Host: 'tunnel.test', 'X-Forwarded-For': '127.0.0.1', 'X-Forwarded-Host': 'tunnel.test:443' }, page_ = (await ask(s, '/_lyn/admin/login', { headers: named })).text;
   same(await everywhere(named), [200, 200, 200, 200, false, 403, 'away'], 'this computer, at an allowed name');
-  same([page_.includes('"openAtLocalhost":true'), (await ask(s, '/_lyn/admin/login')).text.includes('"openAtLocalhost":'), (await ask(s, '/_lyn/admin/login', { headers: { Host: '192.168.1.9' } })).text.includes('"openAtLocalhost":true')], [true, false, true], 'and the sign-in page says where, only then');
+  same([page_.includes('"openAtLocalhost":true'), (await ask(s, '/_lyn/admin/login')).text.includes('"openAtLocalhost":'), (await ask(s, '/_lyn/admin/login', { headers: { Host: 'tunnel.test', 'X-Forwarded-For': X } })).text.includes('"openAtLocalhost":')], [true, false, false], 'and the sign-in page says where, only then');
   /* Why: the header that told, and no more of it than fits */
-  same((await get('overview', { 'x-real-ip': X })).json.error, `Lyn Studio is restricted to localhost. This request is from another computer, or came through a proxy or tunnel (X-Real-Ip: ${X}): open it at localhost, on the port \`lyncpp serve\` shows`, 'Studio says why');
-  check((await admin('schema', undefined, { 'X-Forwarded-For': `<b>, ${X}` })).json.error.includes(`(X-Forwarded-For: <b>, ${X}): open it at localhost`), 'the console too');
-  check((await get('overview', { 'X-Forwarded-For': '9'.repeat(5000) })).json.error.length < 400, 'and it stays short');
+  same((await get('overview', { 'x-real-ip': X })).json.error, 'Lyn Studio is restricted to localhost: not through a proxy or tunnel for somebody elsewhere (x-real-ip): open it at localhost, on the port that lyncpp serve shows', 'Studio says why');
+  check((await admin('schema', undefined, { 'X-Forwarded-For': `<b>, ${X}` })).json.error.endsWith('(X-Forwarded-For): open it at localhost, on the port that lyncpp serve shows'), 'the console too');
+  check((await get('overview', { [`${'X-Very'.repeat(100)}-Real-IP`]: X })).json.error.length < 400, 'and it stays short');
+  check(/^Lyn Studio is restricted to localhost: .*\(it sent Via\)/.test((await get('overview', { Via: '1.1 proxy' })).json.error), 'and what a proxy has to send');
+  check((await get('overview', { Host: 'evil.test' })).json.error.includes('LYN_STUDIO_HOSTS'), 'and how to allow a name');
 
   /* The one click without a password: only asked for by a name of this computer */
   const accounts = async headers => { const t = (await ask(s, '/_lyn/admin/login', { headers })).text; return t.includes('ada@example.com'); };
@@ -109,7 +113,7 @@ try {
   same((await admin('dev-login', { id: 1 }, { Host: 'evil.test', Origin: 'http://evil.test' })).status, 403, 'nor by DNS rebinding');
   const bare = lines => new Promise(r => { let text = ''; const c = net.connect(PORT, '127.0.0.1', () => c.end(Buffer.from(lines.join('\r\n') + '\r\n\r\n{"id":1}', 'latin1'))); c.on('data', d => text += d); c.on('close', () => r(Number(text.split(' ')[1]))); c.on('error', () => r(0)); });
   const LOGIN = ['POST /_lyn/admin/api/dev-login HTTP/1.0', 'X-Lyn-Admin: 1', 'Content-Type: application/json', 'Content-Length: 8'];
-  same([await bare(LOGIN), await bare([...LOGIN, 'Host:']), await bare([...LOGIN, 'Host: \t ']), await bare([...LOGIN, 'Host: localhost'])], [200, 200, 200, 200], 'a program here that names no host is no tunnel');
+  same([await bare(LOGIN), await bare([...LOGIN, 'Host:']), await bare([...LOGIN, 'Host: \t ']), await bare([...LOGIN, 'Host: localhost'])], [403, 403, 403, 200], 'who names no host may be anybody');
   same([await bare([...LOGIN, `X-Real-IP: ${X}`]), await bare([...LOGIN, `Host: ${'a'.repeat(245)}.localhost.evil.test`]), await bare([...LOGIN, `Host: ${'a'.repeat(9000)}`])], [403, 403, 403], 'one that says for whom is, and a name too long is no name');
   const OVERVIEW = ['GET /_lyn/studio/api/overview HTTP/1.1', 'Host: localhost', 'X-Lyn-Studio: 1', 'Connection: close'];
   same([await bare(OVERVIEW), await bare([...OVERVIEW, ...Array.from({ length: 90 }, (_, i) => `A${i}: 1`), 'X-Forwarded-For: 9.9.9.9'])], [200, 403], 'one header of a proxy behind many others is enough');
@@ -258,7 +262,7 @@ same([(await admin('schema', undefined, cookie(oneClick))).status, (await admin(
 const old = async () => { const c = (await admin('login', { email: 'zoe@example.com', password: 'the right one' })).cookie; return [c, (await get('impersonation', cookie(c))).json.currentUser?.id]; };
 await sql(dir, "UPDATE users SET role = 'admin' WHERE id = 3");
 const [here, there] = [await old(), await old()];
-await sql(dir, "UPDATE lyn_sessions SET data = json_remove(data, '$._lyn_signed') WHERE user_id = '3'");
+await sql(dir, "UPDATE lyn_sessions SET data = json_remove(data, '$._by') WHERE user_id = '3'");
 same([here[1], there[1], (await admin('schema', undefined, cookie(here[0]))).status, (await get('impersonation', cookie(here[0]))).json.currentUser], [3, 3, 401, null], 'while developing, a session from before is over');
 await s.stop();
 s = await serve(dir, PORT, { env: { ...OFFLINE, LYN_ENV: 'production' } });
@@ -461,7 +465,7 @@ try {
   same([(await get('impersonation')).json.accounts, (await get('queue')).json.jobs, (await get('migrations')).json.migrations], [[], [], []], 'empty lists');
   for (const [a, b] of [['impersonation/start', { id: 1 }], ['impersonation/stop', {}], ['queue/work', {}], ['queue/retry', { id: 1 }], ['queue/forget', { all: true }], ['migrations/run', {}], ['migrations/rollback', {}], ['env/reveal', { key: 'X' }]]) { const r = await post(a, b); check(r.status < 500, `${a} of an app without anything`, `${r.status} ${r.text}`); }
   same((await admin('schema')).status, 200, 'the console too, which asks nobody who it is');
-  for (const [what, h, status] of [['a name of /etc/hosts that is allowed', { Host: 'tunnel.test' }, 200], ['the developer at the address of his computer', { Host: '192.168.1.9' }, 200], ['a name that isn\'t allowed', { Host: 'evil.test' }, 403], ['a tunnel whose name is allowed', { Host: 'tunnel.test', 'X-Forwarded-For': '9.9.9.9' }, 403],
+  for (const [what, h, status] of [['a name of /etc/hosts that is allowed', { Host: 'tunnel.test' }, 200], ['an address of the network', { Host: '192.168.1.9' }, 403], ['a name that isn\'t allowed', { Host: 'evil.test' }, 403], ['a tunnel whose name is allowed', { Host: 'tunnel.test', 'X-Forwarded-For': '9.9.9.9' }, 403],
     ['a tunnel that says localhost', { Host: 'localhost', 'X-Forwarded-For': '9.9.9.9' }, 403], ['one that names no visitor', { Host: 'localhost', 'X-Forwarded-Host': 'tunnel.test' }, 403]])
     same([(await admin('schema', undefined, h)).status, (await ask(s, '/_lyn/admin', { headers: h })).status], [status, status], `the console without accounts, for ${what}`);
   same((await ask(s, '/_lyn/admin/login', { headers: { Host: 'tunnel.test' } })).text.includes('"openAtLocalhost"'), false, 'nobody to sign in, no hint where');

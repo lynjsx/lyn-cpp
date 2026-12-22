@@ -117,9 +117,9 @@ same((await ask(s, '/_lyn/studio/nothing')).status, 404, 'no other pages');
 same([(await get('nothing')).status, (await get('nothing')).json], [404, { error: 'Unknown studio endpoint' }], 'no other actions');
 
 /* ---------------- who may ask ---------------- */
-for (const host of ['localhost', 'LOCALHOST:8080', 'app.localhost', '127.0.0.1:1', '[::1]:80', '192.168.1.9', 'studio.test:99', 'other.test'])
+for (const host of ['localhost', 'LOCALHOST:8080', 'app.localhost', '127.0.0.1:1', '[::1]:80', 'studio.test:99', 'other.test'])
   same((await ask(s, '/_lyn/studio', { headers: { Host: host } })).status, 200, `Host: ${host}`);
-for (const host of ['evil.test', 'localhost.evil.test', 'studio.test.evil.test', '127.0.0.1.evil.test']) {
+for (const host of ['evil.test', '192.168.1.9', 'localhost.evil.test', 'studio.test.evil.test', '127.0.0.1.evil.test']) {
   const r = await get('overview', { Host: host });
   same([r.status, typeof r.json?.error], [403, 'string'], `Host: ${host} is refused`);
 }

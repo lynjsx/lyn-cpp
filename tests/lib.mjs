@@ -49,7 +49,7 @@ process.on('exit', () => running.forEach(p => p.kill()));
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(1));
 
 export async function serve(dir, port, options = {}) {
-  const p = spawn(options.bin || LYNC, ['serve', dir, '--port', String(port)], { cwd: options.cwd || ROOT, env: { ...process.env, ...options.env } });
+  const p = spawn(options.bin || LYNC, ['serve', dir, '--port', String(port), ...(options.args || [])], { cwd: options.cwd || ROOT, env: { ...process.env, ...options.env } });
   running.add(p);
   const s = { port, base: `http://127.0.0.1:${port}`, log: '', process: p, ended: null };
   p.stdout.on('data', d => s.log += d);
@@ -92,11 +92,11 @@ export function scripts(html) {
   return '';
 }
 
-/** A request with any header, also Host, which fetch() doesn't let through */
-export function ask(s, url, { method = 'GET', headers = {}, body, timeout = 30000 } = {}) {
+/** A request with any header, also Host, which fetch() doesn't let through; from: the address of this computer that it comes from */
+export function ask(s, url, { method = 'GET', headers = {}, body, from = '127.0.0.1', timeout = 30000 } = {}) {
   return new Promise((done, fail) => {
     if (body !== undefined && !Object.keys(headers).some(k => /^(content-length|transfer-encoding)$/i.test(k))) headers = { ...headers, 'Content-Length': Buffer.byteLength(body) };
-    const r = http.request({ host: '127.0.0.1', port: s.port, path: url, method, headers, agent: false, timeout }, res => {
+    const r = http.request({ host: from, port: s.port, path: url, method, headers, agent: false, timeout }, res => {
       if (/event-stream/.test(res.headers['content-type'])) { done({ status: res.statusCode, headers: res.headers, text: '', cookie: '' }); r.destroy(); return; } // it wouldn't end
       const parts = [];
       res.on('data', d => parts.push(d));

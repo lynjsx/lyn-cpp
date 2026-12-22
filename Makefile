@@ -78,13 +78,16 @@ $(O)/lyn_compiler_test: $(O)/obj/run_compiler_tests.o $(O)/liblyncpp.a
 $(O)/lyn_broken_test: $(O)/obj/run_broken_input.o $(O)/liblyncpp.a
 	$(LINK)
 
+$(O)/lyn_visitor_test: $(O)/obj/run_visitor_tests.o $(O)/liblyncpp.a
+	$(LINK)
+
 $(O)/lyn_api_test: $(O)/obj/run_api_tests.o $(O)/liblyncpp.a
 	$(LINK)
 
 # Runs everything, also after a failure, and fails at the end
-test: all $(O)/lyn_core_test $(O)/lyn_compiler_test $(O)/lyn_broken_test $(O)/lyn_api_test
+test: all $(O)/lyn_core_test $(O)/lyn_compiler_test $(O)/lyn_broken_test $(O)/lyn_visitor_test $(O)/lyn_api_test
 	@failed=; \
-	for t in $(O)/lyn_core_test $(O)/lyn_compiler_test $(O)/lyn_api_test "$(O)/lyn_broken_test 2000"; do ./$$t || failed="$$failed $$t"; done; \
+	for t in $(O)/lyn_core_test $(O)/lyn_compiler_test $(O)/lyn_api_test $(O)/lyn_visitor_test "$(O)/lyn_broken_test 2000"; do ./$$t || failed="$$failed $$t"; done; \
 	for t in $(sort $(wildcard tests/test_*.mjs)); do LYNCPP="$(CURDIR)/$(BIN)/lyncpp" node $$t || failed="$$failed $$t"; done; \
 	if [ -n "$$failed" ]; then echo "FAILED:$$failed"; exit 1; fi; echo "All tests passed"
 

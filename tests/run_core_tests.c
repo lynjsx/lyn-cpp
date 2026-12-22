@@ -4,7 +4,6 @@
 #include "lyn_crypto.h"
 #include "lyn_db.h"
 #include "lyn_http.h"
-#include "lyn_devtools.h"
 #include "lyn_auth.h"
 #include "lyn_html.h"
 #include "lyn_batteries.h"
@@ -200,32 +199,57 @@ int main(void) {
     num = lyn_double(NAN); all = all && lyn_to_int(num) == 0; lyn_free(num);
     CHECK(all, "A number no int64_t holds");
 
-    /* 8. This computer: the address that connected decides, never the one TRUSTED_PROXIES makes of a header */
-    static const struct { const char *peer, *ip; bool here; } FROM[] = {
-        {"127.0.0.1", "127.0.0.1", true}, {"::1", "::1", true}, {"::ffff:127.0.0.1", "127.8.8.8", true}, {"0:0:0:0:0:0:0:1", "::1", true}, {"127.0.0.1", "9.9.9.9", true}, {"10.0.0.5", "127.0.0.1", false},
-        {"10.0.0.5", "10.0.0.5", false}, {"", "127.0.0.1", false}, {NULL, "127.0.0.1", true}, {NULL, "10.0.0.5", false}, {NULL, NULL, false}, {"1270.0.0.1", "127.0.0.1", false}, {"127.1", "127.0.0.1", false},
-        {"128.0.0.1", "::1", false}, {"0.0.0.0", "::1", false}, {"::ffff:10.0.0.1", "::1", false}, {"::12", "::1", false}, {"::", "::1", false}, {"127.0.0.1.evil.test", "::1", false}};
-    for (size_t i = 0; i < sizeof FROM / sizeof *FROM; i++) {
+    /* 8. This computer (tests/run_visitor_tests.c has the rule): at a name that the developer allows in .env, and what no
+     * server passes on, but an app that calls lyn_http_handle() itself might */
+    LynApp named;
+    memset(&named, 0, sizeof named);
+    named.env.vars = lyn_obj();
+    lyn_obj_set_str(named.env.vars, "LYN_STUDIO_HOSTS", "shop.test, Other.Test:80,");
+    static const struct { const char *host, *header, *value; bool here, allowed; } ASKS[] = {
+        {"localhost:80", "", "", true, true}, {"shop.test", "", "", false, true}, {"SHOP.test:8080", "", "", false, true}, {"other.test", "", "", false, true}, {"evil.test", "", "", false, false},
+        {"shop.test.evil.test", "", "", false, false}, {"a.shop.test", "", "", false, false}, {"", "", "", false, false}, {"192.168.1.9", "", "", false, false},
+        {"shop.test", "X-Forwarded-For", "9.9.9.9", false, false}, {"shop.test", "X-Forwarded-For", "127.0.0.1", false, true}, {"shop.test", "X-Forwarded-Host", "shop.test", false, false}, {"shop.test", "Via", "1.1 edge", false, false},
+        {"localhost", "X Forwarded For", "127.0.0.1", false, false}, {"localhost", " cX-Forwarded-For", "127.0.0.1", false, false}, {"localhost", "X-AX-Forwarded-For", "127.0.0.1", true, true}};
+    for (size_t i = 0; i < sizeof ASKS / sizeof *ASKS; i++) {
         LynVal *req = lyn_obj(), *headers = lyn_obj();
-        char why[360] = "x";
-        if (FROM[i].peer) lyn_obj_set_str(req, "peer", FROM[i].peer);
-        if (FROM[i].ip) lyn_obj_set_str(req, "ip", FROM[i].ip);
-        if (i % 2) lyn_obj_set(req, "headers", headers); else lyn_free(headers);
-        bool here = lyn_visitor_is_local(req, why, sizeof why);
-        if (here != FROM[i].here) fprintf(stderr, "peer %s, ip %s\n", FROM[i].peer ? FROM[i].peer : "-", FROM[i].ip ? FROM[i].ip : "-");
-        CHECK(here == FROM[i].here && !*why, "Only this computer");
-        lyn_free(req);
-    }
-    /* What no server passes on, but an app that calls lyn_http_handle() itself might */
-    static const struct { const char *name, *value; bool here; } SAYS[] = {{"X Forwarded For", "127.0.0.1", false}, {" cX-Forwarded-For", "127.0.0.1", false}, {"X-AX-Forwarded-For", "203.0.113.9", false}, {"X-AX-Forwarded-For", "127.0.0.1", true}, {"", "9.9.9.9", true}, {"X-Forwarded-For", "\t127.0.0.1\t", true}};
-    for (size_t i = 0; i < sizeof SAYS / sizeof *SAYS; i++) {
-        LynVal *req = lyn_obj(), *headers = lyn_obj();
-        lyn_obj_set_str(headers, SAYS[i].name, SAYS[i].value);
+        lyn_obj_set_str(headers, "Host", ASKS[i].host);
+        if (*ASKS[i].header) lyn_obj_set_str(headers, ASKS[i].header, ASKS[i].value);
         lyn_obj_set_str(req, "peer", "127.0.0.1");
         lyn_obj_set(req, "headers", headers);
-        CHECK(lyn_visitor_is_local(req, NULL, 0) == SAYS[i].here, "What a header says");
+        const char *why = "";
+        bool here = lyn_http_is_this_computer(req, NULL), allowed = lyn_http_is_this_computer_as(&named, "LYN_STUDIO_HOSTS", req, &why);
+        if (here != ASKS[i].here || allowed != ASKS[i].allowed) fprintf(stderr, "%s, %s: %s\n", ASKS[i].host, ASKS[i].header, ASKS[i].value);
+        CHECK(here == ASKS[i].here && allowed == ASKS[i].allowed && (allowed || *why), "Only this computer, at its own names and the allowed ones");
+        CHECK(!lyn_http_is_this_computer_as(&named, "LYN_ADMIN_HOSTS", req, NULL) == !here, "A name allowed for one tool isn't for the other");
+        lyn_obj_set_str(req, "peer", "192.168.1.9");
+        CHECK(!lyn_http_is_this_computer_as(&named, "LYN_STUDIO_HOSTS", req, NULL), "Nor from another computer");
         lyn_free(req);
     }
+    /* A proxy of the developer's that passes on the allowed name, and one that names another */
+    for (int i = 0; i < 2; i++) {
+        LynVal *req = lyn_obj(), *headers = lyn_obj();
+        lyn_obj_set_str(headers, "Host", "shop.test");
+        lyn_obj_set_str(headers, "X-Forwarded-For", "127.0.0.1");
+        lyn_obj_set_str(headers, "X-Forwarded-Host", i ? "shop.test, evil.test" : "shop.test:443");
+        lyn_obj_set_str(req, "peer", "127.0.0.1");
+        lyn_obj_set(req, "headers", headers);
+        CHECK(lyn_http_is_this_computer_as(&named, "LYN_STUDIO_HOSTS", req, NULL) == !i && !lyn_http_is_this_computer(req, NULL), "The name in X-Forwarded-Host");
+        lyn_free(req);
+    }
+    /* A name with NUL in it, or too long, isn't the allowed one that it begins with */
+    char *longer = malloc(600);
+    memset(longer, 'a', 600);
+    memcpy(longer, "shop.test", 10);
+    for (int i = 0; i < 2; i++) {
+        LynVal *req = lyn_obj(), *headers = lyn_obj();
+        lyn_obj_set(headers, "Host", lyn_strn(longer, i ? 600 : 12));
+        lyn_obj_set_str(req, "peer", "127.0.0.1");
+        lyn_obj_set(req, "headers", headers);
+        CHECK(!lyn_http_is_this_computer_as(&named, "LYN_STUDIO_HOSTS", req, NULL), "Not a name");
+        lyn_free(req);
+    }
+    free(longer);
+    lyn_free(named.env.vars);
 
     lyn_db_close(db);
     printf("PASS: %d/%d core & security checks passed!\n", g_pass, g_pass);

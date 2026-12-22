@@ -530,7 +530,7 @@ static void *accept_loop(void *arg) {
     while (atomic_load(&srv->running)) {
         struct pollfd pf = { srv->listen_fd, POLLIN, 0 };
         if (poll(&pf, 1, 200) <= 0) continue;
-        struct sockaddr_in cli;
+        struct sockaddr_in cli = {0};
         socklen_t clen = sizeof(cli);
         int fd = accept(srv->listen_fd, (struct sockaddr *)&cli, &clen);
         if (fd < 0) {
@@ -553,7 +553,8 @@ static void *accept_loop(void *arg) {
         if (c) {
             c->srv = srv;
             c->fd = fd;
-            inet_ntop(AF_INET, &cli.sin_addr, c->remote_ip, sizeof(c->remote_ip));
+            /* (a connection that is over already may come without an address: then it is nobody's, and stays "") */
+            if (clen >= sizeof(cli) && cli.sin_family == AF_INET) inet_ntop(AF_INET, &cli.sin_addr, c->remote_ip, sizeof(c->remote_ip));
         }
         if (!c || pthread_create(&th, &at, connection_thread, c) != 0) {
             close(fd);

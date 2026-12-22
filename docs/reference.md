@@ -45,7 +45,7 @@ They are in `namespace lyn`, in every `.lyncpp` file, and in `.cpp` files with `
 | `Response::json(value, status)` `Response::text` `Response::html` `Response::csv(filename, rows)` `Response::file(filename, type, data)` `Response::redirect(address)` | answers |
 | `throw lyn::RpcError(message, status)` | fail; the visitor sees the message |
 | `throw lyn::Invalid(errors)` | fail with 422 and what `Validator::check` found; the Admin Console shows each message beside its field |
-| `isDev()` | a request from this computer while developing |
+| `isDev()` | a request from this computer while developing, [not through a tunnel](security.md#while-developing) |
 
 ## Database
 

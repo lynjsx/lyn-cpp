@@ -8,6 +8,7 @@
 #include "lyn_devtools.h"
 #include "lyn_runtime_files.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <limits.h>
 #include <pthread.h>
@@ -91,6 +92,153 @@ const char *lyn_http_header(const LynVal *headers, const char *name) {
     return NULL;
 }
 
+/* ---------------- Is the visitor at this computer? ----------------
+ * A connection from 127.0.0.1 isn't enough: a tunnel (ngrok, cloudflared) or a proxy runs on this computer too, and connects
+ * from there for a visitor anywhere. Most say in a header for whom, so every address in such a header has to be this
+ * computer's as well. Headers can only make a visitor less local: who connects from elsewhere stays remote.
+ *
+ * What passes on nothing can't be told from a browser here: raw TCP (`ssh -R`, `ngrok tcp`, a port forwarded in a router),
+ * and a proxy that isn't set to send X-Forwarded-For, such as nginx with only `proxy_pass`. */
+
+typedef struct { const char *p; size_t n; } Text; /* a part of a header; it may hold any byte */
+
+static Text trimmed(const char *p, size_t n) {
+    while (n && (*p == ' ' || *p == '\t')) { p++; n--; }
+    while (n && (p[n - 1] == ' ' || p[n - 1] == '\t')) n--;
+    return (Text){p, n};
+}
+
+static Text text_of(const LynVal *v) { return v && v->type == LYN_STR ? trimmed(v->u.s.ptr, v->u.s.len) : (Text){"", 0}; }
+
+/* 127.0.0.0/8 or ::1, also as ::ffff:127.0.0.1. Only a whole address is one: not 127.1, 0177.0.0.1, 127.example.com or ::1%lo0 */
+static bool is_loopback(Text t) {
+    static const unsigned char ONE[16] = {[15] = 1}, MAPPED[12] = {[10] = 0xff, [11] = 0xff};
+    char s[INET6_ADDRSTRLEN];
+    unsigned char a[16];
+    if (t.n == 9 && lyn_strncasecmp(t.p, "localhost", 9) == 0) return true;
+    if (t.n >= sizeof(s)) return false;
+    for (size_t i = 0; i < t.n; i++) if (!t.p[i] || !strchr("0123456789abcdefABCDEF:.", t.p[i])) return false;
+    memcpy(s, t.p, t.n);
+    s[t.n] = '\0';
+    /* 010 is 8 to some programs and 10 to others, and not every inet_pton refuses it */
+    const char *colon = strrchr(s, ':'), *part = colon ? colon + 1 : s;
+    for (bool dots = strchr(part, '.') != NULL; dots && part; part = strchr(part, '.'), part += part != NULL)
+        if (part[0] == '0' && isdigit((unsigned char)part[1])) return false;
+    if (inet_pton(AF_INET, s, a) == 1) return a[0] == 127;
+    if (inet_pton(AF_INET6, s, a) != 1) return false;
+    return memcmp(a, ONE, 16) == 0 || (memcmp(a, MAPPED, 12) == 0 && a[12] == 127);
+}
+
+/* The name or address in localhost:80, 127.0.0.1:80 or [::1]:80, maybe in quotes. What is anything more stays as it is, and is
+ * nobody's: a quote that the visitor left open can swallow what the proxy wrote after it */
+static Text bare(Text t) {
+    if (t.n >= 2 && t.p[0] == '"' && t.p[t.n - 1] == '"') t = trimmed(t.p + 1, t.n - 2);
+    if (!t.n) return t;
+    bool v6 = t.p[0] == '[';
+    const char *end = t.p + t.n, *from = t.p + v6, *to = memchr(t.p, v6 ? ']' : ':', t.n);
+    if (!to || (v6 && !memchr(from, ':', (size_t)(to - from)))) return t;
+    const char *port = to + v6;
+    if (port < end && (*port != ':' || port + 1 == end)) return t;
+    for (const char *p = port + 1; p < end; p++) if (*p < '0' || *p > '9') return t;
+    return (Text){from, (size_t)(to - from)};
+}
+
+/* localhost, *.localhost, 127.0.0.1 or [::1], with any port */
+static bool names_this_computer(Text t) {
+    t = bare(t);
+    if (t.n > 10 && lyn_strncasecmp(t.p + t.n - 10, ".localhost", 10) == 0) {
+        for (size_t i = 0; i < t.n; i++) if (!isalnum((unsigned char)t.p[i]) && (!t.p[i] || !strchr("._-", t.p[i]))) return false;
+        return true;
+    }
+    return is_loopback(t);
+}
+
+/* Is it the header `want`, or with `ends` one whose name ends like that (X-Original-Forwarded-For)? X_Forwarded_For and
+ * X.Forwarded.For are X-Forwarded-For to many servers */
+static bool header_is(const char *name, const char *want, bool ends) {
+    size_t n = strlen(name), w = strlen(want);
+    if (n < w || (!ends && n > w)) return false;
+    for (name += n - w; *name; name++, want++) {
+        char c = isalnum((unsigned char)*name) ? (char)tolower((unsigned char)*name) : '-';
+        if (c != *want) return false;
+    }
+    return true;
+}
+
+/* One of those, or a name that the developer allows in the setting `key` of .env (NULL: none), such as one in /etc/hosts */
+static bool names_us(Text t, const LynApp *app, const char *key) {
+    char name[256];
+    if (names_this_computer(t)) return true;
+    t = bare(t);
+    if (!key || !t.n || t.n >= sizeof(name) || memchr(t.p, '\0', t.n)) return false;
+    for (size_t i = 0; i < t.n; i++) name[i] = (char)tolower((unsigned char)t.p[i]);
+    name[t.n] = '\0';
+    return lyn_host_in_env_list(app, key, name);
+}
+
+/* The header that says the request was made for somebody elsewhere, or that a proxy sent it which doesn't say for whom
+ * (*silent); NULL when there is none */
+static const char *sent_from_elsewhere(const LynVal *hdrs, const LynApp *app, const char *key, bool *silent) {
+    static const char *const ADDRESSES[] = {"forwarded-for", "real-ip", "connecting-ip", "client-ip"};
+    const char *passed = NULL;
+    bool told = false;
+    *silent = false;
+    for (size_t i = 0; hdrs && hdrs->type == LYN_OBJ && i < hdrs->u.o.len; i++) {
+        const char *name = hdrs->u.o.entries[i].key;
+        Text v = text_of(hdrs->u.o.entries[i].val);
+        if (!v.n) continue;
+        if (name[strcspn(name, " \t\r\n\v\f")]) return name; /* no header has such a name: two lines that became one */
+        bool rfc = header_is(name, "forwarded", true), host = header_is(name, "x-forwarded-host", false), list = rfc || host;
+        for (size_t k = 0; k < sizeof(ADDRESSES) / sizeof(*ADDRESSES); k++) list = list || header_is(name, ADDRESSES[k], true);
+        bool other = strlen(name) > 12 && lyn_strncasecmp(name, "x", 1) == 0 && lyn_strncasecmp(name + 2, "forwarded", 9) == 0;
+        if (!list && !other && !header_is(name, "via", false)) continue;
+        if (!passed) passed = name;
+        const char *end = v.p + v.n;
+        for (const char *p = v.p, *q; list && p < end; p = q + 1) {
+            for (q = p; q < end && *q != ',' && !(rfc && *q == ';'); q++) {}
+            Text part = trimmed(p, (size_t)(q - p));
+            if (rfc) { /* for=192.0.2.1;proto=https;by=... : up to the next separator, so text after an address belongs to it */
+                if (part.n < 3 || lyn_strncasecmp(part.p, "for", 3) != 0) continue;
+                part = trimmed(part.p + 3, part.n - 3);
+                if (!part.n || *part.p != '=') continue;
+                part = trimmed(part.p + 1, part.n - 1);
+            }
+            size_t said = 0;
+            for (size_t k = 0; k < part.n; k++) if (!strchr("\" \t", part.p[k]) || !part.p[k]) said++;
+            if (!said) continue;
+            if (host ? !names_us(part, app, key) : !is_loopback(bare(part))) return name;
+            if (!host) told = true;
+        }
+    }
+    *silent = !told && passed != NULL;
+    return told ? NULL : passed;
+}
+
+/* It starts from the address that connected ("peer"), never from the one that TRUSTED_PROXIES takes from a header ("ip").
+ * Without one nobody knows who it is. */
+bool lyn_http_is_this_computer(const LynVal *req, const char **why) { return lyn_http_is_this_computer_as(NULL, NULL, req, why); }
+
+bool lyn_http_is_this_computer_as(const LynApp *app, const char *key, const LynVal *req, const char **why) {
+    static _Thread_local char say[240];
+    const char *dummy;
+    if (!why) why = &dummy;
+    const LynVal *hdrs = lyn_obj_get(req, "headers");
+    if (!is_loopback(text_of(lyn_obj_get(req, "peer")))) { *why = "only for this computer"; return false; }
+    bool silent;
+    const char *header = sent_from_elsewhere(hdrs, app, key, &silent);
+    if (header) {
+        snprintf(say, sizeof(say), silent ? "not through a proxy that doesn't say for whom (it sent %.60s): let it send X-Forwarded-For"
+                                          : "not through a proxy or tunnel for somebody elsewhere (%.60s): open it at localhost, on the port that lyncpp serve shows", header);
+        *why = say;
+        return false;
+    }
+    Text host = {"", 0};
+    for (size_t i = 0; hdrs && hdrs->type == LYN_OBJ && i < hdrs->u.o.len && !host.n; i++)
+        if (header_is(hdrs->u.o.entries[i].key, "host", false)) host = text_of(hdrs->u.o.entries[i].val);
+    if (!names_us(host, app, key)) { *why = LYN_WHY_NAME; return false; }
+    return true;
+}
+
 /* True when the browser says the request comes from another site, or the Origin is not the host that
  * was asked. A request with neither header is no browser's: cross-site forgery needs a browser. */
 bool lyn_http_is_cross_site(const LynVal *req) {
@@ -111,10 +259,16 @@ bool lyn_http_dev_allowed(const LynApp *app, const LynVal *req, const char **why
     const char *dummy;
     if (!why) why = &dummy;
     if (!app || lyn_env_is_prod(&app->env)) { *why = "off in production"; return false; }
-    if (!lyn_visitor_is_local(req, NULL, 0)) { *why = "only for this computer, not through a proxy or a tunnel"; return false; }
-    if (!lyn_host_asked_is_this_computer(req)) { *why = "only as localhost"; return false; }
+    if (!lyn_http_is_this_computer(req, why)) return false;
     if (lyn_http_is_cross_site(req)) { *why = "not from another site"; return false; }
     return true;
+}
+
+/* Signing in to the Admin Console with one click and no password: for the developer at this computer, until LYN_ADMIN_PASSWORD
+ * or LYN_ADMIN_PASSWORD_HASH says who may come in. The sessions it makes work only while this is true (lyn_req_init). */
+bool lyn_http_quick_sign_in(const LynApp *app, const LynVal *req) {
+    return app && !lyn_env_is_prod(&app->env) && !*lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD", "") &&
+           !*lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD_HASH", "") && lyn_http_is_this_computer(req, NULL);
 }
 
 /* =========================================================================

@@ -62,27 +62,23 @@ static double ms_since(const struct timespec *t0) {
 
 /* NULL when the request may reach Studio, else why not (and the status); more is room for a longer reason */
 static const char *refused(LynApp *app, LynReqCtx *rc, int *status, char *more, size_t cap) {
-    const LynVal *hdrs = lyn_obj_get(rc->req, "headers");
     *status = 403;
     /* Off in production: as if there were no Studio */
     if (!app || lyn_env_is_prod(&app->env)) { *status = 404; return "Not Found"; }
-    /* DNS rebinding: only names that can't be pointed at this computer by another site's DNS */
-    const char *host = lyn_http_header(hdrs, "Host");
-    if (host && *host) {
-        char name[256];
-        lyn_host_name(host, name, sizeof(name));
-        if (!lyn_host_is_local_name(name) && !lyn_host_in_env_list(app, "LYN_STUDIO_HOSTS", name))
-            return "Lyn Studio doesn't answer to this host name: only to localhost, *.localhost, IP addresses and the names "
+    /* Who: only a browser on this computer, not for a visitor of a proxy or tunnel, and only at names that another site's DNS
+     * can't point here (DNS rebinding) */
+    const char *why = "";
+    if (!lyn_http_is_this_computer_as(app, "LYN_STUDIO_HOSTS", rc->req, &why)) {
+        if (strcmp(why, LYN_WHY_NAME) == 0)
+            return "Lyn Studio doesn't answer to this host name: only to localhost, *.localhost, 127.0.0.1, [::1] and the names "
                    "you allow, so that a page on another site can't reach it through DNS rebinding. To open Studio at this "
                    "name, add LYN_STUDIO_HOSTS=<name> to .env";
+        snprintf(more, cap, "Lyn Studio is restricted to localhost: %s", why);
+        return more;
     }
     /* (stricter than the contract: neither from another port of this computer, nor with Origin: null) */
     if (lyn_http_is_cross_site(rc->req)) return "Lyn dev tools do not answer requests from other sites. Open the URL directly.";
-    /* Who: this computer only, not through a proxy */
-    char why[360];
-    if (lyn_visitor_is_local(rc->req, why, sizeof(why))) return NULL;
-    snprintf(more, cap, "Lyn Studio is restricted to localhost%s", why);
-    return more;
+    return NULL;
 }
 
 /* A call made by Studio's own page: X-Lyn-Studio: 1, which another site can't add without a preflight Studio never
@@ -387,11 +383,12 @@ static void api_impersonate_start(LynApp *app, LynReqCtx *rc, LynHttpResponse *r
     if (!target) { lyn_free(accounts); fail(resp, 404, "There is no such account in the accounts table"); return; }
     /* The account that started it, kept until stop (also across several switches); "studio" when nobody was signed in */
     LynVal *was = rc->user ? lyn_clone(rc->user) : NULL;
-    bool first = !lyn_session_get(&rc->session, "_lyn_impersonator_id"), quick = lyn_session_get(&rc->session, "_lyn_admin_quick") != NULL;
+    bool first = !lyn_session_get(&rc->session, "_lyn_impersonator_id");
+    LynVal *made = was ? lyn_clone(lyn_session_get(&rc->session, "_by")) : NULL;
     bool in = lyn_req_login(rc, target);
     lyn_free(accounts);
-    if (!in) { lyn_free(was); fail(resp, 404, "This account can't be signed in"); return; }
-    if (quick) lyn_session_set(&rc->session, "_lyn_admin_quick", lyn_bool(true)); /* still a session without a password */
+    if (!in) { lyn_free(was); lyn_free(made); fail(resp, 404, "This account can't be signed in"); return; }
+    if (made) lyn_session_set(&rc->session, "_by", made); /* a quick sign-in stays one (lyn_req_init) */
     if (first) {
         const LynVal *wid = was ? lyn_obj_get(was, "id") : NULL;
         lyn_session_set(&rc->session, "_lyn_impersonator_id", wid ? lyn_clone(wid) : lyn_str("studio"));
@@ -407,11 +404,12 @@ static void api_impersonate_stop(LynReqCtx *rc, LynHttpResponse *resp) {
     if (lyn_session_get(&rc->session, "_lyn_impersonator_id")) {
         const LynVal *by = lyn_session_get(&rc->session, "_lyn_impersonator");
         LynVal *back = by ? lyn_clone(by) : NULL;
-        bool quick = lyn_session_get(&rc->session, "_lyn_admin_quick") != NULL;
+        LynVal *made = lyn_clone(lyn_session_get(&rc->session, "_by"));
         lyn_session_del(&rc->session, "_lyn_impersonator_id");
         lyn_session_del(&rc->session, "_lyn_impersonator");
         lyn_req_logout(rc);
-        if (back && lyn_req_login(rc, back) && quick) lyn_session_set(&rc->session, "_lyn_admin_quick", lyn_bool(true));
+        if (back && lyn_req_login(rc, back)) lyn_session_set(&rc->session, "_by", made);
+        else lyn_free(made);
         lyn_free(back);
     }
     LynVal *o = ok_obj();

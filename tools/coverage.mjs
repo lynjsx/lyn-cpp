@@ -20,7 +20,7 @@ const llvm = (tool, args) => {
 };
 const raw = fs.readdirSync(path.join(COV, 'raw')).filter(f => f.endsWith('.profraw')).map(f => path.join(COV, 'raw', f));
 llvm('llvm-profdata', ['merge', '-sparse', ...raw, '-o', path.join(COV, 'all.profdata')]);
-const programs = ['lyncpp', 'lyn_core_test', 'lyn_compiler_test', 'lyn_api_test', 'lyn_broken_test'].map(f => path.join(COV, f)).filter(f => fs.existsSync(f));
+const programs = ['lyncpp', 'lyn_core_test', 'lyn_compiler_test', 'lyn_api_test', 'lyn_broken_test', 'lyn_visitor_test'].map(f => path.join(COV, f)).filter(f => fs.existsSync(f));
 const from = [programs[0], ...programs.slice(1).flatMap(p => ['-object', p]), `-instr-profile=${path.join(COV, 'all.profdata')}`];
 const { files } = JSON.parse(llvm('llvm-cov', ['export', '-summary-only', ...from])).data[0];
 const sum = { all: [0, 0], tools: [0, 0] }, rows = [];
