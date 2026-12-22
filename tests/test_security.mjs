@@ -195,7 +195,7 @@ try {
   // ---- the console and Studio, while developing ----
   const admin = (url, headers = {}, more = {}) => ask(s, url, { headers, ...more });
   same((await admin('/_lyn/admin')).status, 200, 'in development the console is open to this computer');
-  const strangers = [['a foreign Host', { Host: 'evil.example' }], ['a Host that only begins right', { Host: '127.0.0.1.evil.example' }], ...CROSS, ['through a proxy', { 'X-Forwarded-For': '127.0.0.1' }]];
+  const strangers = [['a foreign Host', { Host: 'evil.example' }], ['a Host that only begins right', { Host: '127.0.0.1.evil.example' }], ...CROSS, ['through a proxy', { 'X-Forwarded-For': '203.0.113.9' }]];
   for (const url of ['/_lyn/admin', '/_lyn/admin/api/export.csv?table=users', '/_lyn/admin/api/schema', '/_lyn/admin/api/rbac', '/_lyn/admin/api/rbac/inspect?userId=1', '/_lyn/studio', '/_lyn/studio/api/db?table=users', '/_lyn/studio/api/db/rows?table=users', '/_lyn/studio/api/profiler', '/_lyn/studio/api/impersonation', '/_lyn/studio/api/overview', '/_lyn/hmr'])
     for (const [what, h] of strangers) same((await admin(url, h)).status, 403, `${url} with ${what}`);
   for (const [what, h] of strangers) {

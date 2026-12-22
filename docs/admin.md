@@ -55,7 +55,15 @@ permission sees and runs it.
 - accounts with the role `admin` or `superadmin`, or the permission `admin.access`
 - who knows `LYN_ADMIN_PASSWORD`, when it is set; the name is `LYN_ADMIN_USER`, or `admin`
 - requests with the header `X-Lyn-Admin-Token`, when `LYN_ADMIN_TOKEN` has 32 characters or more
-- **in development also every browser on this computer**, without signing in
+- **in development also every browser on this computer**, without signing in, also when there is a password. Not the visitors of
+  a tunnel or proxy, except those that [Lyn can't tell from you](security.md#while-developing)
+
+In development `/_lyn/admin/login` also signs you in to the app as one of its administrators, with one click and no password.
+That works only at `localhost`, `*.localhost`, `127.0.0.1` or `[::1]` on this computer, and only while there is no
+`LYN_ADMIN_PASSWORD`. So do the sessions it makes: one that comes from elsewhere, or after a password was set, is signed out.
+
+To show somebody the console of your computer, set `LYN_ADMIN_PASSWORD` and use an HTTP tunnel, such as `ngrok http` or
+`cloudflared`.
 
 ## Access control
 

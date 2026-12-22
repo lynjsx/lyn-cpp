@@ -50,6 +50,33 @@ password ends the old sessions. Without `auth.table` none of that happens.
 
 Use `lyn::Auth::hash` and `lyn::Auth::verify` for passwords: 600,000 rounds of PBKDF2. See [Signing in](auth.md).
 
+## While developing
+
+Studio, reloading, the Admin Console without a sign-in and `lyn::isDev()` are only for you: a browser on this computer that asks for
+`localhost`, `*.localhost`, `127.0.0.1` or `[::1]`. A tunnel or proxy on this computer connects from here too, for visitors
+anywhere, so Lyn reads what it says about them:
+
+- Every address in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`,
+  `Fly-Client-IP` and `Forwarded` has to be this computer's, and so has the name in `X-Forwarded-Host`.
+- A proxy that sends `Via` or `X-Forwarded-...` but no address is refused.
+- `TRUSTED_PROXIES` changes nothing about it.
+
+**What Lyn can't see.** These pass on nothing about the visitor, who then looks like you and gets Studio, with your database and
+`.env`. Never put one in front of a `lyncpp serve` that others can reach, unless it runs in [production](#in-production):
+
+- raw TCP: `ssh -R`, `ngrok tcp` and other forwarded ports
+- a proxy that isn't set to pass on the address, such as nginx with only `proxy_pass`
+
+A proxy of your own needs these lines, in nginx:
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+Apache sends the address by itself, and needs `ProxyPreserveHost On`. Then the tools work for you through the proxy too, at a name
+like `shop.localhost`.
+
 ## In production
 
 ```ini
