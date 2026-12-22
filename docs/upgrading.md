@@ -37,9 +37,9 @@ The **Admin Console** and **Studio** are new:
 
 - The console asks everybody to sign in when the app has accounts, also in development on this computer. Give an account the
   role `admin`, or set `LYN_ADMIN_PASSWORD_HASH`: see [Who gets in](admin.md#who-gets-in).
-- The sign-in with one click, while developing, now only works at `localhost`, `127.0.0.1` or `[::1]`, without a tunnel. Did you
-  ever open the development server through a tunnel? Then end the sessions it gave out: `sqlite3 database/app.sqlite "DELETE FROM
-  lyn_sessions"`. A new `APP_KEY` does the same.
+- The sign-in with one click, while developing, now only works at `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`, and not for
+  the visitors of a tunnel. While developing, everybody who was signed in signs in once more: nothing tells the sessions that a
+  tunnel's visitors got before from yours. Those on a live site go on.
 - While developing, `LYN_ADMIN_PASSWORD` no longer opens the console to every name: allow yours with `LYN_ADMIN_HOSTS=shop.test`.
 - `@Permission` above an `@Admin` function counts for administrators too. Give the role what it needs:
   `lyn::Perms::grantRole("admin", "*")`.

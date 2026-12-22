@@ -151,12 +151,20 @@ An app without accounts, or a second way in, has one name and password in `.env`
 
 While a password is set there, the sign-in page takes only that one.
 
-**In development, an app that has neither accounts nor a password in `.env` is open to a browser on this computer**, at
-`localhost`, `127.0.0.1` or `[::1]`. Every other app asks, also in development.
+**In development, an app that has neither accounts nor a password in `.env` is open to a browser on this computer.** Every other
+app asks, also in development.
 
-While no password is set in `.env`, the sign-in page at `localhost` lists the administrators' accounts, and one click signs in.
-That is for the developer only: not at another name, also not one of `LYN_ADMIN_HOSTS`, and not through a proxy or a tunnel (which
-[Studio](studio.md#who-can-open-it) refuses, too). Such a session ends when it comes from elsewhere, and when a password is set.
+While no password is set in `.env`, the sign-in page lists the administrators' accounts, and one click signs in. That is for the
+developer only:
+
+- The address in the browser is `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`. A name in `LYN_ADMIN_HOSTS` doesn't count, since
+  it may be a tunnel's; the page then says to open it at `localhost`.
+- The request comes from this computer: [the same rule as for Studio](studio.md#who-can-open-it). A tunnel or proxy that says for
+  whom it asks is refused, and **one that says nothing opens the console to everyone it lets in**.
+
+Such a session ends when it comes from elsewhere, when the account changes, and when a password is set.
+
+To show the console to somebody through a tunnel, set `LYN_ADMIN_PASSWORD`, and the tunnel's name in `LYN_ADMIN_HOSTS`.
 
 Being in the console isn't enough to run something: `@Auth`, `@Permission`, `@RateLimit` and `ability` of each function count here
 too, for administrators as for everybody, and what somebody may not run they don't see. Give the role what it needs:

@@ -16,12 +16,27 @@
 ## Who can open it
 
 A browser on this computer that asks for `localhost`, a name that ends in `.localhost`, or an IP address. Other names are
-allowed in `.env`: `LYN_STUDIO_HOSTS=shop.test`. It is off in production, for requests from another site, and for those that a
-proxy or a tunnel passes on: a header such as `X-Forwarded-For`, `Forwarded`, `Via` or `CF-Connecting-IP` is enough, whatever it
-says. A tunnel that passes on the bare connection (`ssh -R`, `ngrok tcp`) looks like a browser on this computer, and so does a web
-server in front that adds no such header and asks for `127.0.0.1` itself, as nginx does unless told otherwise. Don't point a tunnel
-at the development server; a web server in front keeps the name (`proxy_set_header Host $host`, `ProxyPreserveHost On`) and adds
-`X-Forwarded-For`.
+allowed in `.env`: `LYN_STUDIO_HOSTS=shop.test`. It is off in production and for requests from another site.
+
+**Not through a tunnel or a proxy that says for whom it asks.** ngrok, cloudflared and web servers connect from `127.0.0.1` for
+visitors anywhere, and name them in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded` and the like. Studio answers
+403, and says which header it was, unless every address there is this computer's; also at a name in `LYN_STUDIO_HOSTS`, and also
+when `X-Forwarded-Host` names another host than the one that is asked for.
+
+**What passes on no address opens Studio to everyone it lets in**, because nothing tells its visitors from you. Never put one of
+these in front of a development server that others can reach:
+
+- a bare connection that is passed on: `ssh -R`, `ngrok tcp`, a port that a router forwards;
+- a web server that isn't told to pass the address on, such as nginx with only `proxy_pass`. One on your own computer needs these
+  lines (Apache passes the address on by itself; add `ProxyPreserveHost On`):
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+To use the Studio of another machine, bring its port to your own computer with `ssh -L 8080:127.0.0.1:8080 you@machine`, and open
+`http://localhost:8080/_lyn/studio`.
 
 What changes something also needs the header `X-Lyn-Studio: 1`, which only Studio's own page can send.
 
@@ -31,9 +46,9 @@ A setting whose name has `secret`, `pass`, `token`, `key`, `private`, `credentia
 (`sk_l••••••••3f9a`; under 8 characters, nothing of it). **Unmask** shows the whole value and **Copy** copies it: both ask
 `POST /_lyn/studio/api/env/reveal`, which gives only what the `.env` file sets, not the process environment.
 
-A column that is called a password, a token, a secret or an API key shows `[hidden]` instead of its value, in the tables and in the
-SQL runner. The profiler hides passwords, tokens and cookies, also in addresses, and the values of queries that write them. The
-cache tab lists keys, never values.
+A column that is called a password, a token, a secret or an API key shows `[hidden]` instead of its value, in the tables and
+in the SQL runner. The profiler hides passwords, tokens and cookies, also in addresses (`?token=...`, and the path where the
+route calls it one: `/reset/{token}`), and the values of queries that write them. The cache tab lists keys, never values.
 
 ## SQL
 
@@ -52,11 +67,12 @@ key of one column.
 
 ## Components of others
 
-**Online Explorer** lists the components of a GitHub repository, `lynjsx/cpp-components` unless you name another, shows their code
-and their demo, and copies one into `ui/components`. Both are C++ of somebody else that runs on your computer, the demo as soon as
-you open it: read the code first. A demo runs in a process of its own, without the settings of your app and with an empty home
-folder; it can still read what your account can. It is stopped after ten seconds, or when it prints more than 4 MB or takes more
-than 512 MB of memory. Its page is shown in a frame with an origin of its own, where its scripts reach neither Studio nor the app.
+**Online Explorer** lists the components of a GitHub repository, `lynjsx/cpp-components` unless you name another, shows their
+code and their demo, and copies one into `ui/components`. Both are C++ of somebody else that runs on your computer, the demo
+as soon as you open it: read the code first. A demo runs in a process of its own, without the settings of your app and with
+an empty home folder; it can still read what your account can. It is stopped after ten seconds, or when it prints more than 4
+MB or takes more than 512 MB of memory; a program that it starts and lets go isn't. One demo runs at a time, and the app goes
+on meanwhile. Its page is shown in a frame with an origin of its own, where its scripts reach neither Studio nor the app.
 
 ## The component graph
 

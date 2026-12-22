@@ -254,9 +254,16 @@ s = await serve(dir, PORT, { env: { ...OFFLINE, LYN_ADMIN_HOSTS: 'tunnel.test' }
 const oneClick = (await admin('dev-login', { id: 1 })).cookie;
 const [later, live] = [(await admin('dev-login', { id: 1 })).cookie, (await admin('dev-login', { id: 1 })).cookie];
 same([(await admin('schema', undefined, cookie(oneClick))).status, (await admin('schema', undefined, cookie(later))).status, (await admin('schema', undefined, cookie(live))).status], [200, 200, 200], 'signed in with one click');
+/* Sessions of a version before the mark: the one click of that one also answered a tunnel's visitors */
+const old = async () => { const c = (await admin('login', { email: 'zoe@example.com', password: 'the right one' })).cookie; return [c, (await get('impersonation', cookie(c))).json.currentUser?.id]; };
+await sql(dir, "UPDATE users SET role = 'admin' WHERE id = 3");
+const [here, there] = [await old(), await old()];
+await sql(dir, "UPDATE lyn_sessions SET data = json_remove(data, '$._lyn_signed') WHERE user_id = '3'");
+same([here[1], there[1], (await admin('schema', undefined, cookie(here[0]))).status, (await get('impersonation', cookie(here[0]))).json.currentUser], [3, 3, 401, null], 'while developing, a session from before is over');
 await s.stop();
 s = await serve(dir, PORT, { env: { ...OFFLINE, LYN_ENV: 'production' } });
-same((await admin('schema', undefined, cookie(live))).status, 401, 'that session ends in production');
+same([(await admin('schema', undefined, cookie(live))).status, (await admin('schema', undefined, cookie(there[0]))).status], [401, 200], 'the one of one click ends in production, one from before goes on there');
+await sql(dir, "UPDATE users SET role = 'member' WHERE id = 3");
 await s.stop();
 s = await serve(dir, PORT, { env: { ...OFFLINE, LYN_ADMIN_HOSTS: 'tunnel.test', LYN_ADMIN_PASSWORD: 'the operator', LYN_ADMIN_EMAIL: 'boss@example.com', LYN_ADMIN_TOKEN: 't'.repeat(40) } });
 try {
