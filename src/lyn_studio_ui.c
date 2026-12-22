@@ -861,35 +861,34 @@ static void api_crud(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
  * The Online Explorer: components in a GitHub repository (registry.json, or the folders of its tree)
  * ========================================================================= */
 
-/* The programs this server waits for here, curl and demos: they are stopped when it stops. The app answers other
- * requests meanwhile, so none of them runs under lyn_rt_lock. */
-static pthread_mutex_t g_away_mu = PTHREAD_MUTEX_INITIALIZER;
-static pid_t g_away[128]; /* as kill() takes them: a process, or -its group */
-static bool g_away_over;
+/* One demo is made at a time (a C++ compiler takes a gigabyte), and the app answers others meanwhile. When the server
+ * stops, so does the demo. */
+static pthread_mutex_t g_demo_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_demo_free = PTHREAD_COND_INITIALIZER;
+static bool g_demo_busy, g_stopping;
+static pid_t g_demo_pid;
 
-/* false: don't wait for it, the server stops (or has too many) */
-static bool away(pid_t whom) {
-    bool ok = false;
-    pthread_mutex_lock(&g_away_mu);
-    for (size_t i = 0; !g_away_over && !ok && i < sizeof(g_away) / sizeof(*g_away); i++) if (!g_away[i]) { g_away[i] = whom; ok = true; }
-    pthread_mutex_unlock(&g_away_mu);
+static bool stopping(void) {
+    pthread_mutex_lock(&g_demo_mu);
+    bool yes = g_stopping;
+    pthread_mutex_unlock(&g_demo_mu);
+    return yes;
+}
+
+/* The demo that runs, or 0 before it is waited for: after that its number may be another program's. false: it has to end */
+static bool demo_runs(pid_t pid) {
+    pthread_mutex_lock(&g_demo_mu);
+    g_demo_pid = pid;
+    bool ok = !g_stopping;
+    pthread_mutex_unlock(&g_demo_mu);
     return ok;
 }
 
-/* Before it is waited for: after that its number may be another program's */
-static bool back(pid_t whom) {
-    pthread_mutex_lock(&g_away_mu);
-    for (size_t i = 0; i < sizeof(g_away) / sizeof(*g_away); i++) if (g_away[i] == whom) g_away[i] = 0;
-    bool over = g_away_over;
-    pthread_mutex_unlock(&g_away_mu);
-    return !over;
-}
-
 void lyn_studio_stop(void) {
-    pthread_mutex_lock(&g_away_mu);
-    g_away_over = true;
-    for (size_t i = 0; i < sizeof(g_away) / sizeof(*g_away); i++) if (g_away[i]) kill(g_away[i], SIGKILL);
-    pthread_mutex_unlock(&g_away_mu);
+    pthread_mutex_lock(&g_demo_mu);
+    g_stopping = true;
+    if (g_demo_pid > 0) kill(-g_demo_pid, SIGKILL);
+    pthread_mutex_unlock(&g_demo_mu);
 }
 
 /* GET url with curl (https only, no redirects: a file and its commit come from GitHub itself or not at all); the
@@ -914,8 +913,8 @@ static int curl_fetch(const char *url, LynBuf *out) {
     }
     close(fd[1]);
     char buf[16384];
-    bool too_big = !away(pid);
-    while (!too_big) {
+    bool too_big = false;
+    for (;;) {
         ssize_t n = read(fd[0], buf, sizeof(buf));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
@@ -924,7 +923,6 @@ static int curl_fetch(const char *url, LynBuf *out) {
     }
     close(fd[0]);
     if (too_big) kill(pid, SIGKILL);
-    back(pid);
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
     if (too_big || !out->data) return 0;
@@ -944,7 +942,7 @@ static int fetch(const char *url, LynBuf *out) {
     for (int attempt = 1; attempt <= 3; attempt++) {
         lynbuf_clear(out);
         code = curl_fetch(url, out);
-        if (code != 0 && code != 502 && code != 503 && code != 504) break;
+        if ((code != 0 && code != 502 && code != 503 && code != 504) || stopping()) break;
         if (attempt < 3) { struct timespec t = {0, 150000000L * attempt}; nanosleep(&t, NULL); }
     }
     lyn_rt_lock();
@@ -1548,7 +1546,7 @@ static void api_remote_install(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp
  * app's memory nor what is set in its environment. (It still is a program of this account.) ---- */
 
 enum { DEMO_BROKEN = 3, DEMO_SLOW = 200, DEMO_ENDED = 201, DEMO_LARGE = 202, DEMO_HEAVY = 203, DEMO_STOPPED = 204 };
-enum { DEMO_SECONDS = 40, DEMO_RUNS = 10, DEMO_WAITS = 60, DEMO_MAX = 4 * 1024 * 1024, DEMO_MAX_FILE = 64 * 1024 * 1024, DEMO_MAX_BUILD = 1024 * 1024 * 1024, DEMO_KEPT = 24 * 3600 };
+enum { DEMO_SECONDS = 40, DEMO_RUNS = 10, DEMO_WAITS = 30, DEMO_MAX = 4 * 1024 * 1024, DEMO_MAX_FILE = 64 * 1024 * 1024, DEMO_MAX_BUILD = 1024 * 1024 * 1024, DEMO_KEPT = 24 * 3600 };
 #define DEMO_MEMORY (512LL * 1024 * 1024)
 
 /* lyncpp studio:demo <dir>: prints the page /. Only Studio starts it. */
@@ -1682,7 +1680,7 @@ static int run_apart(const char *dir, LynBuf *out, LynBuf *says) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     time_t until = now.tv_sec + DEMO_SECONDS;
-    bool large = false, heavy = false, stop = pid < 0 || !away(-pid);
+    bool large = false, heavy = false, stop = pid < 0 || !demo_runs(pid);
     while (!stop && (fds[0].fd >= 0 || fds[1].fd >= 0)) {
         clock_gettime(CLOCK_MONOTONIC, &now);
         if (now.tv_sec >= until) { stop = true; break; }
@@ -1707,7 +1705,7 @@ static int run_apart(const char *dir, LynBuf *out, LynBuf *says) {
         nanosleep(&t, NULL);
     }
     kill(-pid, SIGKILL); /* also what it left behind */
-    bool over = !back(-pid);
+    bool over = !demo_runs(0);
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) { }
     lyn_delete_tree(tmp);
     drop_precompiled(dir);
@@ -1740,12 +1738,7 @@ static void demo_headers(LynHttpResponse *resp) {
     lyn_obj_set_str(resp->headers, "Cache-Control", "no-store");
 }
 
-/* One demo is made at a time (a C++ compiler takes a gigabyte), and the app answers others meanwhile: whoever waits for a
- * turn or has it doesn't hold the app's lock. false: no turn within a minute. */
-static pthread_mutex_t g_demo_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_demo_free = PTHREAD_COND_INITIALIZER;
-static bool g_demo_busy;
-
+/* Whoever waits for a turn or has it doesn't hold the app's lock. false: no turn within half a minute. */
 static bool demo_turn(void) {
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);

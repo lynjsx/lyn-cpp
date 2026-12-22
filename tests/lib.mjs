@@ -77,9 +77,9 @@ export function hub(name) {
   tell({});
   fs.writeFileSync(path.join(bin, 'curl'), `#!${process.execPath}
 const url = process.argv[process.argv.length - 1], world = JSON.parse(require('fs').readFileSync(${JSON.stringify(answers)}));
-const [status, text] = world[url] ?? [404, '{"message":"Not Found"}'];
+const [status, text, ms = 0] = world[url] ?? [404, '{"message":"Not Found"}'];
 if (status === 0) process.exit(7);
-process.stdout.write(text + '\\n' + status);
+setTimeout(() => process.stdout.write(text + '\\n' + status), ms);
 `, { mode: 0o755 });
   return { tell, env: { PATH: `${bin}:${process.env.PATH}` } };
 }
@@ -93,10 +93,10 @@ export function scripts(html) {
 }
 
 /** A request with any header, also Host, which fetch() doesn't let through */
-export function ask(s, url, { method = 'GET', headers = {}, body } = {}) {
+export function ask(s, url, { method = 'GET', headers = {}, body, timeout = 30000 } = {}) {
   return new Promise((done, fail) => {
     if (body !== undefined && !Object.keys(headers).some(k => /^(content-length|transfer-encoding)$/i.test(k))) headers = { ...headers, 'Content-Length': Buffer.byteLength(body) };
-    const r = http.request({ host: '127.0.0.1', port: s.port, path: url, method, headers, agent: false, timeout: 30000 }, res => {
+    const r = http.request({ host: '127.0.0.1', port: s.port, path: url, method, headers, agent: false, timeout }, res => {
       if (/event-stream/.test(res.headers['content-type'])) { done({ status: res.statusCode, headers: res.headers, text: '', cookie: '' }); r.destroy(); return; } // it wouldn't end
       const parts = [];
       res.on('data', d => parts.push(d));
@@ -107,7 +107,7 @@ export function ask(s, url, { method = 'GET', headers = {}, body } = {}) {
       });
     });
     r.on('error', fail);
-    r.on('timeout', () => r.destroy(new Error('no answer within 30 s')));
+    r.on('timeout', () => r.destroy(new Error(`no answer within ${timeout / 1000} s`)));
     r.end(body);
   });
 }

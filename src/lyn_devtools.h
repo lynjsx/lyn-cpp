@@ -84,7 +84,7 @@ LynVal *lyn_describe_annotations(const LynVal *anns);
 void lyn_studio_ui(LynApp *app, LynReqCtx *rc, const char *action, LynHttpResponse *resp);
 /* What `lyncpp studio:demo <dir>` does: Studio starts it for ui/remote/demo */
 int lyn_studio_print_demo(const char *dir);
-/* The server stops: what Studio waits for outside the app's lock (curl, a demo) is stopped, and nothing new begins */
+/* The server stops: a demo that is being made is stopped, and no other begins */
 void lyn_studio_stop(void);
 
 /* Up to limit accounts, without secrets; [] without a table */

@@ -333,6 +333,7 @@ const world = {
   [RAW('Big.lyncpp')]: [200, DEMO("lyn::Node Demo() {\n    const std::string t(6000000, 'A');\n    return <p>{t}</p>;\n}\n")],
   [RAW('Hungry.lyncpp')]: [200, DEMO('#include <chrono>\n#include <thread>\nlyn::Node Demo() {\n    std::vector<std::string> kept;\n    for (int i = 0; i < 700; i++) { kept.emplace_back(1000000, static_cast<char>(i % 100 + 1)); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }\n    std::this_thread::sleep_for(std::chrono::seconds(3));\n    return <p>{kept.size()}</p>;\n}\n')],
   [RAW('Fills.lyncpp')]: [200, DEMO('#include <cstdlib>\n#include <fstream>\nstatic bool fill() {\n    std::ofstream f(std::string(std::getenv("HOME")) + "/large");\n    const std::string mb(1000000, \'x\');\n    for (int i = 0; i < 100; i++) f << mb << std::flush;\n    return true;\n}\nstatic const bool filled = fill();\nlyn::Node Demo() { return <p>{filled ? "filled" : ""}</p>; }\n')],
+  [RAW('Leaves.lyncpp')]: [200, DEMO('#include <unistd.h>\nstatic long leave() {\n    const pid_t pid = fork();\n    if (pid != 0) return pid;\n    setsid();\n    for (int i = 0; i < 90; i++) sleep(1);\n    _exit(0);\n}\nstatic const long left = leave();\nlyn::Node Demo() { return <p data-pid={left}>here</p>; }\n')],
   [RAW('Throws.lyncpp')]: [200, DEMO('lyn::Node Demo() {\n    if (lyn::Env::get("X").empty()) throw std::runtime_error("no X");\n    return <p></p>;\n}\n')],
 };
 const tell = more => github.tell({ ...world, ...more });
@@ -354,6 +355,10 @@ try {
   const t0 = Date.now(), slow = await demo('Endless');
   same([slow.status, slow.text.split('\n')[0]], [500, 'The demo took too long: it was stopped.'], 'one without an end is stopped');
   check(Date.now() - t0 < 38000, 'in time', `${Date.now() - t0} ms`);
+  /* A program that a demo leaves behind keeps its pipes, out of the reach of its group: the page is there all the same */
+  const leaves = await demo('Leaves'), left = Number(leaves.text.match(/data-pid="(\d+)"/)?.[1]);
+  check(leaves.status === 200 && left > 1, 'a program that a demo leaves behind keeps nobody waiting', leaves.text.slice(-300));
+  try { if (left > 1) process.kill(left, 'SIGKILL'); } catch { /* it has ended */ }
   const big = await demo('Big');
   same([big.status, big.text.split('\n')[0]], [500, 'The demo printed more than 4 MB: it was stopped.'], 'one that prints without measure too');
   const hungry = await demo('Hungry');
@@ -367,6 +372,12 @@ try {
   const kept = path.join(site, '.lyn-cache/studio-demos'), large = fs.readdirSync(kept, { recursive: true }).filter(f => fs.statSync(path.join(kept, String(f))).size > 10e6);
   same(large, [], 'no large file of the compiler stays with a demo');
   check(!fs.readdirSync(path.join(site, 'ui'), { recursive: true }).some(f => String(f).includes('demo')) && (await get('overview')).json.pagesCount === 1, 'and none of it is a part of the app');
+
+  /* The app answers others while a demo runs. One runs at a time; the others wait for half a minute, and then say so. (GitHub, below, meanwhile) */
+  const quickly = async what => { const at = Date.now(), r = [(await ask(s, '/')).status, (await get('overview')).status]; same([r, Date.now() - at < 5000], [[200, 200], true], `the app answers while ${what} (${Date.now() - at} ms)`); };
+  const queue = Array.from({ length: 5 }, () => ask(s, `${S}ui/remote/demo?repo=a/b&file=Tag.lyncpp&demo=Endless.lyncpp`, { headers: frame, timeout: 120000 }));
+  await sleep(3000);
+  await quickly('a demo runs and four wait');
 
   /* GitHub: out of reach, refusing, or answering something else */
   const remote = q => get(`ui/remote?repo=a/b&refresh=1${q}`, XS), sha2 = 'd'.repeat(40), TREE = `https://api.github.com/repos/a/b/git/trees/${sha2}?recursive=1`, REG = `https://raw.githubusercontent.com/a/b/${sha2}/registry.json`;
@@ -384,8 +395,19 @@ try {
     if (want === null) same([r.status, typeof r.json?.error], [502, 'string'], what);
     else { same([r.status, r.json?.items?.map(i => i.file)], [200, want], what); for (const i of r.json?.items ?? []) shape(i, { name: 'string', version: 'string', author: 'string', tags: 'object', website: 'any', kind: 'string' }, what); }
   }
+  const turns = (await Promise.all(queue)).map(r => `${r.status} ${r.text.split('\n')[0]}`);
+  check(turns.includes('503 Other demos are still being made: open this one again in a moment.') && turns.filter(t => t === '500 The demo took too long: it was stopped.').length >= 2, 'five demos without an end: some had their turn, the others are told', turns);
+  tell({ 'https://api.github.com/repos/a/b/commits/slow': [200, JSON.stringify({ sha: sha2 }), 4000], [REG]: [200, '{"components":[]}'] });
+  const late = remote('&branch=slow');
+  await sleep(500);
+  await quickly('GitHub takes its time');
+  same((await late).status, 200, 'which gives an answer in the end');
   tell({});
   same((await post('ui/remote/install', { repo: 'a/b', file: 'Tag.lyncpp', commit: SHA })).status, 200, 'then it works again');
+  const part = n => ({ [RAW(`${n}.lyncpp`)]: [200, `${H}lyn::Node ${n}() { return <i>${n}</i>; }\n`, 1000] });
+  tell({ ...part('One'), ...part('Two'), ...part('Three') });
+  const three = await Promise.all(['One', 'Two', 'Three'].map(n => post('ui/remote/install', { repo: 'a/b', file: `${n}.lyncpp`, commit: SHA })));
+  same([three.map(r => r.status), Object.keys(JSON.parse(fs.readFileSync(path.join(site, 'lyn-ui.lock.json'))).components).sort()], [[200, 200, 200], ['One', 'Tag', 'Three', 'Two'].map(n => `ui/components/${n}.lyncpp`)], 'three installed at once, and each of them in the lock file');
   /* A component that needs another one would stop the whole app: it isn't installed before that one is */
   const source = `${H}lyn::Node Uses() { return <div><Tag label="x" /><Missing /></div>; }\n`, uses = more => post('ui/install', { bundle: JSON.stringify({ schema: 'lyn-ui/v1', name: 'Uses', source, ...more }) });
   const without = await uses({ requires: ['app.components.Missing', 'app.components.Tag', 7, ''] });
@@ -394,6 +416,17 @@ try {
   check(silent.status === 422 && /Missing/.test(silent.json.error), 'also when its file doesn\'t say it', silent.text);
   same([fs.existsSync(path.join(site, 'ui/components/Uses.lyncpp')), (await ask(s, '/')).status], [false, 200], 'nothing is written and the app goes on');
   same([(await post('ui/install', { bundle: JSON.stringify({ schema: 'lyn-ui/v1', name: 'Missing', source: `${H}lyn::Node Missing() { return <i>here</i>; }\n` }) })).status, (await uses({ requires: ['app.components.Missing'] })).status], [200, 200], 'after that one it fits');
+  /* A file is saved while a demo runs: the demo makes room for the new app */
+  tell({});
+  await sleep(3000);
+  await settle('/');
+  const cut = demo('Endless');
+  await sleep(2500);
+  fs.writeFileSync(path.join(site, 'ui/pages/Index.lyncpp'), INDEX.replace('Home', 'Saved'));
+  const ended = await cut, at = Date.now();
+  same([ended.status, ended.text], [500, 'The server stopped or started again meanwhile: open the demo again.\n'], 'a demo that is cut off says so');
+  for (let i = 0; i < 300 && !(await ask(s, '/').catch(() => ({ text: '' }))).text.includes('Saved'); i++) await sleep(100);
+  check((await ask(s, '/')).text.includes('Saved'), 'and the new page is there', `${Date.now() - at} ms`);
 } finally { await s.stop(); }
 
 // ---------------------------------------------------------------------------------------------------------------------
