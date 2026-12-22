@@ -264,7 +264,7 @@ try {
     const r = await post(s, '/_lyn/studio/api/env/reveal', { key: 'LONG_API_KEY' }, { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json', ...h });
     check(r.status === 403 && !r.text.includes('0123456789'), `env/reveal with ${what}`, `${r.status} ${r.text}`);
   }
-  for (const file of ['.env', 'app/boot.cpp', '../secret.lyncpp', '/etc/passwd', 'lyn.json']) same((await studio('ui/export', { file })).status, 404, `no export of ${file}`);
+  for (const file of ['.env', 'app/boot.cpp', '../secret.lyncpp', '/etc/passwd', 'lyn.json']) same((await studio('ui/export', { file })).status, file.includes('..') ? 400 : 404, `no export of ${file}`);
   for (const q of ['DELETE FROM notes', 'SELECT 1; DELETE FROM notes', 'WITH a AS (SELECT 1) DELETE FROM notes', 'SELECT * FROM lyn_sessions', 'SELECT * FROM LYN_SESSIONS', "ATTACH 'x' AS y", 'PRAGMA journal_mode=DELETE'])
     same((await studio('db/query', { sql: q })).status, 403, `not run: ${q}`);
   check((await sql('SELECT COUNT(*) FROM notes')).out.trim() === '7', 'the notes are still there');
