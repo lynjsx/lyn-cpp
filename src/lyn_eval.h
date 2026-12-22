@@ -97,7 +97,7 @@ struct LynApp {
     LynVal         *routes;       /* array of { path, component, file } */
     LynVal         *endpoints;    /* array of { method, path, fn, annotations, file } */
     LynVal         *admin_items;  /* auto-discovered @Admin views */
-    LynVal         *admin_groups; /* admin_group(): slug -> {name, icon, order, description} */
+    LynVal         *admin_groups; /* admin_group(): its name in small letters -> {name, icon, order, description} */
     LynVal         *admin_own;    /* admin_register(): array of {id, title, params, ...}, and what runs, in the same order */
     LynAdminCall   *admin_runs;
     LynVal         *permission_uses; /* array of {key, kind, tag, component, file, line}, for Access Control */

@@ -5,6 +5,7 @@
 #include "lyn_crypto.h"
 #include "lyn_http.h"
 
+#include <filesystem>
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
@@ -361,7 +362,7 @@ static LynVal *run(void *with, const LynVal *args) {
 void add(const AdminItem &i) {
     need();
     if (i.id.empty() || !i.run) throw std::invalid_argument("lyn::Admin::add: .id and .run are needed");
-    const std::string fields = i.fields.isObject() ? i.fields.stringify() : "", columns = lyn::join(i.columns, ",");
+    const std::string fields = i.fields.isNull() ? "" : i.fields.stringify(), columns = lyn::join(i.columns, ",");
     LynAdminItem c{};
     c.id = i.id.c_str(); c.title = i.title.c_str(); c.description = i.description.c_str(); c.group = i.group.c_str(); c.type = i.type.c_str(); c.icon = i.icon.c_str();
     c.params = i.params.c_str(); c.fields = fields.empty() ? nullptr : fields.c_str(); c.columns = columns.c_str(); c.ability = i.ability.c_str();
@@ -383,7 +384,13 @@ std::string hmacSha256(std::string_view k, std::string_view d) { char h[65]; lyn
 std::string randomHex(size_t n) { std::vector<uint8_t> b(n + 1); lyn_random_bytes(b.data(), n); std::string o; static const char H[] = "0123456789abcdef"; for (size_t i = 0; i < n; i++) { o += H[b[i] >> 4]; o += H[b[i] & 15]; } return o; }
 bool same(std::string_view a, std::string_view b) { unsigned d = a.size() != b.size(); for (size_t i = 0; i < a.size(); i++) d |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b.empty() ? 0 : b[i % b.size()]); return d == 0; }
 } // namespace Crypto
-static std::string revoked() { return std::string(need()->root_dir) + "/data/revoked-tokens.txt"; }
+/* {"<id of a token>": when it ends}: the tokens that count no more */
+static std::string revoked() {
+    const LynApp *a = need();
+    const std::string old = std::string(a->root_dir) + "/data/revoked-tokens.txt"; /* of an app of before storage/ */
+    std::error_code none;
+    return !a->paths || std::filesystem::exists(old, none) ? old : std::string(a->paths->storage) + "/revoked-tokens.txt";
+}
 namespace Token {
 std::string sign(const std::string &t, const std::string &aud, const Json &c, int s) { Val v(c); return owned(lyn_token_sign(lyn_env_app_key(&need()->env), t.c_str(), aud.c_str(), v.v, s)); }
 std::optional<Json> verify(const std::string &tok, const std::string &t, const std::string &aud, std::string *why) {

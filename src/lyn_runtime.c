@@ -168,9 +168,9 @@ void        admin_group(const char *name, const char *icon, int order, const cha
     lyn_obj_set_str(g, "icon", icon ? icon : "");
     lyn_obj_set_int(g, "order", order);
     lyn_obj_set_str(g, "description", description ? description : "");
-    char slug[128];
-    lyn_admin_slug(name, slug, sizeof(slug));
-    lyn_obj_set(g_cur_rc->app->admin_groups, slug, g);
+    char *key = lyn_admin_group_key(name);
+    lyn_obj_set(g_cur_rc->app->admin_groups, key, g);
+    free(key);
 }
 
 /* "tag, limit:int, dry_run:bool" -> [{name, type}] */
@@ -199,7 +199,7 @@ void        admin_register(LynAdminItem item) {
     if (!app || !item.id || !*item.id || (!item.run && !item.run_with)) { if (item.drop) item.drop(item.with); return; }
     LynVal *o = lyn_obj(), *fields = item.fields ? lyn_json_parse(item.fields, NULL, 0) : NULL;
     if (item.fields && (!fields || fields->type != LYN_OBJ)) {
-        fprintf(stderr, "[lyn] admin_register(\"%s\"): .fields isn't a JSON object, so it is left out\n", item.id);
+        fprintf(stderr, "[lyn] lyn::Admin::add(\"%s\"): .fields isn't a JSON object, so it is left out\n", item.id);
         lyn_free(fields);
         fields = NULL;
     }
