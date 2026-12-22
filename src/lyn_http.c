@@ -921,17 +921,55 @@ static bool sql_is_secret(const char *sql) {
     return false;
 }
 
-/* An address as it is, but for the values in its query that look secret */
-static LynVal *shown_url(const char *url) {
+/* A path as it was asked for, without what its route calls a secret: /reset/{token} */
+static void append_path(const LynApp *app, LynBuf *b, const char *path, size_t len, LynVal *found) {
+    const LynVal *const LISTS[] = {app->endpoints, app->routes};
+    char *p = lyn_strndup(path, len);
+    bool hide[64] = {false};
+    for (int l = 0; l < 2; l++) for (size_t i = 0; i < lyn_arr_len(LISTS[l]); i++) {
+        const char *s = lyn_obj_get_str(lyn_arr_get(LISTS[l], i), "path", "");
+        if (!lyn_route_match(s, p, NULL)) continue;
+        if (*s == '/') s++;
+        for (size_t k = 0; k < sizeof(hide); k++) {
+            size_t n = strcspn(s, "/");
+            char *name = lyn_strndup(s, n);
+            hide[k] = hide[k] || (n && strchr(":{[", *s) && lyn_db_is_secret_column(name));
+            free(name);
+            s += n;
+            if (!*s++) break;
+        }
+    }
+    const char *at = p;
+    if (*at == '/') { lynbuf_putc(b, '/'); at++; }
+    for (size_t k = 0;; k++) {
+        size_t n = strcspn(at, "/");
+        if (n && k < sizeof(hide) && hide[k]) {
+            char *plain = lyn_path_decode(at, n);
+            LynVal *v = lyn_str(plain);
+            remember(v, found);
+            lyn_free(v);
+            free(plain);
+            lynbuf_puts(b, HIDDEN);
+        } else lynbuf_append(b, at, n);
+        at += n;
+        if (!*at) break;
+        lynbuf_putc(b, *at++);
+    }
+    free(p);
+}
+
+/* A URL without its secrets: those of its path, and the values that are called one (?token=..., #access_token=...) */
+static LynVal *shown_url(const LynApp *app, const char *url, LynVal *found) {
     LynBuf b;
     lynbuf_init(&b);
-    size_t head = strcspn(url, "?");
-    lynbuf_append(&b, url, head);
-    const char *p = url + head;
-    for (char sep = '?'; *p; sep = '&') {
-        lynbuf_putc(&b, sep);
-        p++;
-        size_t n = strcspn(p, "&"), k = strcspn(p, "=&");
+    size_t head = strcspn(url, "?#"), host = 0;
+    const char *site = strstr(url, "://");
+    if (site && (size_t)(site - url) < head) host = (size_t)(site - url) + 3 + strcspn(site + 3, "/?#");
+    lynbuf_append(&b, url, host);
+    append_path(app, &b, url + host, head - host, found);
+    for (const char *p = url + head; *p;) {
+        lynbuf_putc(&b, *p++);
+        size_t n = strcspn(p, "&?#"), k = strcspn(p, "=&?#");
         char *name = lyn_path_decode(p, k);
         if (k < n && lyn_db_is_secret_column(name)) { lynbuf_append(&b, p, k); lynbuf_puts(&b, "=" HIDDEN); }
         else lynbuf_append(&b, p, n);
@@ -943,7 +981,7 @@ static LynVal *shown_url(const char *url) {
     return v;
 }
 
-static LynVal *shown_header(const char *name, const LynVal *value) {
+static LynVal *shown_header(const LynApp *app, const char *name, const LynVal *value, LynVal *found) {
     static const char *const WHO[] = {"cookie", "set-cookie", "authorization", "proxy-authorization", NULL};
     static const char *const WHERE[] = {"referer", "location", "x-original-url", "x-rewrite-url", NULL};
     char low[128];
@@ -952,7 +990,7 @@ static LynVal *shown_header(const char *name, const LynVal *value) {
     low[n] = '\0';
     if (lyn_db_is_secret_column(low)) return lyn_str(HIDDEN);
     for (int i = 0; WHO[i]; i++) if (lyn_strcasecmp(name, WHO[i]) == 0) return lyn_str(HIDDEN);
-    for (int i = 0; WHERE[i]; i++) if (lyn_strcasecmp(name, WHERE[i]) == 0) return shown_url(lyn_as_str(value, ""));
+    for (int i = 0; WHERE[i]; i++) if (lyn_strcasecmp(name, WHERE[i]) == 0) return shown_url(app, lyn_as_str(value, ""), found);
     return lyn_clone(value);
 }
 
@@ -990,9 +1028,9 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
     lynbuf_puts(&uri, path);
     if (*qs) lynbuf_putc(&uri, '?');
     lynbuf_puts(&uri, qs);
-    lyn_obj_set(e, "uri", shown_url(uri.data));
+    lyn_obj_set(e, "uri", shown_url(app, uri.data, found));
     lynbuf_free(&uri);
-    lyn_obj_set_str(e, "path", path);
+    lyn_obj_set(e, "path", shown_url(app, path, found));
     lyn_obj_set_str(e, "ip", lyn_obj_get_str(req, "ip", ""));
 
     LynVal *route = rc->route_info ? lyn_clone(rc->route_info) : lyn_null();
@@ -1017,7 +1055,7 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
     const LynVal *in = lyn_obj_get(req, "headers");
     for (size_t i = 0; in && in->type == LYN_OBJ && i < in->u.o.len; i++) {
         const char *name = in->u.o.entries[i].key;
-        LynVal *shown = shown_header(name, in->u.o.entries[i].val);
+        LynVal *shown = shown_header(app, name, in->u.o.entries[i].val, found);
         if (strcmp(lyn_as_str(shown, ""), HIDDEN) == 0) remember_header(lyn_as_str(in->u.o.entries[i].val, ""), found);
         lyn_obj_set(hdrs, name, shown);
     }
@@ -1090,7 +1128,7 @@ static void profile_done(LynApp *app, LynVal *e, const LynHttpResponse *resp, do
     lyn_obj_set_int(r, "size", (int64_t)resp->body_len);
     if (resp->ctype) lyn_obj_set_str(h, "Content-Type", resp->ctype);
     for (size_t i = 0; resp->headers && i < resp->headers->u.o.len; i++)
-        lyn_obj_set(h, resp->headers->u.o.entries[i].key, shown_header(resp->headers->u.o.entries[i].key, resp->headers->u.o.entries[i].val));
+        lyn_obj_set(h, resp->headers->u.o.entries[i].key, shown_header(app, resp->headers->u.o.entries[i].key, resp->headers->u.o.entries[i].val, found));
     if (lyn_arr_len(resp->set_cookies)) lyn_obj_set_str(h, "Set-Cookie", HIDDEN);
     lyn_obj_set(r, "headers", h);
     bool json = resp->ctype && strstr(resp->ctype, "json"), text = json || (resp->ctype && strncmp(resp->ctype, "text/", 5) == 0);

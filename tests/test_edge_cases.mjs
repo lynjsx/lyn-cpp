@@ -59,7 +59,8 @@ void lyn_app_bootstrap(lyn::App&) {
   'ui/pages/Index.lyncpp': INDEX,
   'ui/pages/Dev.lyncpp': page('Dev', '    return <b>{lyn::isDev() ? "here" : "away"}</b>;'),
   'ui/pages/Secrets.lyncpp': page('Secrets', `    return <form><input name="password" value="typed-9" /><input name="city" value="Lisbon" /><meta name="api_token" content="meta-9" /><p>{std::string("eyJ") + std::string(30, 'q')}, {std::string("$2y$10$") + std::string(30, 'w')}, eyJust so</p></form>;`),
-  'ui/Jobs.lyncpp': `${H}// @Endpoint("GET", "/api/code")\nlyn::Json code() { return lyn::Json::object({{"token", 987654321}, {"note", "987654321 it is"}, {"secrets", lyn::Json::array({4444, "deep-9"})}, {"year", 2026}}); }\n// @Job("fail")\nvoid fail() { throw lyn::RpcError("No ink", 500); }\n// @Admin(title="Rows", type="form")\nstd::string rows(const std::string& name) { return name; }\n`,
+  'ui/pages/Reset.lyncpp': `${H}// @Route("/reset/{token}")\nlyn::Node Reset(const std::string& token) { return <p>for {token}</p>; }\n// @Route("/pin/{otp}/of/{who}")\nlyn::Node Pin(const std::string& otp, const std::string& who) { return <p>{who} {otp.size()}</p>; }\n`,
+  'ui/Jobs.lyncpp': `${H}// @Endpoint("GET", "/api/reset/{token}")\nlyn::Response reset(const lyn::Request& req) { const std::string token = req.param("token"); return token == "gone-gone-1" ? lyn::Response::redirect("/reset/" + token + "?from=api#access_token=" + token) : lyn::Response::json(lyn::Json::object({{"is", token}})); }\n// @Endpoint("GET", "/api/code")\nlyn::Json code() { return lyn::Json::object({{"token", 987654321}, {"note", "987654321 it is"}, {"secrets", lyn::Json::array({4444, "deep-9"})}, {"year", 2026}}); }\n// @Job("fail")\nvoid fail() { throw lyn::RpcError("No ink", 500); }\n// @Admin(title="Rows", type="form")\nstd::string rows(const std::string& name) { return name; }\n`,
   '.env': 'APP_KEY=' + 'k'.repeat(40) + '\r\nCRLF_VALUE=windows\r\nAPI_TOKEN="a \'quoted\' </script> \u2615 value"\r\nEMPTY=\r\n',
 };
 const github = hub('edge'), OFFLINE = { ...github.env, LYN_JOBS: 'off' }; // no test asks GitHub
@@ -232,6 +233,14 @@ try {
     await ask(s, '/_lyn/rpc', { method: 'POST', body, headers: { 'Content-Type': type, 'X-Lyn-Rpc': '1' } });
   const seen = await get('profiler');
   same([seen.json.entries.length > 1, seen.text.includes(SECRET), seen.json.entries.some(e => e.uri.includes('q=tea'))], [true, false, true], 'in addresses, headers, arguments and bodies, whole or not');
+  /* In a path too, where the route calls it one: also as somebody else writes it, short, in Referer and in Location */
+  await post('profiler/clear');
+  const echo = [];
+  for (const u of ['/reset/link-link-1', '/reset/li%6Ek%2Dlink-2?x=1', '/reset/link-link-3/', '/api/reset/link-link-4', '/api/reset/gone-gone-1', '/pin/77/of/Ann']) echo.push((await ask(s, u)).status);
+  await ask(s, '/', { headers: { Referer: 'http://localhost/reset/link-link-5?x=2' } });
+  await ask(s, '/nowhere/link-link-6', { headers: { Referer: '/reset/link%2dlink-7#token=link-link-8' } });
+  const paths = await get('profiler'), uris = paths.json.entries.map(e => e.uri).sort();
+  same([echo, uris.includes('/reset/[REDACTED]?x=1') && uris.includes('/api/reset/[REDACTED]') && uris.includes('/pin/[REDACTED]/of/Ann') && uris.includes('/nowhere/link-link-6'), paths.text.match(/li(nk|%6Ek)(-|%2d)link-[1-57-8]|gone-gone|\/pin\/77|"77"/gi)], [[200, 200, 200, 200, 302, 200], true, null], `secrets in paths: ${uris}`);
   await post('profiler/clear');
   const sent = [(await ask(s, '/secrets')).text, (await ask(s, '/api/code')).text].join(), kept = (await get('profiler')).text;
   for (const t of ['typed-9', 'meta-9', 'q'.repeat(30), 'w'.repeat(30), '987654321', '4444', 'deep-9']) same([sent.includes(t), kept.includes(t)], [true, false], `an answer with ${t}: the browser gets it, the profiler doesn't keep it`);
