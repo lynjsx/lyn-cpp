@@ -1,5 +1,13 @@
 # Changes for existing apps
 
+## 0.3.1
+
+- **Studio, reloading, the open Admin Console and `lyn::isDev()`** are off for the visitors of every tunnel and proxy that says for whom
+  it asks: [while developing](security.md#while-developing).
+- **While developing everybody signs in once more:** older sessions don't say how they were made. In production they go on.
+
+## 0.1.0
+
 0.1.0 is the first release. For apps written with the code before it:
 
 - **Guards:** every function that a handler calls says who may: `@Public`, `@Auth` or `@Permission`. `@Server` is gone, and

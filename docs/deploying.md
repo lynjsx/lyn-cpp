@@ -12,7 +12,8 @@ APP_KEY=the-64-characters-of-openssl-rand-hex-32
 TRUSTED_PROXIES=127.0.0.1
 ```
 
-**Without `LYN_ENV=production` it runs in development**, with Studio, and the Admin Console open to this computer.
+**Without `LYN_ENV=production` it runs in development**, with Studio, and the Admin Console open to this computer, and to
+everybody behind a web server that [doesn't pass on the address](security.md#while-developing).
 
 ## 2. Look first
 

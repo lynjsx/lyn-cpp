@@ -24,6 +24,7 @@ static LynVal *mk_req(const char *method, const char *path) {
     lyn_obj_set_str(r, "method", method);
     lyn_obj_set_str(r, "path", path);
     lyn_obj_set_str(r, "ip", "127.0.0.1");
+    lyn_obj_set_str(r, "peer", "127.0.0.1");
     LynVal *hdrs = lyn_obj();
     lyn_obj_set_str(hdrs, "Host", "127.0.0.1:8080");
     lyn_obj_set(r, "headers", hdrs);

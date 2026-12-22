@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_eval.h"
+#include "lyn_http.h"
 #include "lyn_core.h"
 #include "lyn_ops.h"
 #include "lyn_crypto.h"
@@ -95,7 +96,14 @@ void lyn_req_init(LynReqCtx *rc, LynApp *app, LynVal *req_obj) {
     LynVal *su = lyn_session_get(&rc->session, "_user");
     if (su && su->type == LYN_OBJ) {
         rc->user = lyn_clone(su);
-        refresh_user(rc);
+        /* The quick sign-in of the Admin Console asks for no password: its sessions work only where it does. Those from before
+         * v0.3.1 don't say how they were made: while developing they end too */
+        const char *by = lyn_obj_get_str(rc->session.data, "_by", "");
+        if (strcmp(by, "quick") == 0 ? !lyn_http_quick_sign_in(app, rc->req) : !*by && app && !lyn_env_is_prod(&app->env)) {
+            lyn_session_del(&rc->session, "_lyn_impersonator_id");
+            lyn_session_del(&rc->session, "_lyn_impersonator");
+            lyn_req_logout(rc);
+        } else refresh_user(rc);
     }
 }
 
@@ -163,6 +171,7 @@ bool lyn_req_login(LynReqCtx *rc, const LynVal *user) {
         lyn_free(row);
     }
     lyn_session_set(&rc->session, "_user", lyn_clone(u));
+    lyn_session_set(&rc->session, "_by", lyn_str("login"));
     lyn_free(rc->user);
     rc->user = u;
     return true;
@@ -171,6 +180,7 @@ bool lyn_req_login(LynReqCtx *rc, const LynVal *user) {
 void lyn_req_logout(LynReqCtx *rc) {
     lyn_session_del(&rc->session, "_user");
     lyn_session_del(&rc->session, "_pwm");
+    lyn_session_del(&rc->session, "_by");
     lyn_session_regenerate(&rc->session);
     lyn_free(rc->user);
     rc->user = NULL;

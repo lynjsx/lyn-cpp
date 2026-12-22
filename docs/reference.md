@@ -44,7 +44,7 @@ They are in `namespace lyn`, in every `.lyncpp` file, and in `.cpp` files with `
 | `request.files()` | [files of a form](forms.md#files) |
 | `Response::json(value, status)` `Response::text` `Response::html` `Response::csv(filename, rows)` `Response::file(filename, type, data)` `Response::redirect(address)` | answers |
 | `throw lyn::RpcError(message, status)` | fail; the visitor sees the message |
-| `isDev()` | a request from this computer while developing |
+| `isDev()` | a request from this computer while developing, [not through a tunnel](security.md#while-developing) |
 
 ## Database
 

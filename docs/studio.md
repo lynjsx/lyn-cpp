@@ -12,8 +12,9 @@
 | UI | add a [ready-made component](ui-components.md), or make a page for a table |
 | Profiler | the last requests, with their queries |
 
-It is for a browser on this computer that asks for `localhost` or `127.0.0.1`. It is off in production, behind a proxy, and
-for requests from another site.
+It is for a browser on this computer that asks for `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`. It is off in production,
+for the visitors of a tunnel or proxy, and for requests from another site. Some tunnels can't be told from you:
+[what Lyn can't see](security.md#while-developing).
 
 A setting whose name has `secret`, `pass`, `token`, `key`, `private`, `credential` or `auth` in it shows only its ends
 (`sk_l••••••••3f9a`; under 8 characters, nothing of it). **Unmask** shows the whole value and **Copy** copies it: both ask

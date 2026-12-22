@@ -50,7 +50,7 @@ static bool is_env_admin(LynApp *app, LynReqCtx *rc) {
 
 /* The console is for administrators: the role admin or superadmin or the permission admin.access, the account of
  * LYN_ADMIN_PASSWORD, or a caller that knows LYN_ADMIN_TOKEN. While developing it is open to a browser on this
- * computer (lyn_http_dev_allowed: local address, local Host, not from another site, no proxy). */
+ * computer (lyn_http_dev_allowed: local address, local Host, not from another site, not for a visitor of a proxy or tunnel). */
 static bool admin_authorized(LynApp *app, LynReqCtx *rc) {
     if (!app) return false;
     if (is_admin_user(app, rc->user) || is_env_admin(app, rc)) return true;
@@ -633,7 +633,7 @@ static char *render_admin_login_html(LynApp *app, LynReqCtx *rc) {
         : "";
 
     LynBuf picker; lynbuf_init(&picker);
-    if (dev_ok && app && app->db) {
+    if (dev_ok && app && app->db && lyn_http_quick_sign_in(app, rc->req)) {
         LynVal *users = list_db_users(app);
         LynBuf rows; lynbuf_init(&rows);
         int n_admins = 0;
@@ -789,9 +789,9 @@ bool lyn_admin_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     }
 
     if (strcmp(path, "/_lyn/admin/api/dev-login") == 0 && strcmp(method, "POST") == 0) {
-        if (!lyn_http_dev_allowed(app, rc->req, NULL)) {
+        if (!lyn_http_quick_sign_in(app, rc->req)) {
             LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false);
-            lyn_obj_set_str(e, "error", "Quick sign-in is for development, on this computer");
+            lyn_obj_set_str(e, "error", "Quick sign-in is for development, at localhost on this computer, while there is no LYN_ADMIN_PASSWORD");
             lyn_http_resp_set_json(resp, 403, e); lyn_free(e); return true;
         }
         if (!require_admin_hdr(rc, resp)) return true;
@@ -828,6 +828,7 @@ bool lyn_admin_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
             lyn_obj_set_str(e, "error", "This app has its own accounts: sign in with one of them");
             lyn_http_resp_set_json(resp, 409, e); lyn_free(e); return true;
         }
+        lyn_session_set(&rc->session, "_by", lyn_str("quick")); /* (lyn_req_init) */
         LynVal *ok = lyn_obj(); lyn_obj_set_bool(ok, "ok", true); lyn_obj_set(ok, "user", u);
         lyn_http_resp_set_json(resp, 200, ok); lyn_free(ok);
         return true;

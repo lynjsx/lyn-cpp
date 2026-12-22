@@ -554,7 +554,9 @@ bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
         /* who it was before, to go back to */
         LynVal *was = rc->user ? lyn_clone(rc->user) : NULL;
         bool first = !lyn_session_get(&rc->session, "_lyn_impersonator_id");
-        lyn_req_login(rc, target);
+        LynVal *by = lyn_clone(lyn_session_get(&rc->session, "_by"));
+        if (lyn_req_login(rc, target) && was) lyn_session_set(&rc->session, "_by", by); /* a quick sign-in stays one */
+        else lyn_free(by);
         lyn_free(target);
         if (first) {
             lyn_session_set(&rc->session, "_lyn_impersonator_id", was && lyn_obj_has(was, "id") ? lyn_clone(lyn_obj_get(was, "id")) : lyn_str("studio"));
@@ -576,8 +578,10 @@ bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
         was = was ? lyn_clone(was) : NULL;
         lyn_session_del(&rc->session, "_lyn_impersonator_id");
         lyn_session_del(&rc->session, "_lyn_impersonator");
+        LynVal *by = lyn_clone(lyn_session_get(&rc->session, "_by"));
         lyn_req_logout(rc);
-        if (was) lyn_req_login(rc, was);
+        if (was && lyn_req_login(rc, was)) lyn_session_set(&rc->session, "_by", by);
+        else lyn_free(by);
         lyn_free(was);
         LynVal *out = lyn_obj();
         lyn_obj_set_bool(out, "ok", true);

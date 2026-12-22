@@ -44,6 +44,13 @@ const char *lyn_http_header(const LynVal *headers, const char *name);
 /* Was this sent on behalf of another site? (Sec-Fetch-Site, Origin against Host) */
 bool lyn_http_is_cross_site(const LynVal *req);
 
+/* Does this request come from this computer, not through a proxy or tunnel for somebody else, and ask for it by a name of
+ * its own (localhost, *.localhost, 127.0.0.1, [::1])? *why says why not. "peer" is the address that connected. */
+bool lyn_http_is_this_computer(const LynVal *req, const char **why);
+
+/* May it sign in to the Admin Console with one click, without a password? */
+bool lyn_http_quick_sign_in(const LynApp *app, const LynVal *req);
+
 /* May this request use the development tools? *why says why not */
 bool lyn_http_dev_allowed(const LynApp *app, const LynVal *req, const char **why);
 
