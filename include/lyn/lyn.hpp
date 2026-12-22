@@ -576,7 +576,7 @@ int work(int most = 1);                                  /* runs waiting jobs he
 } // namespace Queue
 
 namespace Cache { Json get(const std::string &key); bool set(const std::string &key, const Json &value, int seconds = 60); bool del(const std::string &key); }
-namespace Storage {                                      /* files in data/storage */
+namespace Storage {                                      /* files in storage/ */
 bool put(const std::string &path, const std::string &data);
 std::optional<std::string> get(const std::string &path);
 bool exists(const std::string &path);

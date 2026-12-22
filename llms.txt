@@ -48,9 +48,11 @@ A struct that is state, goes to the browser or comes from a row: `struct Tea { s
 
 ui/pages/index.lyncpp is /, ui/pages/about.lyncpp is /about, ui/pages/layout.lyncpp goes around pages
 (`lyn::Node Layout(const lyn::Props& props)`, {props.children()}), ui/pages/notfound.lyncpp is the 404 page. Other .lyncpp files in
-ui/ hold components and functions. bootstrap.cpp, src/**/*.cpp and *.hpp are ordinary C++ with `#include <lyn/lyn.hpp>`:
-`void lyn_app_bootstrap(lyn::App& app)` runs at the start. Settings: lyn.json (name, database, port, navigation, auth.table,
-sessionCookie, cc) and .env. Two files with the same names need a namespace each: `namespace shop::cart { ... }`, and
+ui/ hold components (ui/components) and functions. app/boot.cpp, app/**/*.cpp and *.hpp are ordinary C++ with
+`#include <lyn/lyn.hpp>`: `void lyn_app_bootstrap(lyn::App& app)` runs at the start. database/app.sqlite is the database,
+database/migrations/*.sql its changes, public/ is served as it is, storage/ holds what Storage::put wrote. Settings: lyn.json (name,
+sources, pages, components, public, cache, navigation, bootstrap, database, migrations, port, auth.table, admin, sessionCookie, cc)
+and .env. Two files with the same names need a namespace each: `namespace shop::cart { ... }`, and
 `using namespace shop::cart;` where they are used.
 
 ## Annotations: in a // comment of their own, above the function
@@ -59,7 +61,9 @@ sessionCookie, cc) and .env. Two files with the same names need a namespace each
 - Guards: @Public @Auth @Auth("admin") @Permission("loans.approve") @RateLimit(10, 60). A function that a handler calls needs
   @Public, @Auth or @Permission.
 - Functions: @Rpc("name") @Endpoint("GET", "/api/x") @Init @Job("type") @Scheduled("30 8 * * 1-5") @Service("name")
-  @Admin(title="Members", type="table", group="People"); types: table stats detail chart log json form action import
+  @Admin(title="Members", type="table", group="People"); types: table stats detail chart log form action import custom; also
+  description icon order groupOrder columns="a,b" fields='{"a": {"options": ["x"]}}' confirm danger submitLabel autoLoad ability
+  hidden. An endpoint in the console names what it reads in fields.
 
 A permission must be given to a role: lyn::Perms::grantRole("staff", "loans.approve") in an @Init function.
 
@@ -77,7 +81,7 @@ lyn::Json, or nothing. Endpoints take `const lyn::Request& request` or nothing, 
 - request() gives the request: request.param(name) request.query(name, fallback) request.header(name) request.cookie(name)
   request.method() request.path() request.ip() request.body() request.rawBody() request.files(): "" when not there
 - Response::json(v, status) Response::text(t) Response::html(h) Response::csv(filename, rows) Response::file(name, type, data)
-  Response::redirect(path); throw RpcError(message, status = 400)
+  Response::redirect(path); throw RpcError(message, status = 400); throw Invalid(errors): 422 with what Validator::check found
 - Db::query(sql, {values}) Db::one Db::scalarInt Db::exec (rows changed) Db::execScript(sql) Db::lastId() Db::transaction(f)
   Db::begin() Db::commit() Db::rollback() Db::csvFromQuery; Db::query<Tea>(...) is std::vector<Tea>, Db::one<Tea>(...) std::optional
 - Model::create(schema, values) Model::update(schema, id, values) Model::find(schema, id) Model::all(schema) Model::remove(schema, id)
@@ -94,6 +98,8 @@ lyn::Json, or nothing. Endpoints take `const lyn::Request& request` or nothing, 
 - Validator::check(values, rules): {field: [messages]}, empty when all is well; rules "required|min:3|max:40|email|url|numeric|integer|in:a,b"
 - Json::object({{"a", 1}}) Json::array({1, 2}) Json::parse(text) (std::optional) v.stringify() v.str(name) v.integer(name) v.num(name)
   v.flag(name) v.get(name) v.has(name) v.set(name, x) v.push(x) v[0] v.size() v.asStr() v.asInt() v.isNull(); fromJson<T>(v) toJson(x)
+- Admin::group(name, icon, order, description) Admin::add({.id = "x", .title = "X", .group = "G", .type = "action",
+  .params = "name, dry_run:bool", .run = [](const lyn::Json& args) { return ...; }}): the Admin Console, in an @Init function
 - Env::get(name) Env::isProd() Outbound::allowed(url) Crypto::sha256 Crypto::hmacSha256 Crypto::randomHex Crypto::same
   Token::sign Token::verify Service::sign Service::verify(secret, request) Pkce::generate Pkce::verify
 - Also in the browser: Date::today() Date::addDays(date, n) Date::weekday Date::monday Date::iso Date::now Date::nowMs

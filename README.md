@@ -41,7 +41,7 @@ make                              # bin/lyncpp
 ```
 
 `lyncpp check my-app` reports mistakes with file and line. `make test` runs all tests; it needs Node 22 or later, and Chrome for
-the browser tests.
+the browser tests. `make coverage` runs them once more and shows which lines they reach; it needs clang.
 
 ## Demos
 
@@ -56,7 +56,8 @@ They have made-up people with known passwords: don't put them on the internet wi
 
 ## More
 
-[**All guides**](docs/README.md): [Getting started](docs/getting-started.md) · [Pages](docs/pages.md) ·
+[**All guides**](docs/README.md): [Getting started](docs/getting-started.md) ·
+[Project structure](docs/project-structure.md) · [Pages](docs/pages.md) ·
 [Components](docs/components.md) · [Forms](docs/forms.md) · [Server functions](docs/server-functions.md) ·
 [Database](docs/database.md) · [Signing in](docs/auth.md) · [Jobs](docs/queue-and-schedule.md) ·
 [Every call](docs/reference.md) · [Running it for visitors](docs/deploying.md) ·

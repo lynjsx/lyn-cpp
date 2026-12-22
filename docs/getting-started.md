@@ -23,15 +23,18 @@ one file and needs nothing else from this folder. Apps are compiled with the sam
 
 | | |
 |---|---|
-| `lyn.json` | name, `database` (a file, or `:memory:`), `port`, `auth.table` |
+| `lyn.json` | name, folders, `database` (a file, or `:memory:`), `port`, `auth.table` |
 | `.env` | secrets and settings, see [Security](security.md) |
 | `public/` | files served as they are |
+| `database/` | the database, and `migrations/` |
 | `ui/pages/Index.lyncpp` | `/` |
 | `ui/pages/About.lyncpp` | `/about` |
 | `ui/pages/Layout.lyncpp` | goes around every page, which stands at `{children}` |
 | `ui/pages/NotFound.lyncpp` | the 404 page |
 | `ui/**/*.lyncpp` | components and server functions |
-| `bootstrap.cpp`, `src/**/*.cpp`, `*.hpp` | ordinary C++, compiled with the app |
+| `app/boot.cpp`, `app/**/*.cpp`, `*.hpp` | ordinary C++, compiled with the app; `lyn_app_bootstrap` runs at the start |
+
+Every Lyn port has this layout: see [Project structure](project-structure.md).
 
 ## A page with data
 

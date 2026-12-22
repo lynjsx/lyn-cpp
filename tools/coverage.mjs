@@ -7,7 +7,7 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..'), COV = path.join(ROOT, 'build/cov');
 /** What Studio, the Admin Console and the project layout are made of */
-const TOOLS = ['lyn_admin.c', 'lyn_admin_rbac.c', 'lyn_devtools.c', 'lyn_project.c', 'lyn_studio.c', 'lyn_studio_ui.c'];
+const TOOLS = ['lyn_admin.c', 'lyn_admin_rbac.c', 'lyn_devtools.c', 'lyn_project.c', 'lyn_studio.c', 'lyn_studio_ui.c', 'lynpp_graph.cpp'];
 /** The least of all lines, in percent; a little below what the tests reach. Raise them, don't lower them. */
 const MIN = { all: Number(process.env.COV_MIN ?? 0), tools: Number(process.env.COV_MIN_TOOLS ?? 0) };
 
@@ -19,13 +19,13 @@ const llvm = (tool, args) => {
 };
 const raw = fs.readdirSync(path.join(COV, 'raw')).filter(f => f.endsWith('.profraw')).map(f => path.join(COV, 'raw', f));
 llvm('llvm-profdata', ['merge', '-sparse', ...raw, '-o', path.join(COV, 'all.profdata')]);
-const programs = ['lync', 'lyn_core_test', 'lyn_compiler_test', 'lyn_broken_test'].map(f => path.join(COV, f)).filter(f => fs.existsSync(f));
+const programs = ['lyncpp', 'lyn_core_test', 'lyn_compiler_test', 'lyn_api_test', 'lyn_broken_test'].map(f => path.join(COV, f)).filter(f => fs.existsSync(f));
 const from = [programs[0], ...programs.slice(1).flatMap(p => ['-object', p]), `-instr-profile=${path.join(COV, 'all.profdata')}`];
 const { files } = JSON.parse(llvm('llvm-cov', ['export', '-summary-only', ...from])).data[0];
 const sum = { all: [0, 0], tools: [0, 0] }, rows = [];
 for (const f of files) {
   const name = path.relative(path.join(ROOT, 'src'), f.filename), { count, covered } = f.summary.lines;
-  if (name.startsWith('..') || !count) continue; // the tests themselves, and the files that are packed into lync
+  if (name.startsWith('..') || !count) continue; // the tests themselves, and the files that are packed into lyncpp
   rows.push([name, covered, count]);
   for (const k of TOOLS.includes(name) ? ['all', 'tools'] : ['all']) { sum[k][0] += covered; sum[k][1] += count; }
 }

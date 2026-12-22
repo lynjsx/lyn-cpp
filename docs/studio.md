@@ -1,28 +1,64 @@
 # Studio
 
-`/_lyn/studio`, while developing:
+`/_lyn/studio`, while developing. It looks the same in every Lyn port:
 
 | | |
 |---|---|
 | Overview | what the app has, and its `.env` settings with the middle of secrets hidden |
-| Routes | pages, endpoints and server functions, and a place to call them |
-| Components | the [component graph](#components): props, what renders what, and who reads or changes each context |
-| Auth | act as another account; who may do what |
-| Database | tables, read-only SQL with the result as a table, [migrations](database.md#changing-a-table-later), the queue |
-| UI | add a [ready-made component](ui-components.md), or make a page for a table |
+| Routes & RPC | pages, endpoints and server functions, and a place to call them |
+| Components | [the component graph](#the-component-graph): props, what renders what, and who reads or writes each context |
+| Auth & Middleware | act as another account; which guards stand before each address |
+| Database | tables, a SQL runner, [migrations](database.md#changing-a-table-later), the queue, the cache |
+| UI & Generator | add a [ready-made component](ui-components.md) or one that others share, make a page for a table, save a component as a file for another app |
 | Profiler | the last requests, with their queries |
+| Diagnostics | what `lyncpp check` finds, now |
 
-It is for a browser on this computer that asks for `localhost` or `127.0.0.1`. It is off in production, behind a proxy, and
-for requests from another site.
+## Who can open it
+
+A browser on this computer that asks for `localhost`, a name that ends in `.localhost`, or an IP address. Other names are
+allowed in `.env`: `LYN_STUDIO_HOSTS=shop.test`. It is off in production, for requests from another site, and for those that a
+proxy or a tunnel passes on: a header such as `X-Forwarded-For`, `Forwarded`, `Via` or `CF-Connecting-IP` is enough, whatever it
+says. A tunnel that passes on the bare connection (`ssh -R`, `ngrok tcp`) looks like a browser on this computer, and so does a web
+server in front that adds no such header and asks for `127.0.0.1` itself, as nginx does unless told otherwise. Don't point a tunnel
+at the development server; a web server in front keeps the name (`proxy_set_header Host $host`, `ProxyPreserveHost On`) and adds
+`X-Forwarded-For`.
+
+What changes something also needs the header `X-Lyn-Studio: 1`, which only Studio's own page can send.
+
+## Secrets
 
 A setting whose name has `secret`, `pass`, `token`, `key`, `private`, `credential` or `auth` in it shows only its ends
 (`sk_l••••••••3f9a`; under 8 characters, nothing of it). **Unmask** shows the whole value and **Copy** copies it: both ask
-`POST /_lyn/studio/api/env/reveal`, which only Studio's own page can call (the `X-Lyn-Studio: 1` header, from this site),
-and which gives only what the `.env` file sets, not the process environment.
+`POST /_lyn/studio/api/env/reveal`, which gives only what the `.env` file sets, not the process environment.
+
+A column that is called a password, a token, a secret or an API key shows `[hidden]` instead of its value, in the tables and in the
+SQL runner. The profiler hides passwords, tokens and cookies, also in addresses, and the values of queries that write them. The
+cache tab lists keys, never values.
+
+## SQL
 
 The SQL runner shows the rows it gets as a table, one column per field, the first 200 of them; **JSON** shows what the
-server sent.
-## Components
+server sent. Bytes that are no text show as `binary, 3 bytes: 0xff00fe`. It runs one `SELECT` that reads, for ten seconds at
+most. For anything else, switch on **Allow write queries**; the sessions stay out of reach.
+
+## A page for a table
+
+The generator writes a page with a table's rows, a form that adds one and **Delete** on each, into the pages folder. `Category`
+finds the table `category` or `categories`, whatever its case, and leaves it as it is. When there is none, it also writes a
+migration that makes `categories`: run it in the Migrations tab. The page is your own file then.
+
+A table without a primary key works, too: its rows go by the number SQLite gives them. One that is `WITHOUT ROWID` needs a primary
+key of one column.
+
+## Components of others
+
+**Online Explorer** lists the components of a GitHub repository, `lynjsx/cpp-components` unless you name another, shows their code
+and their demo, and copies one into `ui/components`. Both are C++ of somebody else that runs on your computer, the demo as soon as
+you open it: read the code first. A demo runs in a process of its own, without the settings of your app and with an empty home
+folder; it can still read what your account can. It is stopped after ten seconds, or when it prints more than 4 MB or takes more
+than 512 MB of memory. Its page is shown in a frame with an origin of its own, where its scripts reach neither Studio nor the app.
+
+## The component graph
 
 The Components tab draws every component of the app as a box: pages (with their address), the layout and the other
 components, in columns from the pages to what they render.

@@ -12,7 +12,8 @@ APP_KEY=the-64-characters-of-openssl-rand-hex-32
 TRUSTED_PROXIES=127.0.0.1
 ```
 
-**Without `LYN_ENV=production` it runs in development**, with Studio, and the Admin Console open to this computer.
+**Without `LYN_ENV=production` it runs in development**, with Studio, and the [Admin Console](admin.md#who-gets-in) of an app without
+accounts is open to this computer.
 
 ## 2. Look first
 
@@ -40,7 +41,7 @@ Restart=always
 WantedBy=multi-user.target
 ```
 
-The account must be able to write to `/srv/shop/data` and `/srv/shop/.lyn-cache`.
+The account must be able to write to `/srv/shop/database`, `/srv/shop/storage` and `/srv/shop/.lyn-cache`.
 
 When the app crashes, the server starts it again, and visitors wait a moment.
 
@@ -76,15 +77,18 @@ cd /srv/shop && git pull && lyncpp check . && lyncpp migrate . && sudo systemctl
 
 In production changed files don't restart the app.
 
+An app that moves to the [standard layout](project-structure.md) has its database and `storage/` moved on the server as well: see
+[Changes for existing apps](upgrading.md#after-020).
+
 ## Copies
 
 The database is one file. Copy it with SQLite, which is safe while the app runs:
 
 ```bash
-sqlite3 /srv/shop/data/shop.sqlite ".backup /srv/backup/shop.sqlite"
+sqlite3 /srv/shop/database/app.sqlite ".backup /srv/backup/shop.sqlite"
 ```
 
-Copy `data/storage` too.
+Copy `storage/` too.
 
 ## Is it up?
 

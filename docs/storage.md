@@ -1,6 +1,6 @@
 # Files
 
-Files that the app writes are in `data/storage`, where no address leads. A signed address lets somebody fetch one:
+Files that the app writes are in `storage/`, where no address leads. A signed address lets somebody fetch one:
 
 ```cpp
 // @Endpoint("POST", "/api/teas/export")

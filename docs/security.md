@@ -42,7 +42,7 @@ An exception never stops the server. Visitors see the text of a `lyn::RpcError`;
 Name the table in `lyn.json`:
 
 ```json
-{ "name": "Shop", "database": "data/shop.sqlite", "auth": { "table": "users" } }
+{ "name": "Shop", "database": "database/app.sqlite", "auth": { "table": "users" } }
 ```
 
 Then every request looks the account up again: a deleted account is signed out, a changed role counts at once, and a changed

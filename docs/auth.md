@@ -5,7 +5,7 @@
 Name it in `lyn.json`, so that every request looks the account up again:
 
 ```json
-{ "name": "Club", "database": "data/club.sqlite", "auth": { "table": "users" } }
+{ "name": "Club", "database": "database/app.sqlite", "auth": { "table": "users" } }
 ```
 
 ```cpp

@@ -34,5 +34,5 @@ lyn::Json api_my_cart() {
 | `CACHE_DRIVER` | |
 |---|---|
 | `memory` | in the server; the default, gone after a restart |
-| `file` | `data/cache` |
-| `redis` | `REDIS_HOST` and `REDIS_PORT`; several servers share it |
+| `file` | `.lyn-cache/data` |
+| `redis` | `REDIS_HOST` and `REDIS_PORT`; several servers share it. The keys begin with `lyn:cache:` |
