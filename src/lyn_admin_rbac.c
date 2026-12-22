@@ -122,7 +122,6 @@ static LynVal *permission_json(const char *key, const char *label, const char *c
     lyn_obj_set_str(p, "category", category && *category && lyn_strcasecmp(category, "general") != 0 ? category : c);
     lyn_obj_set_str(p, "description", description ? description : "");
     lyn_obj_set_bool(p, "isCustom", custom);
-    lyn_obj_set_bool(p, "custom", custom);
     lyn_obj_set(p, "sources", lyn_arr());
     return p;
 }
@@ -191,10 +190,11 @@ static LynVal *permissions(LynApp *app) {
  * Roles and groups
  * ========================================================================= */
 
-/* [{id, slug, name, description, permissions, denied, permissionCount, groupIds, groupCount}]; id is the row's number */
+/* [{id, slug, name, description, isSystem, permissions, denied, permissionCount, groupIds, groupCount}]; id is the row's
+ * number, isSystem: code defines it. "denied" is for this file, see shown() */
 static LynVal *roles(LynDb *db) {
     LynVal *out = lyn_arr();
-    LynVal *r = rows(db, "SELECT rowid AS id, name, label, description FROM lyn_roles ORDER BY name", "");
+    LynVal *r = rows(db, "SELECT rowid AS id, name, label, description, system FROM lyn_roles ORDER BY name", "");
     LynVal *p = rows(db, "SELECT role_name, permission_name, effect FROM lyn_role_permissions ORDER BY permission_name", "");
     LynVal *g = rows(db, "SELECT role_name, group_id FROM lyn_rbac_group_roles ORDER BY group_id", "");
     for (size_t i = 0; i < lyn_arr_len(r); i++) {
@@ -214,6 +214,7 @@ static LynVal *roles(LynDb *db) {
         lyn_obj_set_str(o, "slug", slug);
         lyn_obj_set_str(o, "name", *label ? label : name);
         lyn_obj_set_str(o, "description", lyn_obj_get_str(x, "description", ""));
+        lyn_obj_set_bool(o, "isSystem", lyn_obj_get_int(x, "system", 0) != 0);
         lyn_obj_set_int(o, "permissionCount", (int64_t)lyn_arr_len(allow));
         lyn_obj_set(o, "permissions", allow);
         lyn_obj_set(o, "denied", deny);
@@ -223,6 +224,13 @@ static LynVal *roles(LynDb *db) {
     }
     lyn_free(r); lyn_free(p); lyn_free(g);
     return out;
+}
+
+/* A role as the page gets it: every port sends the same fields */
+static LynVal *shown(const LynVal *role) {
+    LynVal *o = role ? lyn_clone(role) : lyn_null();
+    if (role) lyn_obj_del(o, "denied");
+    return o;
 }
 
 /* What a list of roles gives together: a denial of one takes it from all */
@@ -435,7 +443,8 @@ static void api_permissions(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, Ly
     key_of(given, key);
     LynVal *keys = lyn_arr();
     lyn_arr_push(keys, lyn_str(key));
-    if (!*key || strcmp(key, "*") == 0) {
+    if (del && !*given) lyn_admin_fail(resp, 400, "Permission key is required");
+    else if (!*key || strcmp(key, "*") == 0) {
         snprintf(msg, sizeof(msg), "Invalid permission key '%.190s'. Use lowercase letters, numbers, dots, colons, underscores, or hyphens (e.g. 'tasks.delete').", given);
         lyn_admin_fail(resp, 422, msg);
     } else if (!may_give(app, w, keys, resp)) {
@@ -556,7 +565,7 @@ static void api_roles(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpR
     if (finish(app, ok, resp)) {
         LynVal *now = roles(db);
         const LynVal *r = with_id(now, id);
-        lyn_admin_reply(resp, 200, ok_with("role", r ? lyn_clone(r) : lyn_null()));
+        lyn_admin_reply(resp, 200, ok_with("role", shown(r)));
         lyn_free(now);
     }
 done:
@@ -698,7 +707,7 @@ static void api_inspect(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
             }
         }
         if (!lyn_arr_len(from)) { lyn_free(from); continue; }
-        static const char *const KEEP[] = {"id", "slug", "name", "permissions", "denied", NULL};
+        static const char *const KEEP[] = {"id", "slug", "name", "permissions", NULL};
         LynVal *o = lyn_obj();
         for (int k = 0; KEEP[k]; k++) lyn_obj_set(o, KEEP[k], lyn_clone(lyn_obj_get(r, KEEP[k])));
         lyn_obj_set(o, "sources", from);
@@ -707,8 +716,7 @@ static void api_inspect(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     LynVal *out = ok_with("user", user), *eff = lyn_perms_effective_set(app->perms, id);
     lyn_obj_set(out, "roles", his);
     lyn_obj_set(out, "groups", in);
-    lyn_obj_set(out, "permissions", lyn_clone(eff)); /* (the page reads this name) */
-    lyn_obj_set(out, "effectivePermissions", eff);
+    lyn_obj_set(out, "permissions", eff);
     if (*check) {
         LynVal *c = lyn_obj();
         lyn_obj_set_str(c, "key", check);
@@ -724,7 +732,9 @@ void lyn_admin_rbac(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, const char
     bool db = app->perms && app->perms->db;
     if (strcmp(action, "rbac") == 0) {
         if (!lyn_admin_method(rc, resp, "GET")) return;
-        LynVal *r = db ? roles(app->perms->db) : lyn_arr(), *g = db ? groups(app->perms->db, r) : lyn_arr(), *out = ok_with("dbAvailable", lyn_bool(db));
+        LynVal *all = db ? roles(app->perms->db) : lyn_arr(), *r = lyn_arr(), *g = db ? groups(app->perms->db, all) : lyn_arr(), *out = ok_with("dbAvailable", lyn_bool(db));
+        for (size_t i = 0; i < lyn_arr_len(all); i++) lyn_arr_push(r, shown(lyn_arr_get(all, i)));
+        lyn_free(all);
         lyn_obj_set(out, "permissions", permissions(app));
         lyn_obj_set(out, "roles", r);
         lyn_obj_set(out, "groups", g);

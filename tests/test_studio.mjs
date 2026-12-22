@@ -352,9 +352,9 @@ const drawn = async f => { const r = await get(`ui/remote/demo?file=price/PriceT
 const [es, et] = await drawn('Env');
 check(es === 200 && et.includes('data-secret="none"') && !et.includes('said aloud'), "a demo doesn't get the environment of the app, and what it prints isn't in its page", et.slice(0, 400));
 const [cs, ct] = await drawn('Crash');
-same([cs, ct.split('\n')[0], (await ask(s, '/teas')).status], [422, 'The demo ended before its page was done.', 200], 'one that crashes ends alone');
+same([cs, ct.split('\n')[0], (await ask(s, '/teas')).status], [500, 'The demo ended before its page was done.', 200], 'one that crashes ends alone');
 const [ws, wt] = await drawn('Wrong');
-check(ws === 422 && wt.startsWith("The demo doesn't compile:\n") && wt.includes('h2'), "one with a mistake says which", wt);
+check(ws === 500 && wt.startsWith("The demo doesn't compile:\n") && wt.includes('h2'), "one with a mistake says which", wt);
 const inst = (await post('ui/remote/install', { file: 'price/PriceTag.lyncpp', commit: SHA })).json;
 same([inst.ok, inst.path, inst.namespace, inst.commit, /^[0-9a-f]{64}$/.test(inst.sha256)], [true, 'ui/components/PriceTag.lyncpp', 'app::components', SHA, true], 'installed');
 const lock = JSON.parse(fs.readFileSync(path.join(dir, 'lyn-ui.lock.json')));

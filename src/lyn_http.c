@@ -98,8 +98,8 @@ static bool is_loopback_ip(const char *ip) {
 /* A header in which tunnels and proxies say for whom they ask (X_Forwarded.For counts too: some servers in between read
  * whatever isn't a letter or digit as one and the same). That it is there is enough, whatever is in it. */
 static bool is_forwarding_header(const char *name) {
-    static const char *const H[] = {"forwarded", "via", "x-real-ip", "cf-connecting-ip", "true-client-ip",
-                                    "x-client-ip", "x-cluster-client-ip", "fly-client-ip", NULL};
+    static const char *const H[] = {"forwarded", "via", "x-real-ip", "true-client-ip", "x-client-ip", "x-cluster-client-ip", "fly-client-ip", NULL};
+    static const char *const BEGINS[] = {"x-forwarded", "x-original-", "cf-", NULL}; /* -for, -host, -proto, -port ... */
     char low[32];
     size_t n = 0;
     for (; name[n]; n++) {
@@ -107,7 +107,7 @@ static bool is_forwarding_header(const char *name) {
         low[n] = isalnum((unsigned char)name[n]) ? (char)tolower((unsigned char)name[n]) : '-';
     }
     low[n] = '\0';
-    if (strncmp(low, "x-forwarded", 11) == 0) return true; /* -for, -host, -proto, -port ... */
+    for (int i = 0; BEGINS[i]; i++) if (strncmp(low, BEGINS[i], strlen(BEGINS[i])) == 0) return true;
     for (int i = 0; H[i]; i++) if (strcmp(H[i], low) == 0) return true;
     return false;
 }

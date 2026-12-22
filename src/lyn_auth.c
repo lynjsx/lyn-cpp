@@ -571,6 +571,7 @@ bool lyn_perms_ensure_schema(LynPermissions *p) {
     bool ok = lyn_db_exec_script(p->db, RBAC_SCHEMA_SQL);
     if (ok) { /* what the Access Control tab calls a role or permission, and which ones it made */
         add_column(p->db, "lyn_roles", "label", "TEXT DEFAULT ''");
+        add_column(p->db, "lyn_roles", "system", "INTEGER NOT NULL DEFAULT 0"); /* 1: code defines it */
         add_column(p->db, "lyn_permissions", "label", "TEXT DEFAULT ''");
         add_column(p->db, "lyn_permissions", "custom", "INTEGER DEFAULT 0");
     }
@@ -620,7 +621,7 @@ bool lyn_perms_define_role(LynPermissions *p, const char *role, const char *desc
         lyn_arr_push(a, lyn_str(role));
         lyn_arr_push(a, lyn_str(desc ? desc : ""));
         /* (not INSERT OR REPLACE: the row, and with it the role's number, stays) */
-        lyn_db_exec(p->db, "INSERT INTO lyn_roles (name, description) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET description = excluded.description", a);
+        lyn_db_exec(p->db, "INSERT INTO lyn_roles (name, description, system) VALUES (?, ?, 1) ON CONFLICT(name) DO UPDATE SET description = excluded.description, system = 1", a);
         lyn_free(a);
     } else {
         LynVal *r = lyn_obj_get(p->roles, role);

@@ -453,6 +453,24 @@ static int64_t count_rows(LynApp *app, const char *t) {
     return n;
 }
 
+/* What the page shows of a table's columns */
+static LynVal *columns_of(LynApp *app, const char *t) {
+    LynVal *info = lyn_db_table_info(app->db, t), *cols = lyn_arr();
+    for (size_t i = 0; i < lyn_arr_len(info); i++) {
+        const LynVal *c = lyn_arr_get(info, i), *def = lyn_obj_get(c, "dflt_value");
+        bool pk = lyn_obj_get_int(c, "pk", 0) > 0;
+        LynVal *o = lyn_obj();
+        lyn_obj_set_str(o, "name", lyn_obj_get_str(c, "name", ""));
+        lyn_obj_set_str(o, "type", lyn_obj_get_str(c, "type", ""));
+        lyn_obj_set_bool(o, "nullable", !pk && !lyn_obj_get_int(c, "notnull", 0));
+        lyn_obj_set(o, "default", !def || def->type == LYN_NULL ? lyn_null() : lyn_str(lyn_as_str(def, "")));
+        lyn_obj_set_bool(o, "pk", pk);
+        lyn_arr_push(cols, o);
+    }
+    lyn_free(info);
+    return cols;
+}
+
 static void api_db_tables(LynApp *app, LynHttpResponse *resp) {
     LynVal *o = lyn_obj();
     if (!app->db) {
@@ -469,7 +487,7 @@ static void api_db_tables(LynApp *app, LynHttpResponse *resp) {
         int64_t rows = count_rows(app, t);
         lyn_obj_set(tb, "rows", rows < 0 ? lyn_null() : lyn_int(rows));
         if (rows < 0) lyn_obj_set_str(tb, "error", app->db->last_err); /* the others are shown */
-        lyn_obj_set(tb, "columns", rows < 0 ? lyn_arr() : lyn_db_table_info(app->db, t));
+        lyn_obj_set(tb, "columns", rows < 0 ? lyn_arr() : columns_of(app, t));
         lyn_arr_push(tables, tb);
     }
     lyn_free(names);
@@ -504,7 +522,8 @@ static void api_db_rows(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     lyn_obj_set_int(o, "page", page);
     lyn_obj_set_int(o, "perPage", per);
     lyn_obj_set_int(o, "lastPage", total ? (total + per - 1) / per : 1);
-    lyn_obj_set(o, "columns", lyn_db_table_info(app->db, t));
+    lyn_obj_set_bool(o, "hasMore", page * per < total);
+    lyn_obj_set(o, "columns", columns_of(app, t));
     reply(resp, 200, o);
 }
 
@@ -556,17 +575,11 @@ static const char *migrations_dir(LynApp *app) {
     return app->paths && app->paths->migrations[0] ? app->paths->migrations : "database/migrations";
 }
 
-static void api_migrations(LynApp *app, LynHttpResponse *resp, const char *done_key, LynVal *done) {
-    LynVal *o = done_key ? ok_obj() : lyn_obj();
-    if (!app->db) {
-        lyn_obj_set_bool(o, "connected", false);
-        lyn_obj_set(o, "migrations", lyn_arr());
-    } else {
-        if (done_key) lyn_obj_set(o, done_key, done);
-        else lyn_obj_set_bool(o, "connected", true);
-        lyn_obj_set_str(o, "directory", migrations_dir(app));
-        lyn_obj_set(o, "migrations", lyn_migrate_dir_status(app->db, migrations_dir(app)));
-    }
+static void api_migrations(LynApp *app, LynHttpResponse *resp) {
+    LynVal *o = lyn_obj();
+    lyn_obj_set_bool(o, "connected", app->db != NULL);
+    if (app->db) lyn_obj_set_str(o, "directory", migrations_dir(app));
+    lyn_obj_set(o, "migrations", app->db ? lyn_migrate_dir_status(app->db, migrations_dir(app)) : lyn_arr());
     reply(resp, 200, o);
 }
 
@@ -574,7 +587,10 @@ static void api_migrate(LynApp *app, LynHttpResponse *resp, bool back) {
     if (!app->db) { fail(resp, 400, "Database is not connected"); return; }
     LynVal *done = lyn_migrate_dir(app->db, migrations_dir(app), back);
     if (!done) { fail(resp, 500, app->db->last_err); return; }
-    api_migrations(app, resp, back ? "rolledBack" : "applied", done);
+    LynVal *o = ok_obj();
+    lyn_obj_set(o, back ? "rolledBack" : "applied", done);
+    lyn_obj_set(o, "migrations", lyn_migrate_dir_status(app->db, migrations_dir(app)));
+    reply(resp, 200, o);
 }
 
 /* =========================================================================
@@ -840,7 +856,7 @@ bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     else if (IS("db/tables")) api_db_tables(app, resp);
     else if (IS("db/rows")) api_db_rows(app, rc, resp);
     else if (IS("db/query")) { if (mutation(rc, resp)) api_db_query(app, rc, resp); }
-    else if (IS("migrations")) api_migrations(app, resp, NULL, NULL);
+    else if (IS("migrations")) api_migrations(app, resp);
     else if (IS("migrations/run")) { if (mutation(rc, resp)) api_migrate(app, resp, false); }
     else if (IS("migrations/rollback")) { if (mutation(rc, resp)) api_migrate(app, resp, true); }
     else if (IS("queue")) api_queue(app, resp);
