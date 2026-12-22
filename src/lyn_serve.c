@@ -8,6 +8,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_serve.h"
 #include "lyn_core.h"
+#include "lyn_devtools.h"
 #include "lyn_project.h"
 #include "lyn_worker.h"
 
@@ -134,6 +135,7 @@ static int worker(const char *dir, int listen_fd, int ready, int alive, bool aga
         if (now != seen && now == last) { code = EXIT_RELOAD; break; }
         last = now;
     }
+    lyn_studio_stop();
     lyn_worker_stop(jobs);
     lyn_server_stop(srv);
     lyn_rt_lock(); /* nothing runs any more when the database closes */

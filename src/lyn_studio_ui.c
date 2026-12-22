@@ -861,6 +861,37 @@ static void api_crud(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
  * The Online Explorer: components in a GitHub repository (registry.json, or the folders of its tree)
  * ========================================================================= */
 
+/* The programs this server waits for here, curl and demos: they are stopped when it stops. The app answers other
+ * requests meanwhile, so none of them runs under lyn_rt_lock. */
+static pthread_mutex_t g_away_mu = PTHREAD_MUTEX_INITIALIZER;
+static pid_t g_away[128]; /* as kill() takes them: a process, or -its group */
+static bool g_away_over;
+
+/* false: don't wait for it, the server stops (or has too many) */
+static bool away(pid_t whom) {
+    bool ok = false;
+    pthread_mutex_lock(&g_away_mu);
+    for (size_t i = 0; !g_away_over && !ok && i < sizeof(g_away) / sizeof(*g_away); i++) if (!g_away[i]) { g_away[i] = whom; ok = true; }
+    pthread_mutex_unlock(&g_away_mu);
+    return ok;
+}
+
+/* Before it is waited for: after that its number may be another program's */
+static bool back(pid_t whom) {
+    pthread_mutex_lock(&g_away_mu);
+    for (size_t i = 0; i < sizeof(g_away) / sizeof(*g_away); i++) if (g_away[i] == whom) g_away[i] = 0;
+    bool over = g_away_over;
+    pthread_mutex_unlock(&g_away_mu);
+    return !over;
+}
+
+void lyn_studio_stop(void) {
+    pthread_mutex_lock(&g_away_mu);
+    g_away_over = true;
+    for (size_t i = 0; i < sizeof(g_away) / sizeof(*g_away); i++) if (g_away[i]) kill(g_away[i], SIGKILL);
+    pthread_mutex_unlock(&g_away_mu);
+}
+
 /* GET url with curl (https only, no redirects: a file and its commit come from GitHub itself or not at all); the
  * HTTP status, 0 when there was no answer */
 static int curl_fetch(const char *url, LynBuf *out) {
@@ -870,8 +901,7 @@ static int curl_fetch(const char *url, LynBuf *out) {
     if (pid < 0) { close(fd[0]); close(fd[1]); return 0; }
     if (pid == 0) {
         dup2(fd[1], 1);
-        close(fd[0]);
-        close(fd[1]);
+        for (int i = 3; i < 1024; i++) close(i); /* also what others wait at the end of */
         int null = open("/dev/null", O_WRONLY);
         if (null >= 0) dup2(null, 2);
         char maxsize[32];
@@ -884,8 +914,8 @@ static int curl_fetch(const char *url, LynBuf *out) {
     }
     close(fd[1]);
     char buf[16384];
-    bool too_big = false;
-    for (;;) {
+    bool too_big = !away(pid);
+    while (!too_big) {
         ssize_t n = read(fd[0], buf, sizeof(buf));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
@@ -894,6 +924,7 @@ static int curl_fetch(const char *url, LynBuf *out) {
     }
     close(fd[0]);
     if (too_big) kill(pid, SIGKILL);
+    back(pid);
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
     if (too_big || !out->data) return 0;
@@ -906,14 +937,17 @@ static int curl_fetch(const char *url, LynBuf *out) {
     return code;
 }
 
+/* GitHub may take its time (3 times 8 seconds): the app answers others until it is there */
 static int fetch(const char *url, LynBuf *out) {
     int code = 0;
+    lyn_rt_unlock();
     for (int attempt = 1; attempt <= 3; attempt++) {
         lynbuf_clear(out);
         code = curl_fetch(url, out);
         if (code != 0 && code != 502 && code != 503 && code != 504) break;
         if (attempt < 3) { struct timespec t = {0, 150000000L * attempt}; nanosleep(&t, NULL); }
     }
+    lyn_rt_lock();
     return code;
 }
 
@@ -1513,8 +1547,8 @@ static void api_remote_install(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp
 /* ---- A demo runs in a process of its own: when it crashes or never ends, the app goes on, and it gets neither the
  * app's memory nor what is set in its environment. (It still is a program of this account.) ---- */
 
-enum { DEMO_BROKEN = 3, DEMO_SLOW = 200, DEMO_ENDED = 201, DEMO_LARGE = 202, DEMO_HEAVY = 203 };
-enum { DEMO_SECONDS = 40, DEMO_RUNS = 10, DEMO_MAX = 4 * 1024 * 1024, DEMO_MAX_FILE = 64 * 1024 * 1024, DEMO_MAX_BUILD = 1024 * 1024 * 1024, DEMO_KEPT = 24 * 3600 };
+enum { DEMO_BROKEN = 3, DEMO_SLOW = 200, DEMO_ENDED = 201, DEMO_LARGE = 202, DEMO_HEAVY = 203, DEMO_STOPPED = 204 };
+enum { DEMO_SECONDS = 40, DEMO_RUNS = 10, DEMO_WAITS = 60, DEMO_MAX = 4 * 1024 * 1024, DEMO_MAX_FILE = 64 * 1024 * 1024, DEMO_MAX_BUILD = 1024 * 1024 * 1024, DEMO_KEPT = 24 * 3600 };
 #define DEMO_MEMORY (512LL * 1024 * 1024)
 
 /* lyncpp studio:demo <dir>: prints the page /. Only Studio starts it. */
@@ -1599,6 +1633,12 @@ static void drop_precompiled(const char *dir) {
     closedir(d);
 }
 
+static bool has_ended(pid_t pid) {
+    siginfo_t info;
+    memset(&info, 0, sizeof(info));
+    return waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT) != 0 || info.si_pid == pid;
+}
+
 /* 0 and the page in out, or why not: DEMO_*, or how the program ended; what it said is in says */
 static int run_apart(const char *dir, LynBuf *out, LynBuf *says) {
     static const char *const GIVE[] = {"PATH", "LANG", "LYN_CXX", "SDKROOT", "DEVELOPER_DIR", NULL}; /* what a C++ compiler may need */
@@ -1633,6 +1673,7 @@ static int run_apart(const char *dir, LynBuf *out, LynBuf *says) {
         execve(self, argv, envp);
         _exit(127);
     }
+    if (pid > 0) setpgid(pid, pid); /* (whoever of the two is first) */
     close(o[1]);
     close(e[1]);
     while (n) free(envp[--n]);
@@ -1641,12 +1682,14 @@ static int run_apart(const char *dir, LynBuf *out, LynBuf *says) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     time_t until = now.tv_sec + DEMO_SECONDS;
-    bool stop = pid < 0, large = false, heavy = false;
+    bool large = false, heavy = false, stop = pid < 0 || !away(-pid);
     while (!stop && (fds[0].fd >= 0 || fds[1].fd >= 0)) {
         clock_gettime(CLOCK_MONOTONIC, &now);
         if (now.tv_sec >= until) { stop = true; break; }
         if (memory_of(pid) > DEMO_MEMORY) { stop = heavy = true; break; }
-        if (poll(fds, 2, 100) < 0 && errno != EINTR) break;
+        bool ended = has_ended(pid);
+        int more = poll(fds, 2, ended ? 0 : 100);
+        if ((more < 0 && errno != EINTR) || (ended && more == 0)) break; /* (a program it left behind may still have the pipes) */
         for (int i = 0; i < 2; i++) {
             if (fds[i].fd < 0 || !fds[i].revents) continue;
             char buf[8192];
@@ -1659,17 +1702,16 @@ static int run_apart(const char *dir, LynBuf *out, LynBuf *says) {
     close(e[0]);
     if (pid < 0) return DEMO_ENDED;
     int st = 0;
-    for (int i = 0; !stop && i < 20; i++) { /* its page is out: it ends in a moment */
-        siginfo_t info;
-        memset(&info, 0, sizeof(info));
-        if (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOHANG | WNOWAIT) != 0 || info.si_pid == pid) break;
+    for (int i = 0; !stop && i < 20 && !has_ended(pid); i++) { /* its page is out: it ends in a moment */
         struct timespec t = {0, 50000000L};
         nanosleep(&t, NULL);
     }
     kill(-pid, SIGKILL); /* also what it left behind */
+    bool over = !back(-pid);
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) { }
     lyn_delete_tree(tmp);
     drop_precompiled(dir);
+    if (over) return DEMO_STOPPED;
     if (stop) return heavy ? DEMO_HEAVY : large ? DEMO_LARGE : DEMO_SLOW;
     return WIFEXITED(st) ? WEXITSTATUS(st) : WIFSIGNALED(st) && WTERMSIG(st) == SIGALRM ? DEMO_SLOW : DEMO_ENDED;
 }
@@ -1698,6 +1740,34 @@ static void demo_headers(LynHttpResponse *resp) {
     lyn_obj_set_str(resp->headers, "Cache-Control", "no-store");
 }
 
+/* One demo is made at a time (a C++ compiler takes a gigabyte), and the app answers others meanwhile: whoever waits for a
+ * turn or has it doesn't hold the app's lock. false: no turn within a minute. */
+static pthread_mutex_t g_demo_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_demo_free = PTHREAD_COND_INITIALIZER;
+static bool g_demo_busy;
+
+static bool demo_turn(void) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += DEMO_WAITS;
+    lyn_rt_unlock();
+    pthread_mutex_lock(&g_demo_mu);
+    while (g_demo_busy && pthread_cond_timedwait(&g_demo_free, &g_demo_mu, &until) == 0) { }
+    bool mine = !g_demo_busy;
+    if (mine) g_demo_busy = true;
+    pthread_mutex_unlock(&g_demo_mu);
+    if (!mine) lyn_rt_lock();
+    return mine;
+}
+
+static void demo_done(void) {
+    pthread_mutex_lock(&g_demo_mu);
+    g_demo_busy = false;
+    pthread_cond_signal(&g_demo_free);
+    pthread_mutex_unlock(&g_demo_mu);
+    lyn_rt_lock();
+}
+
 /* The component and its demo page, compiled as an app of their own (in .lyn-cache/studio-demos/) and drawn; the
  * page runs in Studio's frame. */
 static void run_demo(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
@@ -1724,6 +1794,12 @@ static void run_demo(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     snprintf(key, sizeof(key), "%s@%s:%s:%s:%s:%s", repo, branch, file, demo, lyn_obj_get_str(cp, "sha256", ""), lyn_obj_get_str(dp, "sha256", ""));
     lyn_sha256_hex((const uint8_t *)key, strlen(key), hex);
     snprintf(ns, sizeof(ns), "studio_demo_%.12s", hex);
+    if (!demo_turn()) {
+        const char *m = "Other demos are still being made: open this one again in a moment.";
+        lyn_http_resp_set_body(resp, 503, "text/plain; charset=utf-8", m, strlen(m));
+        lyn_free(cp); lyn_free(dp); free(file); free(demo);
+        return;
+    }
     snprintf(dir, sizeof(dir), "%s/studio-demos", app->paths->cache);
     clean_demos(dir, ns);
     snprintf(dir, sizeof(dir), "%s/studio-demos/%s", app->paths->cache, ns);
@@ -1752,14 +1828,16 @@ static void run_demo(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     lyn_free(dp);
     free(file);
     free(demo);
-    if (!ok) { const char *m = "The demo can't be written to the cache folder"; lyn_http_resp_set_body(resp, 500, "text/plain; charset=utf-8", m, strlen(m)); return; }
     LynBuf doc, says;
     lynbuf_init(&doc);
     lynbuf_init(&says);
-    int code = run_apart(dir, &doc, &says);
+    int code = ok ? run_apart(dir, &doc, &says) : 0;
+    demo_done();
+    if (!ok) { const char *m = "The demo can't be written to the cache folder"; lyn_http_resp_set_body(resp, 500, "text/plain; charset=utf-8", m, strlen(m)); return; }
     if (code != 0) {
         const char *why = code == DEMO_BROKEN ? "The demo doesn't compile:\n" : code == DEMO_SLOW ? "The demo took too long: it was stopped.\n" : code == DEMO_LARGE ? "The demo printed more than 4 MB: it was stopped.\n"
-                        : code == DEMO_HEAVY ? "The demo used more than 512 MB of memory: it was stopped.\n" : "The demo ended before its page was done.\n";
+                        : code == DEMO_HEAVY ? "The demo used more than 512 MB of memory: it was stopped.\n"
+                        : code == DEMO_STOPPED ? "The server stopped or started again meanwhile: open the demo again.\n" : "The demo ended before its page was done.\n";
         LynBuf m;
         lynbuf_init(&m);
         lynbuf_puts(&m, why);
@@ -1783,7 +1861,6 @@ static void run_demo(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     lynbuf_free(&out);
 }
 
-/* (One at a time: the app answers one request after the other, lyn_http_handle) */
 static void api_demo(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     demo_headers(resp);
     run_demo(app, rc, resp);

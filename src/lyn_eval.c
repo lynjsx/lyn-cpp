@@ -95,6 +95,12 @@ void lyn_req_init(LynReqCtx *rc, LynApp *app, LynVal *req_obj) {
         if (cval && *cval) lyn_session_load(&rc->session, cval);
     }
     LynVal *su = lyn_session_get(&rc->session, "_user");
+    /* While developing, a session without the mark of lyn_req_login is over: it is of a version whose quick sign-in also
+     * answered a tunnel's visitors, and nothing tells which ones those are */
+    if (su && app && !lyn_env_is_prod(&app->env) && !lyn_session_get(&rc->session, "_lyn_signed")) {
+        lyn_req_logout(rc);
+        su = NULL;
+    }
     if (su && su->type == LYN_OBJ) {
         rc->user = lyn_clone(su);
         refresh_user(rc);
@@ -185,6 +191,7 @@ bool lyn_req_login(LynReqCtx *rc, const LynVal *user) {
         lyn_free(row);
     }
     lyn_session_set(&rc->session, "_user", lyn_clone(u));
+    lyn_session_set(&rc->session, "_lyn_signed", lyn_bool(true)); /* (see lyn_req_init) */
     lyn_free(rc->user);
     rc->user = u;
     return true;
@@ -193,6 +200,7 @@ bool lyn_req_login(LynReqCtx *rc, const LynVal *user) {
 void lyn_req_logout(LynReqCtx *rc) {
     lyn_session_del(&rc->session, "_user");
     lyn_session_del(&rc->session, "_pwm");
+    lyn_session_del(&rc->session, "_lyn_signed");
     lyn_session_del(&rc->session, "_lyn_admin_pwm");
     lyn_session_del(&rc->session, "_lyn_admin_quick");
     lyn_session_regenerate(&rc->session);

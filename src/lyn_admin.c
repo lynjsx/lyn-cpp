@@ -310,6 +310,8 @@ static void serve_page(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
     LynVal *login = lyn_obj();
     lyn_obj_set(login, "studioUrl", w->dev ? lyn_str("/_lyn/studio") : lyn_null());
     lyn_obj_set(login, "devAccounts", dev_accounts(app, w));
+    char table[97];
+    if (lyn_quick_sign_in_elsewhere(app, rc->req) && lyn_app_accounts_table(app, table)) lyn_obj_set_bool(login, "openAtLocalhost", true);
     char *t = lyn_html_escape(title), *lj = lyn_script_json(login), *r = lyn_html_escape(reason ? reason : "");
     lyn_free(login);
     /* the last of each page isn't in the others, and then nothing is put in for it */
@@ -1162,9 +1164,14 @@ static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *r
 
     /* 1. Host, against DNS rebinding; 2. while developing this computer only, not through a proxy or from another site */
     if (!host_ok(app, rc, token, resp)) return;
-    w->dev = !prod && lyn_http_is_this_computer(rc->req);
+    char why[360], no[480];
+    w->dev = lyn_visitor_is_local(rc->req, why, sizeof(why)) && !prod;
     if (!w->guarded) {
-        if (!w->dev) { lyn_admin_fail(resp, 403, "Lyn Admin is restricted to localhost while developing, until LYN_ADMIN_PASSWORD is set"); return; }
+        if (!w->dev) {
+            snprintf(no, sizeof(no), "Lyn Admin is restricted to localhost while developing, until LYN_ADMIN_PASSWORD is set%s", why);
+            lyn_admin_fail(resp, 403, no);
+            return;
+        }
         if (lyn_http_is_cross_site(rc->req)) {
             lyn_admin_fail(resp, 403, "Lyn dev tools do not answer requests from other sites. Open the URL directly.");
             return;
@@ -1206,11 +1213,6 @@ static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *r
         else if (!backend) serve_page(app, rc, w, resp, 403, "admin-forbidden.html", NO_BACKEND);
         else if (member) serve_page(app, rc, w, resp, 403, "admin-forbidden.html", "The account you are signed in with is no administrator's.");
         else serve_page(app, rc, w, resp, 200, "admin-login.html", NULL);
-        return;
-    }
-    /* nothing asks who it is: then only the developer, who asks for this computer by its own name */
-    if (!w->user && !lyn_quick_sign_in(app, rc->req)) {
-        lyn_admin_fail(resp, 403, "This app has no accounts and no LYN_ADMIN_PASSWORD, so Lyn Admin only opens at localhost, 127.0.0.1 or [::1], without a proxy or a tunnel in between");
         return;
     }
     w->unlimited = !w->account || admin_role(lyn_obj_get_str(w->account, "role", "")) || account_can(app, w->account, "*");

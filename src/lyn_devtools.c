@@ -333,7 +333,7 @@ char *lyn_script_json(const LynVal *v) {
 void lyn_host_name(const char *host, char *out, size_t cap) {
     size_t w = 0;
     out[0] = '\0';
-    if (!host) return;
+    if (!host || strlen(host) >= cap) return; /* no name is that long, and a piece of it is another name */
     while (*host == ' ') host++;
     if (*host == '[') {
         const char *close = strchr(host, ']');
@@ -357,14 +357,18 @@ bool lyn_host_is_local_name(const char *name) {
     return inet_pton(AF_INET, name, buf) == 1 || inet_pton(AF_INET6, name, buf) == 1;
 }
 
+/* 127.0.0.0/8, ::1 or ::ffff:127.0.0.1, however they are written */
+static bool is_loopback_address(const char *a) {
+    static const unsigned char LOOP[16] = {[15] = 1}, MAPPED[12] = {[10] = 0xFF, [11] = 0xFF};
+    unsigned char b4[4], b6[16];
+    if (inet_pton(AF_INET, a, b4) == 1) return b4[0] == 127;
+    if (strchr(a, '%') || inet_pton(AF_INET6, a, b6) != 1) return false; /* (macOS also reads "::1%en0") */
+    return memcmp(b6, LOOP, 16) == 0 || (memcmp(b6, MAPPED, 12) == 0 && b6[12] == 127);
+}
+
 bool lyn_host_is_this_computer(const char *name) {
     size_t n = strlen(name);
-    unsigned char b4[4], b6[16];
-    if (strcmp(name, "localhost") == 0 || (n > 10 && strcmp(name + n - 10, ".localhost") == 0)) return true;
-    if (inet_pton(AF_INET, name, b4) == 1) return b4[0] == 127;
-    if (inet_pton(AF_INET6, name, b6) != 1) return false;
-    static const unsigned char LOOP[16] = {[15] = 1}, MAPPED[12] = {[10] = 0xFF, [11] = 0xFF};
-    return memcmp(b6, LOOP, 16) == 0 || (memcmp(b6, MAPPED, 12) == 0 && b6[12] == 127);
+    return strcmp(name, "localhost") == 0 || (n > 10 && strcmp(name + n - 10, ".localhost") == 0) || is_loopback_address(name);
 }
 
 bool lyn_host_in_env_list(const LynApp *app, const char *env_key, const char *name) {
@@ -384,6 +388,141 @@ bool lyn_host_in_env_list(const LynApp *app, const char *env_key, const char *na
         p += n;
     }
     return false;
+}
+
+bool lyn_host_asked_is_this_computer(const LynVal *req) {
+    const char *host = lyn_http_header(lyn_obj_get(req, "headers"), "Host");
+    char name[256];
+    if (!host || !host[strspn(host, " \t")]) return true;
+    lyn_host_name(host, name, sizeof(name));
+    return lyn_host_is_this_computer(name);
+}
+
+/* p..e without the characters of cut around it */
+static void trim_to(const char **p, const char **e, const char *cut) {
+    while (*p < *e && strchr(cut, **p)) (*p)++;
+    while (*e > *p && strchr(cut, (*e)[-1])) (*e)--;
+}
+
+static bool is_loopback(const char *p, const char *e) {
+    char a[64];
+    trim_to(&p, &e, " \t");
+    size_t n = (size_t)(e - p);
+    if (n >= sizeof(a)) return false;
+    for (size_t i = 0; i < n; i++) a[i] = (char)tolower((unsigned char)p[i]);
+    a[n] = '\0';
+    return strcmp(a, "localhost") == 0 || is_loopback_address(a);
+}
+
+/* ":4711", or nothing */
+static bool is_port_or_nothing(const char *p, const char *e) {
+    if (p == e) return true;
+    if (*p++ != ':' || p == e) return false;
+    while (p < e && isdigit((unsigned char)*p)) p++;
+    return p == e;
+}
+
+/* One place the request came through: an address, 192.0.2.1:4711 or [2001:db8::1]:4711. Whatever else it says
+ * ("unknown", "_hidden", an address and more) is another computer: a quote that the visitor left open can swallow what
+ * the proxy added after it. */
+static bool hop_is_remote(const char *p, const char *e) {
+    trim_to(&p, &e, " \t\"");
+    if (p == e) return false;
+    const char *from = p, *to = e, *rest = NULL;
+    if (*p == '[') {
+        to = memchr(p, ']', (size_t)(e - p));
+        from = p + 1;
+        rest = to ? to + 1 : NULL;
+    } else rest = to = memchr(p, ':', (size_t)(e - p));
+    if (!rest || !is_port_or_nothing(rest, e)) { from = p; to = e; } /* ::1 as it is, or no address at all */
+    return !is_loopback(from, to);
+}
+
+static bool any_hop_is_remote(const char *v) {
+    for (;; v++) {
+        size_t n = strcspn(v, ",");
+        if (hop_is_remote(v, v + n)) return true;
+        v += n;
+        if (!*v) return false;
+    }
+}
+
+static const char *skip_space(const char *p) {
+    while (isspace((unsigned char)*p)) p++;
+    return p;
+}
+
+/* The for= of a Forwarded header (RFC 7239), wherever one may begin: also in what an open quote would take in */
+static bool forwarded_is_remote(const char *v) {
+    for (const char *p = v; *p;) {
+        const char *q = skip_space(p == v && *p != ',' && *p != ';' ? p : p + 1);
+        bool begins = p == v || *p == ',' || *p == ';';
+        if (!begins || lyn_strncasecmp(q, "for", 3) != 0 || *(q = skip_space(q + 3)) != '=') { p++; continue; }
+        q = skip_space(q + 1);
+        const char *end = *q == '"' ? strchr(q + 1, '"') : NULL;
+        if (end) end++;
+        else for (end = q; *end && *end != ';' && *end != ',' && !isspace((unsigned char)*end);) end++;
+        if (hop_is_remote(q, end)) return true;
+        p = end;
+    }
+    return false;
+}
+
+/* X-Forwarded-Host: a tunnel that asks for localhost names here what the visitor asked for */
+static bool names_another_host(const char *v, const char *host) {
+    char own[256], item[256], name[256];
+    lyn_host_name(host, own, sizeof(own));
+    for (;; v++) {
+        size_t n = strcspn(v, ",");
+        const char *p = v, *e = v + n;
+        trim_to(&p, &e, " \t\"");
+        if (p < e) {
+            if ((size_t)(e - p) >= sizeof(item)) return true;
+            memcpy(item, p, (size_t)(e - p));
+            item[e - p] = '\0';
+            lyn_host_name(item, name, sizeof(name));
+            if (!lyn_host_is_this_computer(name) && (!*name || strcmp(name, own) != 0)) return true;
+        }
+        v += n;
+        if (!*v) return false;
+    }
+}
+
+/* The header says that the request was made for someone elsewhere. low is its name in lower case, with '-' for whatever
+ * isn't a letter or digit: some servers in between read X_Forwarded.For as X-Forwarded-For. */
+static bool header_is_remote(const char *name, const char *low, const char *value, const char *host) {
+    static const char *const ADDRESS[] = {"x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-client-ip",
+                                          "x-cluster-client-ip", "fly-client-ip"};
+    if (name[strcspn(name, " \t\r\n\v\f")]) return true; /* no header has such a name: two lines that became one */
+    size_t n = strlen(low);
+    for (size_t i = 0; i < sizeof(ADDRESS) / sizeof(*ADDRESS); i++) {
+        size_t k = strlen(ADDRESS[i]); /* (also at the end of a longer name: some servers join a line without a ':' to the next one) */
+        if (n >= k && strcmp(low + n - k, ADDRESS[i]) == 0) return any_hop_is_remote(value);
+    }
+    if (strcmp(low, "forwarded") == 0) return forwarded_is_remote(value);
+    return strcmp(low, "x-forwarded-host") == 0 && names_another_host(value, host);
+}
+
+bool lyn_visitor_is_local(const LynVal *req, char *why, size_t cap) {
+    const LynVal *hdrs = lyn_obj_get(req, "headers");
+    const char *peer = lyn_obj_get_str(req, "peer", lyn_obj_get_str(req, "ip", "")), *host = lyn_http_header(hdrs, "Host");
+    if (why && cap) *why = '\0';
+    for (size_t i = 0; hdrs && hdrs->type == LYN_OBJ && i < hdrs->u.o.len; i++) {
+        const char *name = hdrs->u.o.entries[i].key, *value = lyn_as_str(hdrs->u.o.entries[i].val, "");
+        value += strspn(value, " \t");
+        if (!*value) continue;
+        char *low = lyn_strdup(name);
+        for (char *p = low; *p; p++) *p = isalnum((unsigned char)*p) ? (char)tolower((unsigned char)*p) : '-';
+        bool remote = header_is_remote(name, low, value, host);
+        if (remote && why) {
+            for (char *p = low; *p; p++) if (p == low || p[-1] == '-') *p = (char)toupper((unsigned char)*p);
+            snprintf(why, cap, ". This request is from another computer, or came through a proxy or tunnel (%.60s: %.100s): open it at "
+                               "localhost, on the port `lyncpp serve` shows", low, value);
+        }
+        free(low);
+        if (remote) return false;
+    }
+    return is_loopback(peer, peer + strlen(peer));
 }
 
 /* "http://Host:8080" -> host "host", port 8080 */
@@ -425,15 +564,15 @@ bool lyn_origin_mismatch(const LynVal *req) {
     return strcmp(oh, hh) != 0 || op != hp;
 }
 
-bool lyn_quick_sign_in(const LynApp *app, const LynVal *req) {
-    if (!app || lyn_env_is_prod(&app->env) || *lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD_HASH", "") || *lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD", "")) return false;
-    if (!lyn_http_is_this_computer(req)) return false;
-    const char *host = lyn_http_header(lyn_obj_get(req, "headers"), "Host");
-    if (!host || !*host) return false;
-    char name[256];
-    lyn_host_name(host, name, sizeof(name));
-    return lyn_host_is_this_computer(name);
+/* The developer, and nothing else decides who may come in */
+static bool is_developer(const LynApp *app, const LynVal *req) {
+    return app && !lyn_env_is_prod(&app->env) && !*lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD_HASH", "") &&
+           !*lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD", "") && lyn_visitor_is_local(req, NULL, 0);
 }
+
+bool lyn_quick_sign_in(const LynApp *app, const LynVal *req) { return is_developer(app, req) && lyn_host_asked_is_this_computer(req); }
+
+bool lyn_quick_sign_in_elsewhere(const LynApp *app, const LynVal *req) { return is_developer(app, req) && !lyn_host_asked_is_this_computer(req); }
 
 /* =========================================================================
  * What a call sends

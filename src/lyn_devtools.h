@@ -36,15 +36,28 @@ void lyn_host_name(const char *host, char *out, size_t cap);
 bool lyn_host_is_local_name(const char *name);
 /* localhost, *.localhost, 127.0.0.0/8 or ::1: a name of this computer and no other */
 bool lyn_host_is_this_computer(const char *name);
+/* The request asks for this computer by one of its names, or sends no Host: that is a program here, no browser or tunnel */
+bool lyn_host_asked_is_this_computer(const LynVal *req);
 /* Is name in the comma-separated list of env_key (.env or the process environment)? */
 bool lyn_host_in_env_list(const LynApp *app, const char *env_key, const char *name);
 /* An Origin (other than "null") whose host:port isn't the Host's */
 bool lyn_origin_mismatch(const LynVal *req);
 
+/* Is the visitor at this computer? One rule for everything that only the developer may use: Studio, the Admin Console
+ * without a password, its quick sign-in, live reload, isDev(). A connection from 127.0.0.1 isn't enough: a tunnel or a
+ * proxy on this computer connects from there for a visitor anywhere, and says in a header for whom. So the address that
+ * connected and every address in such a header have to be this computer's. The headers only ever make a visitor less
+ * local, and the client address that TRUSTED_PROXIES makes of them says nothing about who the developer is.
+ * Nothing shows a raw TCP forward (ssh -R, ngrok tcp) or a proxy that sends none of the headers.
+ * why (may be NULL) is for a refusal: "" or ". This request is from another computer, or ... (X-Real-Ip: 9.9.9.9)..." */
+bool lyn_visitor_is_local(const LynVal *req, char *why, size_t cap);
+
 /* The console's sign-in without a password: only for the developer at this computer. In development, without
- * LYN_ADMIN_PASSWORD(_HASH), not through a proxy or a tunnel, and asked for by a name of this computer: one in
- * LYN_ADMIN_HOSTS may be a tunnel's. */
+ * LYN_ADMIN_PASSWORD(_HASH), for a local visitor, and asked for by a name of this computer: one in LYN_ADMIN_HOSTS may
+ * be a tunnel's. */
 bool lyn_quick_sign_in(const LynApp *app, const LynVal *req);
+/* All of that except the name: the developer, who can sign in at localhost */
+bool lyn_quick_sign_in_elsewhere(const LynApp *app, const LynVal *req);
 
 /* What a call to Studio's or the console's API sends has to be a JSON object, whatever its Content-Type says; without a
  * body it is {}. False: it is something else (400). Then its fields: one of the wrong type is an error that names it,
@@ -71,6 +84,8 @@ LynVal *lyn_describe_annotations(const LynVal *anns);
 void lyn_studio_ui(LynApp *app, LynReqCtx *rc, const char *action, LynHttpResponse *resp);
 /* What `lyncpp studio:demo <dir>` does: Studio starts it for ui/remote/demo */
 int lyn_studio_print_demo(const char *dir);
+/* The server stops: what Studio waits for outside the app's lock (curl, a demo) is stopped, and nothing new begins */
+void lyn_studio_stop(void);
 
 /* Up to limit accounts, without secrets; [] without a table */
 LynVal *lyn_accounts_list(const LynApp *app, int limit);

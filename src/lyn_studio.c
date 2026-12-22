@@ -60,8 +60,8 @@ static double ms_since(const struct timespec *t0) {
  * Guards (docs/studio-api.md: host, cross-site, who; then per action)
  * ========================================================================= */
 
-/* NULL when the request may reach Studio, else why not (and the status) */
-static const char *refused(LynApp *app, LynReqCtx *rc, int *status) {
+/* NULL when the request may reach Studio, else why not (and the status); more is room for a longer reason */
+static const char *refused(LynApp *app, LynReqCtx *rc, int *status, char *more, size_t cap) {
     const LynVal *hdrs = lyn_obj_get(rc->req, "headers");
     *status = 403;
     /* Off in production: as if there were no Studio */
@@ -79,8 +79,10 @@ static const char *refused(LynApp *app, LynReqCtx *rc, int *status) {
     /* (stricter than the contract: neither from another port of this computer, nor with Origin: null) */
     if (lyn_http_is_cross_site(rc->req)) return "Lyn dev tools do not answer requests from other sites. Open the URL directly.";
     /* Who: this computer only, not through a proxy */
-    if (!lyn_http_is_this_computer(rc->req)) return "Lyn Studio is restricted to localhost, and not through a proxy or a tunnel";
-    return NULL;
+    char why[360];
+    if (lyn_visitor_is_local(rc->req, why, sizeof(why))) return NULL;
+    snprintf(more, cap, "Lyn Studio is restricted to localhost%s", why);
+    return more;
 }
 
 /* A call made by Studio's own page: X-Lyn-Studio: 1, which another site can't add without a preflight Studio never
@@ -530,7 +532,9 @@ static void api_db_rows(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
 static void api_db_query(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     if (!app->db) { fail(resp, 400, "Database is not connected"); return; }
     char wrong[160] = "", *sql = lyn_body_text(lyn_body(rc->req), "sql", wrong, sizeof(wrong));
-    bool allow_write = lyn_body_flag(lyn_body(rc->req), "allowWrite", wrong, sizeof(wrong));
+    const LynVal *write = lyn_obj_get(lyn_body(rc->req), "allowWrite");
+    bool allow_write = write && write->type == LYN_BOOL && write->u.b; /* true itself, and nothing that only looks like it */
+    if (write && write->type != LYN_BOOL && write->type != LYN_NULL && !*wrong) snprintf(wrong, sizeof(wrong), "\"allowWrite\" has to be true or false");
     if (*wrong) { free(sql); fail(resp, 422, wrong); return; }
     if (!*sql) { free(sql); fail(resp, 400, "SQL query is required"); return; }
     /* Every visitor's session is in this table: not to be read or changed here, also not as a "write query" */
@@ -823,7 +827,8 @@ static void page(LynHttpResponse *resp) {
 bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     no_store(resp);
     int status = 403;
-    const char *why = refused(app, rc, &status);
+    char more[480];
+    const char *why = refused(app, rc, &status, more, sizeof(more));
     if (why) { fail(resp, status, why); return true; }
 
     const char *path = lyn_obj_get_str(rc->req, "path", "");

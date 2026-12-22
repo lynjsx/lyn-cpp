@@ -5,6 +5,7 @@
 #include "lyn_core.h"
 
 #include "lyn_crypto.h"
+#include "lyn_devtools.h"
 #include "lyn_runtime_files.h"
 
 #include <ctype.h>
@@ -90,50 +91,6 @@ const char *lyn_http_header(const LynVal *headers, const char *name) {
     return NULL;
 }
 
-static bool is_loopback_ip(const char *ip) {
-    if (!ip) return false;
-    return strncmp(ip, "127.", 4) == 0 || strcmp(ip, "::1") == 0 || strncmp(ip, "::ffff:127.", 11) == 0;
-}
-
-/* A header in which tunnels and proxies say for whom they ask (X_Forwarded.For counts too: some servers in between read
- * whatever isn't a letter or digit as one and the same). That it is there is enough, whatever is in it. */
-static bool is_forwarding_header(const char *name) {
-    static const char *const H[] = {"forwarded", "via", "x-real-ip", "true-client-ip", "x-client-ip", "x-cluster-client-ip", "fly-client-ip", NULL};
-    static const char *const BEGINS[] = {"x-forwarded", "x-original-", "cf-", NULL}; /* -for, -host, -proto, -port ... */
-    char low[32];
-    size_t n = 0;
-    for (; name[n]; n++) {
-        if (n + 1 >= sizeof(low)) break;
-        low[n] = isalnum((unsigned char)name[n]) ? (char)tolower((unsigned char)name[n]) : '-';
-    }
-    low[n] = '\0';
-    for (int i = 0; BEGINS[i]; i++) if (strncmp(low, BEGINS[i], strlen(BEGINS[i])) == 0) return true;
-    for (int i = 0; H[i]; i++) if (strcmp(H[i], low) == 0) return true;
-    return false;
-}
-
-bool lyn_http_is_this_computer(const LynVal *req) {
-    const LynVal *hdrs = lyn_obj_get(req, "headers");
-    const char *ip = lyn_obj_get_str(req, "ip", "");
-    if (!is_loopback_ip(lyn_obj_get_str(req, "peer", ip)) || !is_loopback_ip(ip)) return false;
-    for (size_t i = 0; hdrs && hdrs->type == LYN_OBJ && i < hdrs->u.o.len; i++) if (is_forwarding_header(hdrs->u.o.entries[i].key)) return false;
-    return true;
-}
-
-/* "localhost:8080", "127.0.0.1", "[::1]:8080" */
-static bool host_is_local(const char *host) {
-    char h[64];
-    size_t n = 0;
-    if (!host) return false;
-    if (host[0] == '[') return strncmp(host, "[::1]", 5) == 0 && (host[5] == '\0' || host[5] == ':');
-    for (; host[n] && host[n] != ':'; n++) {
-        if (n + 1 >= sizeof(h)) return false;
-        h[n] = (char)tolower((unsigned char)host[n]);
-    }
-    h[n] = '\0';
-    return strcmp(h, "localhost") == 0 || strcmp(h, "127.0.0.1") == 0;
-}
-
 /* True when the browser says the request comes from another site, or the Origin is not the host that
  * was asked. A request with neither header is no browser's: cross-site forgery needs a browser. */
 bool lyn_http_is_cross_site(const LynVal *req) {
@@ -153,10 +110,9 @@ bool lyn_http_is_cross_site(const LynVal *req) {
 bool lyn_http_dev_allowed(const LynApp *app, const LynVal *req, const char **why) {
     const char *dummy;
     if (!why) why = &dummy;
-    LynVal *hdrs = lyn_obj_get(req, "headers");
     if (!app || lyn_env_is_prod(&app->env)) { *why = "off in production"; return false; }
-    if (!lyn_http_is_this_computer(req)) { *why = "only for this computer, not through a proxy or a tunnel"; return false; }
-    if (!host_is_local(lyn_http_header(hdrs, "Host"))) { *why = "only as localhost"; return false; }
+    if (!lyn_visitor_is_local(req, NULL, 0)) { *why = "only for this computer, not through a proxy or a tunnel"; return false; }
+    if (!lyn_host_asked_is_this_computer(req)) { *why = "only as localhost"; return false; }
     if (lyn_http_is_cross_site(req)) { *why = "not from another site"; return false; }
     return true;
 }
