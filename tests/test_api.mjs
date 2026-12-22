@@ -1,5 +1,7 @@
 // The parts of lyn.hpp that need an app: database, queue, files, mail, cache, session, roles, requests and answers.
 // node tests/test_api.mjs
+import fs from 'node:fs';
+import path from 'node:path';
 import { app, ask, check, done, rpc, same, serve, PORT } from './lib.mjs';
 
 const dir = app('api', {
@@ -18,7 +20,7 @@ void lyn_app_bootstrap() {
   'ui/pages/Index.lyncpp': `#include <lyn/lyn.hpp>
 // Only what browser code calls can be called from outside
 lyn::Node Index() {
-    return <button onClick={[&]{ database(); models(); queue(); keeping(); rights(); sign_in(); see(); }}>x</button>;
+    return <button onClick={[&]{ job_of(1); tokens(""); database(); models(); queue(); keeping(); rights(); sign_in(); see(); }}>x</button>;
 }
 `,
   'ui/Api.lyncpp': `#include <lyn/lyn.hpp>
@@ -66,11 +68,11 @@ std::string shout(const lyn::Job& job) {
 // @Public
 lyn::Json queue() {
     const int64_t good = lyn::Queue::push("shout", lyn::Json::object({{"text", "hi"}}), {.priority = 10, .owner = "7"});
-    const int64_t bad = lyn::Queue::push("shout", lyn::Json::object(), {.priority = 9, .attempts = 1});
+    const int64_t bad = lyn::Queue::push("shout", lyn::Json::object(), {.priority = 9, .attempts = 1, .owner = "7"});
     const int64_t once = lyn::Queue::push("shout", lyn::Json::object({{"text", "a"}}), {.delay = 600, .unique = "one"});
     const int64_t again = lyn::Queue::push("shout", lyn::Json::object({{"text", "b"}}), {.delay = 600, .unique = "one"});
     const int ran = lyn::Queue::work(5);
-    return lyn::Json::object({{"ran", ran}, {"good", Db::one("SELECT status, result FROM lyn_jobs WHERE id = ?", {good})}, {"bad", Db::one("SELECT status, last_error FROM lyn_jobs WHERE id = ?", {bad})}, {"same", once == again}, {"notMine", lyn::Queue::get(good).isNull()}});
+    return lyn::Json::object({{"ran", ran}, {"good", Db::one("SELECT status, result FROM lyn_jobs WHERE id = ?", {good})}, {"bad", Db::one("SELECT status, last_error FROM lyn_jobs WHERE id = ?", {bad})}, {"same", once == again}, {"badId", bad}, {"notMine", lyn::Queue::get(good).isNull()}});
 }
 
 // @Public
@@ -99,6 +101,18 @@ bool sign_in() { return lyn::Auth::login(lyn::Json::object({{"id", 7}, {"role", 
 // @Permission("items.see")
 std::string see() { return "seen by " + lyn::Auth::id(); }
 
+// @Public
+lyn::Json job_of(int64_t id) { return lyn::Queue::get(id); }
+
+// A new token for "", else what the token says
+// @Public
+lyn::Json tokens(const std::string& token) {
+    if (token.empty()) return lyn::Token::sign("invite", "shop", lyn::Json::object({{"id", 7}}), 60);
+    std::string why;
+    const auto claims = lyn::Token::verify(token, "invite", "shop", &why);
+    return lyn::Json::object({{"id", claims ? claims->integer("id") : 0}, {"why", why}});
+}
+
 // @Endpoint("GET", "/api/item/{id}")
 lyn::Json item(const lyn::Request& r) { return lyn::Json::object({{"id", r.param("id")}, {"q", r.query("q", "none")}, {"agent", r.header("X-Test")}, {"method", r.method()}}); }
 // @Endpoint("POST", "/api/echo")
@@ -125,12 +139,23 @@ try {
   const k = await call('keeping');
   same([k.cached, k.left, k.same, k.escapes, k.url, k.gone, k.odd, k.seen], [[1, 2], true, true, false, true, true, false, 1], 'cache, files, session; no way out of the storage folder, no second header in a mail');
   check(JSON.stringify(k.mails).includes('shop@example.org') && k.mails.length === 1, 'mail with its sender', k.mails);
+  /* A token counts until its id is in the list of those that don't: storage/, or data/ of an app from before */
+  const [mine, other, third] = [await call('tokens', ['']), await call('tokens', ['']), await call('tokens', [''])], id = t => JSON.parse(Buffer.from(t.split('.')[1], 'base64url')).jti;
+  same([(await call('tokens', [mine])).id, (await call('tokens', [mine.slice(0, -2)])).id], [7, 0], 'a signed token, and one that was changed');
+  fs.mkdirSync(path.join(dir, 'storage'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'storage/revoked-tokens.txt'), JSON.stringify({ [id(mine)]: 4102444800 }));
+  same([await call('tokens', [mine]), (await call('tokens', [other])).id], [{ id: 0, why: 'token revoked' }, 7], 'one that counts no more');
+  fs.writeFileSync(path.join(dir, 'data/revoked-tokens.txt'), JSON.stringify({ [id(third)]: 4102444800 }));
+  same((await call('tokens', [third])).why, 'token revoked', 'the list of an app from before');
+  fs.rmSync(path.join(dir, 'data/revoked-tokens.txt'));
   const r = await call('rights');
   same([r.see, r.edit, r.other, r.visitor, r.inside, Object.keys(r.wrong ?? {})], [true, false, false, false, false, ['mail']], 'roles, rules for input, addresses of the network');
   check([401, 403].includes((await rpc(s, 'see')).status), 'a visitor is refused');
   const inn = await rpc(s, 'sign_in');
   const cookie = [inn.headers['set-cookie']].flat().map(c => c.split(';')[0]).join('; ');
   same((await rpc(s, 'see', [], cookie)).json?.result, 'seen by 7', 'who is signed in and may, is let in');
+  const told = await call('job_of', [q.badId], cookie);
+  check(told.status === 'dead' && !JSON.stringify(told).includes('nothing to shout') && !('failure' in told), 'who queued a job sees that it failed, not why', told);
   same((await ask(s, '/api/item/a%20b?q=%C3%A9', { headers: { 'X-Test': 'yes' } })).json, { id: 'a b', q: 'é', agent: 'yes', method: 'GET' }, 'an endpoint reads its request');
   check((await ask(s, '/api/items.csv')).text.includes('Cup'), 'a CSV answer');
   const out = await ask(s, '/api/away?to=https://evil.example/');

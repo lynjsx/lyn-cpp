@@ -57,6 +57,7 @@ void lyn_app_bootstrap(lyn::App&) {
 }
 `,
   'ui/pages/Index.lyncpp': INDEX,
+  'ui/pages/Dev.lyncpp': page('Dev', '    return <b>{lyn::isDev() ? "here" : "away"}</b>;'),
   'ui/Jobs.lyncpp': `${H}// @Job("fail")\nvoid fail() { throw lyn::RpcError("No ink", 500); }\n// @Admin(title="Rows", type="form")\nstd::string rows(const std::string& name) { return name; }\n`,
   '.env': 'APP_KEY=' + 'k'.repeat(40) + '\r\nCRLF_VALUE=windows\r\nAPI_TOKEN="a \'quoted\' </script> \u2615 value"\r\nEMPTY=\r\n',
 };
@@ -67,11 +68,14 @@ fs.writeFileSync(path.join(dir, 'lyn.json'), fs.readFileSync(path.join(dir, 'lyn
 s = await serve(dir, PORT, { env: { ...OFFLINE, LYN_ADMIN_HOSTS: 'tunnel.test', LYN_STUDIO_HOSTS: 'tunnel.test', ONLY_IN_THE_SHELL: 'yes' } });
 try {
   // Whatever a proxy or a tunnel adds, the request comes from somewhere else
-  const FORWARDED = ['X-Forwarded-For', 'X-Forwarded-Host', 'Forwarded', 'Via', 'X-Real-IP', 'CF-Connecting-IP', 'True-Client-IP', 'X-Client-IP', 'X-Cluster-Client-IP', 'Fly-Client-IP', 'X-Forwarded-Proto', 'X_Forwarded_For', 'x.forwarded.for', 'x_real_ip'];
+  const FORWARDED = ['X-Forwarded-For', 'X-Forwarded-Host', 'Forwarded', 'Via', 'X-Real-IP', 'CF-Connecting-IP', 'True-Client-IP', 'X-Client-IP', 'X-Cluster-Client-IP', 'Fly-Client-IP', 'X-Forwarded-Proto', 'X_Forwarded_For', 'x.forwarded.for', 'x_real_ip', 'X-Original-For', 'X-Original-Host', 'CF-Ray', 'CF_IPCountry'];
+  const isDev = async headers => (await ask(s, '/dev', { headers })).text.match(/<b>(\w+)<\/b>/)?.[1];
+  same(await isDev({}), 'here', 'lyn::isDev() on this computer');
   for (const h of FORWARDED) {
     const from = { [h]: '9.9.9.9' };
     same([(await ask(s, '/_lyn/studio', { headers: from })).status, (await get('overview', from)).status, (await post('env/reveal', { key: 'API_TOKEN' }, from)).status, (await ask(s, '/_lyn/admin/login', { headers: from })).status, (await admin('dev-login', { id: 1 }, from)).status],
       [403, 403, 403, 403, 403], `${h}: neither Studio nor the console`);
+    same([(await get('overview', { [h]: '127.0.0.1' })).status, (await get('overview', { [h]: '' })).status, await isDev(from)], [403, 403, 'away'], `${h}: whatever it says, and lyn::isDev() is false`);
   }
 
   /* The one click without a password: only asked for by a name of this computer */
@@ -81,7 +85,7 @@ try {
   const tunnel = { Host: 'tunnel.test', Origin: 'https://tunnel.test', 'X-Forwarded-For': '9.9.9.9', 'X-Forwarded-Proto': 'https' };
   same([(await admin('dev-login', { id: 1 }, tunnel)).status, (await admin('login', { email: 'ada@example.com', password: 'the right one' }, tunnel)).status, (await ask(s, '/_lyn/admin/login', { headers: tunnel })).status], [403, 403, 403], 'an attacker behind a tunnel whose name is allowed');
   same((await admin('dev-login', { id: 1 }, { Host: 'evil.test', Origin: 'http://evil.test' })).status, 403, 'nor by DNS rebinding');
-  const bare = lines => new Promise(r => { let text = ''; const c = net.connect(PORT, '127.0.0.1', () => c.end(lines.join('\r\n') + '\r\n\r\n{"id":1}')); c.on('data', d => text += d); c.on('close', () => r(Number(text.split(' ')[1]))); c.on('error', () => r(0)); });
+  const bare = lines => new Promise(r => { let text = ''; const c = net.connect(PORT, '127.0.0.1', () => c.end(Buffer.from(lines.join('\r\n') + '\r\n\r\n{"id":1}', 'latin1'))); c.on('data', d => text += d); c.on('close', () => r(Number(text.split(' ')[1]))); c.on('error', () => r(0)); });
   const LOGIN = ['POST /_lyn/admin/api/dev-login HTTP/1.0', 'X-Lyn-Admin: 1', 'Content-Type: application/json', 'Content-Length: 8'];
   same([await bare(LOGIN), await bare([...LOGIN, 'Host:']), await bare([...LOGIN, 'Host: localhost'])], [403, 403, 200], 'nor for a request that names no host');
   const OVERVIEW = ['GET /_lyn/studio/api/overview HTTP/1.1', 'Host: localhost', 'X-Lyn-Studio: 1', 'Connection: close'];
@@ -89,6 +93,19 @@ try {
   for (const [what, more] of [['300 headers', [...Array.from({ length: 300 }, (_, i) => `A${i}: 1`), 'X-Forwarded-For: 9.9.9.9']], ['a blank after the name', ['X-Real-IP : 9.9.9.9']], ['a NUL in the name', ['X-Real\0-IP: 9.9.9.9']], ['a folded line', ['A: 1', ' X-Real-IP: 9.9.9.9']], ['a bare line feed', ['A: 1\nX-Real-IP: 9.9.9.9']], ['two hosts', ['Host: evil.test']]]) {
     const code = await bare([...OVERVIEW, ...more]);
     check(code >= 400, `a header can't be hidden by ${what}`, code);
+  }
+
+  /* Names and origins that are no text, and headers that are there twice */
+  const API = OVERVIEW.filter(l => !l.startsWith('Host')), JUNK = ['\xff\xfe', 'localhost\0', 'localhost\xc3', '\xed\xa0\x80', 'local\0host', 'localhost\x7f'];
+  for (const j of JUNK) {
+    const named = await bare([...API, `Host: ${j}`]), origin = await bare([...OVERVIEW, `Origin: http://${j}`]), site = await bare([...OVERVIEW, `Sec-Fetch-Site: same-origin${j}`]), login = await bare([...LOGIN, `Host: ${j}`]);
+    check([named, origin, site, login].every(c => c === 400 || c === 403), `Host, Origin and Sec-Fetch-Site with ${JSON.stringify(j)} are refused`, [named, origin, site, login]);
+  }
+  for (const [what, more] of [['Host', ['Host: evil.test']], ['Host, the same', ['Host: localhost']], ['Origin', ['Origin: http://localhost', 'Origin: http://evil.test']], ['Origin, the other way', ['Origin: http://evil.test', 'Origin: http://localhost']],
+    ['Sec-Fetch-Site', ['Sec-Fetch-Site: same-origin', 'Sec-Fetch-Site: cross-site']], ['Sec-Fetch-Site, the other way', ['Sec-Fetch-Site: cross-site', 'Sec-Fetch-Site: same-origin']], ['Sec-Fetch-Site, its last one empty', ['Sec-Fetch-Site: cross-site', 'Sec-Fetch-Site:']],
+    ['X-Forwarded-For', ['X-Forwarded-For: 127.0.0.1', 'X-Forwarded-For: 9.9.9.9']], ['X-Forwarded-For, the other way', ['X-Forwarded-For: 9.9.9.9', 'x-forwarded-for: 127.0.0.1']], ['Forwarded', ['Forwarded: for=127.0.0.1', 'Forwarded: for=9.9.9.9']]]) {
+    const code = await bare([...OVERVIEW, ...more]);
+    check(code === 400 || code === 403, `twice: ${what}`, code);
   }
 
   /* ... and its session is good for nothing else than this computer */
@@ -234,12 +251,16 @@ try {
   const again = await crud('Entry', { fields: 'name:string', force: true });
   check(again[0] === 409 && again[1].includes('_create_entries') && fs.readdirSync(path.join(gen, 'changes')).length === 1, 'no second migration while the first one waits', again);
   same([(await crud('Bad Name', { fields: 'a' }))[0], (await crud('X', { fields: 'Name, name' }))[0], (await crud('_lyn_migrations'))[0], (await crud('LYN_JOBS'))[0], (await crud('../x', { fields: 'a' }))[0]], [422, 422, 422, 422, 422], 'mistakes');
+  const names = Array.from({ length: 40 }, (_, i) => `f${i}`);
+  same([(await crud('Wide', { fields: names.join() }))[0], (await crud('Wide', { fields: 'x'.repeat(200) }))[0], (await crud('W'.repeat(200), { fields: 'a' }))[0]], [422, 422, 422], 'more fields than a form has, names that are too long');
+  const wide = await crud('Wide', { fields: [...names.slice(0, 22), 'class:int', 'template', 'int:float', 'rows', 'event:bool', 'row_id', 'json', 'std', 'lyn', 'delete'].join() });
+  check(wide[0] === 'wides', '32 fields, among them words of C++ and the names the page itself uses', wide);
   for (const f of fs.readdirSync(path.join(gen, 'web'))) check(/^[A-Za-z]+(\.lyncpp)?$/.test(f), `a plain file name: ${f}`);
   const built = await run(['check', gen]);
   same([built.code, (await run(['build', gen])).code === 0 || built.code === 0], [0, true], `the app has no mistakes: ${built.out.slice(-600)}`);
   check(await settle('/codes'), 'and it builds', s.log.slice(-2000));
-  same((await post('migrations/run')).json?.applied?.length, 1, 'the migration runs');
-  for (const url of ['/product', '/categories', '/order-items', '/order', '/codes', '/countries', '/we-ird-tab', '/script-b', '/n', '/entries']) same((await ask(s, url)).status, 200, `${url} works`);
+  same((await post('migrations/run')).json?.applied?.length, 2, 'the migrations run');
+  for (const url of ['/product', '/categories', '/order-items', '/order', '/codes', '/countries', '/we-ird-tab', '/script-b', '/n', '/entries', '/wides']) same((await ask(s, url)).status, 200, `${url} works`);
   same((await rpc(s, 'app.pages.order_create', ['</b>', 7])).json?.result?.rows?.map(r => [r.group, r.count]), [['</b>', '7'], ['one', '5']], 'it adds to a table and column that are words of SQL');
   const codes = (await rpc(s, 'app.pages.codes_create', ['x2', 'Third'])).json.result.rows;
   same([codes.map(r => [r.row_id, r.f_id]), (await rpc(s, 'app.pages.codes_delete', ['2', 1])).json.result.rows.map(r => r.label)], [[['3', 'x2'], ['2', 'x1'], ['1', 'x1']], ['Third', 'First']], 'Delete takes one row, also when two have the same id');
@@ -311,6 +332,14 @@ try {
   }
   tell({});
   same((await post('ui/remote/install', { repo: 'a/b', file: 'Tag.lyncpp', commit: SHA })).status, 200, 'then it works again');
+  /* A component that needs another one would stop the whole app: it isn't installed before that one is */
+  const source = `${H}lyn::Node Uses() { return <div><Tag label="x" /><Missing /></div>; }\n`, uses = more => post('ui/install', { bundle: JSON.stringify({ schema: 'lyn-ui/v1', name: 'Uses', source, ...more }) });
+  const without = await uses({ requires: ['app.components.Missing', 'app.components.Tag', 7, ''] });
+  check(without.status === 422 && without.json.error.includes('Uses needs app.components.Missing, which this project doesn\'t have: install that first') && !without.json.error.includes('Tag,'), 'a component that needs another one says which', without.text);
+  const silent = await uses({});
+  check(silent.status === 422 && /Missing/.test(silent.json.error), 'also when its file doesn\'t say it', silent.text);
+  same([fs.existsSync(path.join(site, 'ui/components/Uses.lyncpp')), (await ask(s, '/')).status], [false, 200], 'nothing is written and the app goes on');
+  same([(await post('ui/install', { bundle: JSON.stringify({ schema: 'lyn-ui/v1', name: 'Missing', source: `${H}lyn::Node Missing() { return <i>here</i>; }\n` }) })).status, (await uses({ requires: ['app.components.Missing'] })).status], [200, 200], 'after that one it fits');
 } finally { await s.stop(); }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -353,6 +382,17 @@ if (lan) {
     const from = (url, headers = {}) => new Promise(ok => http.get({ host: lan, port: PORT, path: url, headers, agent: false }, r => { r.resume(); ok(r.statusCode); }).on('error', e => ok(e.code)));
     same([await from('/'), await from('/_lyn/studio'), await from('/_lyn/admin'), await from(S + 'overview', { Host: 'localhost', 'X-Forwarded-For': '127.0.0.1' }), await from('/_lyn/admin/login', { Host: 'localhost' })], [200, 403, 403, 403, 403], 'from another address of the network only the app answers');
   } finally { p.kill('SIGTERM'); await new Promise(r => p.on('close', r)); }
+  /* A trusted proxy says for whom it asks. Who asks is still the proxy, not this computer. */
+  const q = spawn(LYNC, ['serve', bare, '--port', String(PORT), '--host', '0.0.0.0'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...OFFLINE, TRUSTED_PROXIES: `127.0.0.1,${lan},${lan.replace(/\d+$/, '0')}/24` } });
+  said = '';
+  for (const o of [q.stdout, q.stderr]) o.on('data', d => said += d);
+  try {
+    for (let i = 0; i < 400 && !said.includes('Listening on'); i++) await sleep(50);
+    const from = (host, url, headers = {}) => new Promise(ok => http.get({ host, port: PORT, path: url, headers: { Host: 'localhost', ...headers }, agent: false }, r => { r.resume(); ok(r.statusCode); }).on('error', e => ok(e.code)));
+    for (const X of ['127.0.0.1', '::1', '127.0.0.1, 127.0.0.1', '9.9.9.9, 127.0.0.1', '9.9.9.9']) for (const host of [lan, '127.0.0.1'])
+      same([await from(host, '/', { 'X-Forwarded-For': X }), await from(host, '/_lyn/studio', { 'X-Forwarded-For': X }), await from(host, S + 'overview', { 'X-Forwarded-For': X }), await from(host, '/_lyn/admin/login', { 'X-Forwarded-For': X })], [200, 403, 403, 403], `a trusted proxy at ${host === lan ? 'another address' : host} that says ${X}`);
+    same([await from(lan, '/_lyn/studio'), await from('127.0.0.1', '/_lyn/studio')], [403, 200], 'and one that says nothing');
+  } finally { q.kill('SIGTERM'); await new Promise(r => q.on('close', r)); }
 } else console.log('  this computer is in no network: LEFT OUT');
 
 for (const [what, text] of [['half of it', '{"name": '], ['a list', '[]'], ['text', '"x"'], ['nothing', ''], ['a comma too many', '{"name":"x",}'], ['a BOM', '\uFEFF{"name":"x"}']]) {
