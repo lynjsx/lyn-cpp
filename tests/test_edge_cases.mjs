@@ -110,7 +110,7 @@ try {
   const bare = lines => new Promise(r => { let text = ''; const c = net.connect(PORT, '127.0.0.1', () => c.end(Buffer.from(lines.join('\r\n') + '\r\n\r\n{"id":1}', 'latin1'))); c.on('data', d => text += d); c.on('close', () => r(Number(text.split(' ')[1]))); c.on('error', () => r(0)); });
   const LOGIN = ['POST /_lyn/admin/api/dev-login HTTP/1.0', 'X-Lyn-Admin: 1', 'Content-Type: application/json', 'Content-Length: 8'];
   same([await bare(LOGIN), await bare([...LOGIN, 'Host:']), await bare([...LOGIN, 'Host: \t ']), await bare([...LOGIN, 'Host: localhost'])], [200, 200, 200, 200], 'a program here that names no host is no tunnel');
-  same([await bare([...LOGIN, `X-Real-IP: ${X}`]), await bare([...LOGIN, `Host: ${'a'.repeat(246)}.localhost.evil.test`]), await bare([...LOGIN, `Host: ${'a'.repeat(9000)}`])], [403, 403, 403], 'one that says for whom is, and a name too long is no name');
+  same([await bare([...LOGIN, `X-Real-IP: ${X}`]), await bare([...LOGIN, `Host: ${'a'.repeat(245)}.localhost.evil.test`]), await bare([...LOGIN, `Host: ${'a'.repeat(9000)}`])], [403, 403, 403], 'one that says for whom is, and a name too long is no name');
   const OVERVIEW = ['GET /_lyn/studio/api/overview HTTP/1.1', 'Host: localhost', 'X-Lyn-Studio: 1', 'Connection: close'];
   same([await bare(OVERVIEW), await bare([...OVERVIEW, ...Array.from({ length: 90 }, (_, i) => `A${i}: 1`), 'X-Forwarded-For: 9.9.9.9'])], [200, 403], 'one header of a proxy behind many others is enough');
   for (const [what, more] of [['300 headers', [...Array.from({ length: 300 }, (_, i) => `A${i}: 1`), 'X-Forwarded-For: 9.9.9.9']], ['a blank after the name', ['X-Real-IP : 9.9.9.9']], ['a NUL in the name', ['X-Real\0-IP: 9.9.9.9']], ['a folded line', ['A: 1', ' X-Real-IP: 9.9.9.9']], ['a bare line feed', ['A: 1\nX-Real-IP: 9.9.9.9']], ['two hosts', ['Host: evil.test']]]) {
@@ -237,8 +237,8 @@ try {
   await post('profiler/clear');
   const echo = [];
   for (const u of ['/reset/link-link-1', '/reset/li%6Ek%2Dlink-2?x=1', '/reset/link-link-3/', '/api/reset/link-link-4', '/api/reset/gone-gone-1', '/pin/77/of/Ann']) echo.push((await ask(s, u)).status);
-  await ask(s, '/', { headers: { Referer: 'http://localhost/reset/link-link-5?x=2' } });
-  await ask(s, '/nowhere/link-link-6', { headers: { Referer: '/reset/link%2dlink-7#token=link-link-8' } });
+  await ask(s, '/?back=link-link-5', { headers: { Referer: 'http://localhost/reset/link-link-5?x=2' } });
+  await ask(s, '/nowhere/link-link-6', { headers: { Referer: '/reset/link%2dlink-7?x=1#token=link-link-8' } });
   const paths = await get('profiler'), uris = paths.json.entries.map(e => e.uri).sort();
   same([echo, uris.includes('/reset/[REDACTED]?x=1') && uris.includes('/api/reset/[REDACTED]') && uris.includes('/pin/[REDACTED]/of/Ann') && uris.includes('/nowhere/link-link-6'), paths.text.match(/li(nk|%6Ek)(-|%2d)link-[1-57-8]|gone-gone|\/pin\/77|"77"/gi)], [[200, 200, 200, 200, 302, 200], true, null], `secrets in paths: ${uris}`);
   await post('profiler/clear');
