@@ -199,6 +199,10 @@ try {
   await sql(dir, "INSERT INTO users VALUES (1, CAST(x'41c3' AS TEXT), 'ada@example.com', 'admin', '')");
   const login = (await ask(s, '/_lyn/admin/login')).text, data = login.match(/const LOGIN = (.*);/)?.[1];
   same(JSON.parse(data).devAccounts[0].name, 'A\ufffd', 'a name that is no UTF-8 doesn\'t empty the page\'s data');
+  const NAME = 'Ann "The \\ Boss"\\\n</script><script>alert(1)</script>\u2028\'&amp;';
+  await sql(dir, `UPDATE users SET name = CAST(x'${Buffer.from(NAME).toString('hex')}' AS TEXT) WHERE id = 1`);
+  const odd2 = (await ask(s, '/_lyn/admin/login')).text, data2 = odd2.match(/const LOGIN = ([^\n]*);/)?.[1] ?? '';
+  same([JSON.parse(data2).devAccounts[0].name, vm.runInNewContext(`(${data2})`).devAccounts[0].name, /[<>&']/.test(data2), odd2.includes('alert(1)</script>')], [NAME, NAME, false, false], 'and one with quotes, backslashes, a line break and a tag stays data');
 
   /* ---------------- the profiler keeps no secret ---------------- */
   await post('profiler/clear');
@@ -251,7 +255,8 @@ await s.stop();
 // The generator: the table that is there, its own name, and an app that still builds
 // ---------------------------------------------------------------------------------------------------------------------
 const gen = app('edge-crud', { ...files, 'lib/Taken.lyncpp': `${H}namespace app::pages {\n// @Endpoint("GET", "/api/taken")\nint box_delete() { return 1; }\n// @Public\nint boxes_delete() { return 1; }\n}\n`,
-  'web/Index.lyncpp': INDEX }, { auth: { table: 'users' }, sources: ['web', 'lib'], pages: 'web', migrations: 'changes', components: 'web/parts' });
+  'web/Index.lyncpp': INDEX,
+  'lib/Lights.lyncpp': `${H}// @Route("/lamps")\nlyn::Node Lights() { return <p>lights</p>; }\n`, 'lib/Other.lyncpp': `${H}namespace app::pages {\nlyn::Node Chairs() { return <p>chairs</p>; }\n}\n` }, { auth: { table: 'users' }, sources: ['web', 'lib'], pages: 'web', migrations: 'changes', components: 'web/parts' });
 s = await serve(gen, PORT, { env: OFFLINE });
 try {
   const crud = async (model, more = {}) => { const r = await post('ui/crud', { model, ...more }); return r.status === 200 ? [r.json.table, r.json.path, r.json.component, r.json.migration ?? null] : [r.status, r.json?.error]; };
@@ -267,6 +272,9 @@ try {
   same((await crud('\u00fcn\u00ef\u{1f375}')).slice(0, 2), ['\u00fcn\u00ef\u{1f375}', 'web/N.lyncpp'], 'letters of another alphabet');
   same(fs.existsSync(path.join(gen, 'changes')), false, 'no migration for a table that is there');
   same((await crud('Box', { fields: 'label' }))[0], 409, 'a function of that name is somewhere else already');
+  const lamp = await crud('Lamp', { fields: 'label' }), chair = await crud('Chair', { fields: 'label' });
+  check(lamp[0] === 409 && lamp[1].includes('lib/Lights.lyncpp already answers at /lamps'), 'a page of that address is there already', lamp);
+  check(chair[0] === 409 && chair[1].includes('lib/Other.lyncpp already has a component Chairs'), 'and a component of that name', chair);
   const made = await crud('Entry', { fields: 'created_at:string, name:string, count:int' });
   check(made[0] === 'entries' && /^changes\/\d{4}_\d\d_\d\d_\d{6}_create_entries\.sql$/.test(made[3]), 'a new table: its plural, in the project\'s own folders', made);
   const again = await crud('Entry', { fields: 'name:string', force: true });

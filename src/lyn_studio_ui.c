@@ -1783,22 +1783,10 @@ static void run_demo(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     lynbuf_free(&out);
 }
 
-/* One at a time: two of the same would write the same files, and many would keep the whole computer busy */
+/* (One at a time: the app answers one request after the other, lyn_http_handle) */
 static void api_demo(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
-    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
     demo_headers(resp);
-    int waited = 0;
-    while (pthread_mutex_trylock(&one) != 0) {
-        if (++waited > (DEMO_SECONDS + 5) * 20) {
-            const char *m = "Another demo is still running: try again when it is done.";
-            lyn_http_resp_set_body(resp, 500, "text/plain; charset=utf-8", m, strlen(m));
-            return;
-        }
-        struct timespec t = {0, 50000000L};
-        nanosleep(&t, NULL);
-    }
     run_demo(app, rc, resp);
-    pthread_mutex_unlock(&one);
 }
 
 void lyn_studio_ui(LynApp *app, LynReqCtx *rc, const char *a, LynHttpResponse *resp) {
