@@ -17,6 +17,8 @@ const char *lyn_paths_rel(const LynPaths *p, const char *abs_path);
 /* No more lines about old names in this process (a worker that starts again) */
 void    lyn_paths_quiet(void);
 
+/* What happens when an app is compiled and before any of its code runs; false (with why): it isn't loaded */
+extern bool (*lyn_app_before_load)(const char *root_dir, char *why, size_t cap);
 LynApp *lyn_app_load(const char *root_dir, LynVal **errors_out);
 LynApp *lyn_app_broken(const char *root_dir, const LynVal *errors);
 void    lyn_app_free(LynApp *app);

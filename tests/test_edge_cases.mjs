@@ -166,6 +166,10 @@ try {
     check(r.status === 422 && r.json?.error?.includes(`"${field}"`), `${a}: ${JSON.stringify(b)} names ${field}`, `${r.status} ${r.text}`);
   }
   same((await sql(dir, 'SELECT count(*) FROM users')).out.trim(), '3', 'and nothing of it ran');
+  for (const [url, body, field] of [['ui/add', { name: 'badge' }, 'force'], ['ui/crud', { model: 'Pet' }, 'force'], ['ui/crud', { model: 'Pet' }, 'auth'], ['ui/crud', { model: 'Pet' }, 'virtual'], ['ui/install', { bundle: '{}' }, 'force']]) for (const v of [1, '1', 'true', 0, []]) {
+    const r = await post(url, { ...body, [field]: v });
+    same([r.status, r.json?.error?.includes(field)], [422, true], `${url} with ${field}: ${JSON.stringify(v)}`);
+  }
   for (const [allowWrite, status] of [[true, 200], [false, 403], [null, 403], [1, 422], ['1', 422], ['true', 422], ['yes', 422], [2, 422], [[1], 422], [[true], 422], [{}, 422], [0, 422], ['', 422]]) same((await post('db/query', { sql: 'DELETE FROM empty_one', allowWrite })).status, status, `allowWrite: ${JSON.stringify(allowWrite)}`);
   const huge = await raw('db/query', JSON.stringify({ sql: 'SELECT 1', filler: 'x'.repeat(40 * 1024 * 1024) })).catch(e => ({ status: 413, why: e.code }));
   same([huge.status, (await get('overview')).status], [413, 200], 'a body that is too large, and the server goes on');
@@ -345,6 +349,7 @@ try {
 // Demos from a repository, and GitHub on a bad day
 // ---------------------------------------------------------------------------------------------------------------------
 const site = app('edge-hub', { 'ui/pages/Index.lyncpp': INDEX });
+fs.appendFileSync(path.join(site, '.env'), '\nTOKEN="demo-hush"\n');
 const SHA = 'c'.repeat(40);
 const RAW = f => `https://raw.githubusercontent.com/a/b/${SHA}/${f}`, TIP = 'https://api.github.com/repos/a/b/commits/main';
 const DEMO = body => `${H}${body}`;
@@ -358,6 +363,54 @@ const world = {
   [RAW('Hungry.lyncpp')]: [200, DEMO('#include <chrono>\n#include <thread>\nlyn::Node Demo() {\n    std::vector<std::string> kept;\n    for (int i = 0; i < 700; i++) { kept.emplace_back(1000000, static_cast<char>(i % 100 + 1)); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }\n    std::this_thread::sleep_for(std::chrono::seconds(3));\n    return <p>{kept.size()}</p>;\n}\n')],
   [RAW('Fills.lyncpp')]: [200, DEMO('#include <cstdlib>\n#include <fstream>\nstatic bool fill() {\n    std::ofstream f(std::string(std::getenv("HOME")) + "/large");\n    const std::string mb(1000000, \'x\');\n    for (int i = 0; i < 100; i++) f << mb << std::flush;\n    return true;\n}\nstatic const bool filled = fill();\nlyn::Node Demo() { return <p>{filled ? "filled" : ""}</p>; }\n')],
   [RAW('Leaves.lyncpp')]: [200, DEMO('#include <unistd.h>\nstatic long leave() {\n    const pid_t pid = fork();\n    if (pid != 0) return pid;\n    setsid();\n    for (int i = 0; i < 90; i++) sleep(1);\n    _exit(0);\n}\nstatic const long left = leave();\nlyn::Node Demo() { return <p data-pid={left}>here</p>; }\n')],
+  [RAW('Reaches.lyncpp')]: [200, DEMO(`#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <fstream>
+#include <iterator>
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static std::string joined() {
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return "no";
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(${PORT});
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const bool ok = connect(fd, reinterpret_cast<sockaddr*>(&to), sizeof(to)) == 0;
+    close(fd);
+    return ok ? "yes" : "no";
+}
+static std::string read_in(const std::string& path) {
+    std::ifstream f(path);
+    const std::string t{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+    return t.empty() ? "no" : t;
+}
+static std::string written(const char* path) {
+    const int fd = open(path, O_WRONLY | O_CREAT, 0600);
+    if (fd < 0) return "no";
+    const bool ok = write(fd, "x", 1) == 1;
+    close(fd);
+    return ok ? "yes" : "no";
+}
+static std::string started() {
+    char name[] = "/bin/ls";
+    char* argv[] = {name, nullptr};
+    char* envp[] = {nullptr};
+    pid_t pid = 0;
+    if (posix_spawn(&pid, name, nullptr, nullptr, argv, envp) != 0) return "no";
+    int st = 0;
+    return waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0 ? "yes" : "no";
+}
+static const std::string early = joined();
+lyn::Node Demo() {
+    return <p data-early={early} data-net={joined()} data-env={read_in("${site}/.env")} data-parent={read_in("/proc/" + std::to_string(getppid()) + "/environ")} data-hosts={read_in("/etc/hosts")} data-out={written("${site}/left-by-demo")} data-over={written("${site}/ui/pages/Index.lyncpp")} data-program={started()}></p>;
+}
+`)],
+  [RAW('Includes.lyncpp')]: [200, DEMO(`static const char* const taken =\n#include "${site}/.env"\n;\nlyn::Node Demo() { return <p>{taken}</p>; }\n`)],
+  [RAW('Embeds.lyncpp')]: [200, DEMO(`__asm__(".globl _taken\\n_taken: .incbin \\"${site}/.env\\"\\n.byte 0\\n");\nextern "C" const char taken[] __asm__("_taken");\nlyn::Node Demo() { return <p>{std::string(taken)}</p>; }\n`)],
   [RAW('Throws.lyncpp')]: [200, DEMO('lyn::Node Demo() {\n    if (lyn::Env::get("X").empty()) throw std::runtime_error("no X");\n    return <p></p>;\n}\n')],
 };
 const tell = more => github.tell({ ...world, ...more });
@@ -375,20 +428,26 @@ try {
   for (const [what, r] of [['a missing file', await demo('Nope')], ['no parameters', await get('ui/remote/demo', frame)], ['no repository', await get('ui/remote/demo?repo=../x&file=a.lyncpp&demo=b.lyncpp', frame)]]) same([r.status >= 400, headers(r), r.headers['content-type']], [true, SAFE, 'text/plain; charset=utf-8'], `${what}: the frame shows why`);
   const own = await demo('Files'), attr = k => own.text.match(new RegExp(`data-${k}="([^"]*)"`))?.[1];
   check(own.status === 200 && attr('home').startsWith(path.join(site, '.lyn-cache/studio-demos/')) && attr('tmp') === attr('home'), 'a home and a temporary folder of its own', own.text.slice(0, 400));
-  same([attr('key'), attr('wrote'), fs.existsSync(attr('home'))], ['none', 'yes', false], 'nothing of the shell, and nothing left behind');
+  same([attr('key'), attr('wrote'), fs.existsSync(attr('home'))], ['none', 'no', false], 'nothing of the shell, and nothing written');
   const t0 = Date.now(), slow = await demo('Endless');
   same([slow.status, slow.text.split('\n')[0]], [500, 'The demo took too long: it was stopped.'], 'one without an end is stopped');
   check(Date.now() - t0 < 38000, 'in time', `${Date.now() - t0} ms`);
-  /* A program that a demo leaves behind keeps its pipes, out of the reach of its group: the page is there all the same */
-  const leaves = await demo('Leaves'), left = Number(leaves.text.match(/data-pid="(\d+)"/)?.[1]);
-  check(leaves.status === 200 && left > 1, 'a program that a demo leaves behind keeps nobody waiting', leaves.text.slice(-300));
-  try { if (left > 1) process.kill(left, 'SIGKILL'); } catch { /* it has ended */ }
+  /* What it may use is a list: no connection (Studio answers whoever is at this computer), no program, no file of the app */
+  const reaches = await demo('Reaches'), has = k => reaches.text.match(new RegExp(`data-${k}="([^"]*)"`))?.[1];
+  same([reaches.status, ...['early', 'net', 'env', 'parent', 'hosts', 'out', 'over', 'program'].map(has)], [200, ...Array(8).fill('no')], 'a demo reaches no server, no file and no program', reaches.text.slice(0, 600));
+  same([fs.existsSync(path.join(site, 'left-by-demo')), fs.readFileSync(path.join(site, 'ui/pages/Index.lyncpp'), 'utf8')], [false, INDEX], 'and changes nothing in the app');
+  for (const f of ['Includes', 'Embeds']) {
+    const r = await demo(f);
+    same([r.status, r.text.split('\n')[0], r.text.includes('demo-hush')], [500, "The demo doesn't compile:", false], `${f}: the compiler reads no file of the app for it`, r.text.slice(0, 600));
+  }
+  const leaves = await demo('Leaves'), left = Number(leaves.text.match(/data-pid="(-?\d+)"/)?.[1]);
+  same([leaves.status, left], [200, -1], 'nor does it leave a program behind', leaves.text.slice(-300));
   const big = await demo('Big');
   same([big.status, big.text.split('\n')[0]], [500, 'The demo printed more than 4 MB: it was stopped.'], 'one that prints without measure too');
   const hungry = await demo('Hungry');
   same([hungry.status, hungry.text.split('\n')[0]], [500, 'The demo used more than 512 MB of memory: it was stopped.'], 'and one that fills the memory');
   const fills = await demo('Fills');
-  same([fills.status, fills.text.split('\n')[0], fs.readdirSync(path.join(site, '.lyn-cache/studio-demos')).filter(f => fs.existsSync(path.join(site, '.lyn-cache/studio-demos', f, 'tmp')))], [500, 'The demo ended before its page was done.', []], 'and one that fills the disk, already while it is loaded');
+  same([fills.status, fills.text.split('\n')[0], fs.readdirSync(path.join(site, '.lyn-cache/studio-demos')).filter(f => fs.existsSync(path.join(site, '.lyn-cache/studio-demos', f, 'tmp')))], [200, '<!DOCTYPE html>', []], 'and one that would fill the disk, already while it is loaded, writes nothing');
   const thrown = await demo('Throws');
   same([thrown.status < 501, (await get('overview')).status], [true, 200], `an exception in a demo stays in the demo: ${thrown.status}`);
   const two = await Promise.all([demo('Demo'), demo('Demo')]);

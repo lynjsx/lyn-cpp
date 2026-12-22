@@ -53,11 +53,18 @@ key of one column.
 ## Components of others
 
 **Online Explorer** lists the components of a GitHub repository, `lynjsx/cpp-components` unless you name another, shows their
-code and their demo, and copies one into `ui/components`. Both are C++ of somebody else that runs on your computer, the demo
-as soon as you open it: read the code first. A demo runs in a process of its own, without the settings of your app and with
-an empty home folder; it can still read what your account can. It is stopped after ten seconds, or when it prints more than 4
-MB or takes more than 512 MB of memory; a program that it starts and lets go isn't. One demo runs at a time, and the app goes
-on meanwhile. Its page is shown in a frame with an origin of its own, where its scripts reach neither Studio nor the app.
+code and their demo, and copies one into `ui/components`. Both are C++ of somebody else that runs on your computer, so read
+the code first; for a repository other than `lynjsx/cpp-components` Studio asks before it runs a demo.
+
+A demo runs in a process of its own, without the settings of your app. While it is compiled, the compiler reads only the
+demo's folder, the system's folders and its own. After that the demo can only draw its page: it opens no connection, starts no
+program, writes no file, and reads none but its own folder and the system's libraries. It is stopped after ten seconds, or
+when it prints more than 4 MB or takes more than 512 MB of memory. One demo runs at a time, and the app goes on meanwhile. Its
+page is shown in a frame with an origin of its own, where its scripts reach neither Studio nor the app.
+
+macOS does this with its sandbox, Linux with Landlock (5.13 and later) and a filter of system calls, on x86-64 and ARM64. Where
+that isn't there, Studio doesn't run demos and says so. This is a layer, not a virtual machine: a component that you install is
+a part of your app, and may do what your app may.
 
 ## The component graph
 

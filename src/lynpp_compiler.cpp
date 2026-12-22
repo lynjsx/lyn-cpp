@@ -7,6 +7,7 @@
 #endif
 #include "lynpp_module.hpp"
 #include "lyn_compiler.h"
+#include "lyn_sandbox.h"
 #include "lyn_cron.h"
 #include "lyn_core.h"
 #include "lyn_html.h"
@@ -1298,6 +1299,8 @@ const char *lyn_cc_bin(void) {
 
 static long long cc_file_limit = 0;
 void lyn_cc_file_limit(long long bytes) { cc_file_limit = bytes; }
+static const char *cc_reads_only = nullptr;
+void lyn_cc_reads_only(const char *dir) { cc_reads_only = dir; }
 
 /* Without a shell in between; everything they say goes to outs */
 void lyn_run_ccs(char *const *const *argvs, size_t n, int at_once, LynBuf *outs, bool *oks) {
@@ -1321,6 +1324,11 @@ void lyn_run_ccs(char *const *const *argvs, size_t n, int at_once, LynBuf *outs,
                 setenv("LC_ALL", "C", 1);
                 dup2(fd[1], STDOUT_FILENO);
                 dup2(fd[1], STDERR_FILENO);
+                char why[300] = "";
+                if (cc_reads_only && !lyn_sandbox_compiler(cc_reads_only, argvs[i][0], why, sizeof(why))) {
+                    fprintf(stderr, "The compiler wasn't started: it can't be kept from other files (%s)\n", why);
+                    _exit(127);
+                }
                 execvp(argvs[i][0], argvs[i]);
                 fprintf(stderr, "%s can't be started. Install a C++ compiler, or name one in LYN_CXX\n", argvs[i][0]);
                 _exit(127);

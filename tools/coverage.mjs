@@ -7,7 +7,7 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..'), COV = path.join(ROOT, 'build/cov');
 /** What Studio, the Admin Console and the project layout are made of */
-const TOOLS = ['lyn_admin.c', 'lyn_admin_rbac.c', 'lyn_devtools.c', 'lyn_project.c', 'lyn_studio.c', 'lyn_studio_ui.c', 'lynpp_graph.cpp'];
+const TOOLS = ['lyn_admin.c', 'lyn_admin_rbac.c', 'lyn_devtools.c', 'lyn_project.c', 'lyn_sandbox.c', 'lyn_studio.c', 'lyn_studio_ui.c', 'lynpp_graph.cpp'];
 /** The least of all lines, in percent: a little below what the tests reach in CI (91.04 and 98.46 on 2026-12-22). Raise
  * them, don't lower them. */
 const MIN = { all: 90.7, tools: 98.3 };

@@ -704,6 +704,8 @@ static void patch_kinds(LynApp *app) {
     }
 }
 
+bool (*lyn_app_before_load)(const char *root_dir, char *why, size_t cap);
+
 static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
     char gen_dir[PATH_MAX];
     struct timespec t0, t1;
@@ -880,6 +882,11 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
         for (size_t i = 0; i < nc; i++) free(texts[i]);
         free(texts);
         free(lens);
+    }
+    char not_now[300] = "";
+    if (ok && lyn_app_before_load && !lyn_app_before_load(app->root_dir, not_now, sizeof(not_now))) {
+        add_error(errors, "LOAD", NULL, 0, not_now);
+        ok = false;
     }
     if (ok) {
         app->native_dl = dlopen(lib, RTLD_NOW | RTLD_LOCAL);

@@ -12,6 +12,7 @@
 #include "lyn_lang.h"
 #include "lyn_project.h"
 #include "lyn_runtime_files.h"
+#include "lyn_sandbox.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -1543,11 +1544,18 @@ static void api_remote_install(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp
 }
 
 /* ---- A demo runs in a process of its own: when it crashes or never ends, the app goes on, and it gets neither the
- * app's memory nor what is set in its environment. (It still is a program of this account.) ---- */
+ * app's memory nor what is set in its environment. When it is compiled, it can only draw its page (lyn_sandbox). ---- */
 
-enum { DEMO_BROKEN = 3, DEMO_SLOW = 200, DEMO_ENDED = 201, DEMO_LARGE = 202, DEMO_HEAVY = 203, DEMO_STOPPED = 204 };
+enum { DEMO_BROKEN = 3, DEMO_OPEN = 4, DEMO_SLOW = 200, DEMO_ENDED = 201, DEMO_LARGE = 202, DEMO_HEAVY = 203, DEMO_STOPPED = 204 };
 enum { DEMO_SECONDS = 40, DEMO_RUNS = 10, DEMO_WAITS = 30, DEMO_MAX = 4 * 1024 * 1024, DEMO_MAX_FILE = 64 * 1024 * 1024, DEMO_MAX_BUILD = 1024 * 1024 * 1024, DEMO_KEPT = 24 * 3600 };
 #define DEMO_MEMORY (512LL * 1024 * 1024)
+
+static bool g_open; /* it is compiled and can't be confined */
+static bool demo_is_compiled(const char *dir, char *why, size_t cap) {
+    alarm(DEMO_RUNS); /* the C++ compiler may have been slow, the demo itself has no reason to be */
+    g_open = !lyn_sandbox(dir, why, cap);
+    return !g_open;
+}
 
 /* lyncpp studio:demo <dir>: prints the page /. Only Studio starts it. */
 int lyn_studio_print_demo(const char *dir) {
@@ -1559,14 +1567,17 @@ int lyn_studio_print_demo(const char *dir) {
     fflush(stdout);
     int page = dup(STDOUT_FILENO); /* what the demo prints doesn't get into its page */
     dup2(STDERR_FILENO, STDOUT_FILENO);
+    char why[300] = "";
+    if (!lyn_sandbox_works(why, sizeof(why))) { fprintf(stderr, "%s\n", why); return DEMO_OPEN; }
+    lyn_cc_reads_only(dir);
+    lyn_app_before_load = demo_is_compiled;
     LynApp *d = lyn_app_load(dir, &errors);
     if (!d) {
         for (size_t i = 0; i < lyn_arr_len(errors); i++) fprintf(stderr, "%s\n", lyn_obj_get_str(lyn_arr_get(errors, i), "message", ""));
         lyn_free(errors);
-        return DEMO_BROKEN;
+        return g_open ? DEMO_OPEN : DEMO_BROKEN;
     }
     lyn_free(errors);
-    alarm(DEMO_RUNS); /* the C++ compiler may have been slow, the demo itself has no reason to be */
     const char *index = NULL;
     for (size_t i = 0; i < lyn_arr_len(d->routes) && !index; i++)
         if (strcmp(lyn_obj_get_str(lyn_arr_get(d->routes, i), "path", ""), "/") == 0) index = lyn_obj_get_str(lyn_arr_get(d->routes, i), "component", NULL);
@@ -1668,7 +1679,7 @@ static int run_apart(const char *dir, LynBuf *out, LynBuf *says) {
         dup2(o[1], STDOUT_FILENO);
         dup2(e[1], STDERR_FILENO);
         for (int fd = 3; fd < 1024; fd++) close(fd); /* the app's connections and its database */
-        execve(self, argv, envp);
+        if (chdir(tmp) == 0) execve(self, argv, envp);
         _exit(127);
     }
     if (pid > 0) setpgid(pid, pid); /* (whoever of the two is first) */
@@ -1828,7 +1839,7 @@ static void run_demo(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     demo_done();
     if (!ok) { const char *m = "The demo can't be written to the cache folder"; lyn_http_resp_set_body(resp, 500, "text/plain; charset=utf-8", m, strlen(m)); return; }
     if (code != 0) {
-        const char *why = code == DEMO_BROKEN ? "The demo doesn't compile:\n" : code == DEMO_SLOW ? "The demo took too long: it was stopped.\n" : code == DEMO_LARGE ? "The demo printed more than 4 MB: it was stopped.\n"
+        const char *why = code == DEMO_BROKEN ? "The demo doesn't compile:\n" : code == DEMO_OPEN ? "The demo wasn't run: it can't be kept from the network, files and other programs here.\n" : code == DEMO_SLOW ? "The demo took too long: it was stopped.\n" : code == DEMO_LARGE ? "The demo printed more than 4 MB: it was stopped.\n"
                         : code == DEMO_HEAVY ? "The demo used more than 512 MB of memory: it was stopped.\n"
                         : code == DEMO_STOPPED ? "The server stopped or started again meanwhile: open the demo again.\n" : "The demo ended before its page was done.\n";
         LynBuf m;
