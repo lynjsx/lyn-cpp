@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE
 #include "lyn_val.h"
 #include "lyn_core.h"
 #include "lyn_crypto.h"
@@ -8,11 +9,15 @@
 #include "lyn_html.h"
 #include "lyn_batteries.h"
 #include "lyn_cron.h"
+#include "lyn_sandbox.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int g_pass = 0;
@@ -20,6 +25,22 @@ static int g_pass = 0;
     if (!(cond)) { fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, (msg)); exit(1); } \
     g_pass++; \
 } while (0)
+
+/* Which of these files a process reads that is confined to dir, as the compiler cxx or (NULL) as a demo that runs; one bit each, -1: it wasn't confined */
+static int reads_when_confined(const char *dir, const char *cxx, const char *const *files, int n) {
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        char why[200] = "";
+        int got = 0;
+        if (!(cxx ? lyn_sandbox_compiler(dir, cxx, why, sizeof(why)) : lyn_sandbox(dir, why, sizeof(why)))) _exit(*why ? 255 : 254);
+        for (int i = 0; i < n; i++) if (access(files[i], F_OK) == 0) { FILE *f = fopen(files[i], "r"); if (f && fgetc(f) == 'x') got |= 1 << i; if (f) fclose(f); }
+        _exit(got);
+    }
+    int st = 0;
+    if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st)) return -2;
+    return WEXITSTATUS(st) == 255 ? -1 : WEXITSTATUS(st);
+}
 
 int main(void) {
     printf("=== lyn-cpp Core & Security Unit Tests ===\n");
@@ -280,6 +301,42 @@ int main(void) {
     const LynVal *file = lyn_obj_get(parsed, "file");
     CHECK(file && file->type == LYN_STR && file->u.s.len == 256 && memcmp(file->u.s.ptr, bytes, 256) == 0, "Bytes in a payload");
     lyn_free(sent); lyn_free(row_in); lyn_free(kept); lyn_free(parsed); free(stored);
+
+    /* 11. What a demo and the compiler that builds it can read: app/.env, app/demo/own, tools/bin/c++, tools/lib/x, bin/c++ beside the app */
+    char why[200] = "", base[] = "build/sandbox-XXXXXX", root[PATH_MAX], paths[6][PATH_MAX + 32], demo_dir[PATH_MAX + 32], beside[PATH_MAX + 32], tools[PATH_MAX + 32];
+    if (lyn_sandbox_works(why, sizeof(why))) {
+        CHECK(mkdtemp(base) && realpath(base, root), "a folder");
+        static const char *const DIRS[] = {"app", "app/demo", "tools", "tools/bin", "tools/lib", "bin"}, *const FILES[] = {"app/demo/own", "app/.env", "tools/bin/c++", "tools/lib/x", "bin/c++", "note"};
+        const char *all[6];
+        for (int i = 0; i < 6; i++) { char p[PATH_MAX + 32]; snprintf(p, sizeof(p), "%s/%s", root, DIRS[i]); CHECK(mkdir(p, 0755) == 0, "a folder in it"); }
+        for (int i = 0; i < 6; i++) {
+            snprintf(paths[i], sizeof(paths[i]), "%s/%s", root, FILES[i]);
+            all[i] = paths[i];
+            FILE *f = fopen(paths[i], "w");
+            CHECK(f && fputs("x", f) >= 0 && fclose(f) == 0 && chmod(paths[i], 0755) == 0, "a file in it");
+        }
+        snprintf(demo_dir, sizeof(demo_dir), "%s/app/demo", root);
+        snprintf(beside, sizeof(beside), "%s/bin", root);
+        snprintf(tools, sizeof(tools), "/nowhere:%s/tools/bin", root);
+        char *path_was = lyn_strdup(getenv("PATH") ? getenv("PATH") : "");
+        CHECK(reads_when_confined(demo_dir, NULL, all, 6) == 1, "A demo reads its own folder");
+        CHECK(reads_when_confined(demo_dir, all[2], all, 6) == (1 | 4 | 8), "The compiler reads the demo and what belongs to it");
+        CHECK(reads_when_confined(demo_dir, all[4], all, 6) == (1 | 16), "One in ~/bin gets no access to all of ~, where the app is too");
+        setenv("PATH", tools, 1);
+        CHECK(reads_when_confined(demo_dir, "c++", all, 6) == (1 | 4 | 8), "One that is found in PATH");
+        CHECK(reads_when_confined(demo_dir, "no-such-c++", all, 6) == 1, "One that isn't there");
+        setenv("PATH", path_was, 1);
+        setenv("SDKROOT", root, 1);
+        CHECK(reads_when_confined(demo_dir, "no-such-c++", all, 6) == 1, "SDKROOT around the app opens nothing");
+        setenv("SDKROOT", beside, 1);
+        CHECK(reads_when_confined(demo_dir, "no-such-c++", all, 6) == (1 | 16), "SDKROOT elsewhere is read");
+        unsetenv("SDKROOT");
+        CHECK(reads_when_confined("build/no-such-folder", NULL, all, 6) == -1 && reads_when_confined("build/no-such-folder", "c++", all, 6) == -1, "Without its folder nothing is confined, and it says so");
+        for (int i = 0; i < 6; i++) unlink(paths[i]);
+        for (int i = 5; i >= 0; i--) { char p[PATH_MAX + 32]; snprintf(p, sizeof(p), "%s/%s", root, DIRS[i]); rmdir(p); }
+        CHECK(rmdir(root) == 0, "nothing is left");
+        free(path_was);
+    } else CHECK(*why, "Where nothing can be confined, it says so");
 
     lyn_db_close(db);
     printf("PASS: %d/%d core & security checks passed!\n", g_pass, g_pass);
