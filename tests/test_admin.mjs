@@ -282,7 +282,7 @@ try {
   same((await invoke(item('Price it').id, { skus: ['a', 'b'] }, ada)).json.result, { skus: 2, discount: null, currency: 'EUR', vat: 21.5, round: true, paid: 'nothing' }, 'what is left out has the value C++ gives it');
   same((await invoke(item('Price it').id, { skus: [], discount: 5, currency: 'PHP', vat: 12, round: false, paid: { amount: 1, currency: 'USD' } }, ada)).json.result, { skus: 0, discount: 5, currency: 'PHP', vat: 12, round: false, paid: 'USD' }, 'and what is there its own');
   const wrongStruct = await invoke(item('Price it').id, { skus: 'one', paid: { amount: 'much' } }, ada);
-  same([wrongStruct.status, wrongStruct.json.error?.startsWith('skus has to be ')], [422, true], `a text where a list belongs: ${wrongStruct.json.error}`);
+  same([wrongStruct.status, wrongStruct.json.error?.startsWith('skus has to be ')], [422, true], `a text where a list belongs, and of two mistakes the first: ${wrongStruct.json.error}`);
   const broke = await invoke(item('Breaks').id, {}, ada);
   same([broke.status, broke.json.ok, broke.json.status], [500, false, 500], 'an exception is an answer, not the end of the server');
 

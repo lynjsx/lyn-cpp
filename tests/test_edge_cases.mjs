@@ -106,13 +106,21 @@ try {
     ['Sec-Fetch-Site', ['Sec-Fetch-Site: same-origin', 'Sec-Fetch-Site: cross-site']], ['Sec-Fetch-Site, the other way', ['Sec-Fetch-Site: cross-site', 'Sec-Fetch-Site: same-origin']], ['Sec-Fetch-Site, its last one empty', ['Sec-Fetch-Site: cross-site', 'Sec-Fetch-Site:']],
     ['X-Forwarded-For', ['X-Forwarded-For: 127.0.0.1', 'X-Forwarded-For: 9.9.9.9']], ['X-Forwarded-For, the other way', ['X-Forwarded-For: 9.9.9.9', 'x-forwarded-for: 127.0.0.1']], ['Forwarded', ['Forwarded: for=127.0.0.1', 'Forwarded: for=9.9.9.9']]]) {
     const code = await bare([...OVERVIEW, ...more]);
-    check(code === 400 || code === 403, `twice: ${what}`, code);
+    same(code, /^(Host|Origin)/.test(what) ? 400 : 403, `twice: ${what}`);
   }
 
   /* ... and its session is good for nothing else than this computer */
   const quick = (await admin('dev-login', { id: 1 })).cookie;
   same([(await admin('schema', undefined, cookie(quick))).status, (await admin('schema', undefined, { ...cookie(quick), Host: 'tunnel.test' })).status], [200, 401], 'the session of one click ends when it comes by another name');
   same((await admin('schema', undefined, cookie(quick))).status, 401, 'for good');
+  const [relayed, switched, back] = [(await admin('dev-login', { id: 1 })).cookie, (await admin('dev-login', { id: 1 })).cookie, (await admin('dev-login', { id: 1 })).cookie];
+  await ask(s, '/', { headers: { ...cookie(relayed), Host: 'localhost', 'X-Forwarded-For': '9.9.9.9' } });
+  same((await admin('schema', undefined, cookie(relayed))).status, 401, 'and when a tunnel that calls itself localhost brings it to a page of the app');
+  const start = await post('impersonation/start', { id: 2 }, cookie(switched)), start2 = await post('impersonation/start', { id: 2 }, cookie(back)), stop = await post('impersonation/stop', {}, cookie(start2.cookie || back));
+  const now = start.cookie || switched, home = stop.cookie || start2.cookie || back, who = async c => (await get('impersonation', cookie(c))).json.currentUser?.id ?? null;
+  same([start.status, start2.status, stop.status, await who(now), await who(home), (await admin('schema', undefined, cookie(home))).status], [200, 200, 200, 2, 1, 200], 'acting as somebody else, and as oneself again');
+  for (const c of [now, home]) await ask(s, '/', { headers: { ...cookie(c), Host: 'tunnel.test' } });
+  same([await who(now), await who(home), (await admin('schema', undefined, cookie(home))).status], [null, null, 401], 'is still the session of one click');
   const signed = (await admin('login', { email: 'ada@example.com', password: 'the right one' })).cookie;
   same((await admin('schema', undefined, { ...cookie(signed), Host: 'tunnel.test' })).status, 200, 'one with a password goes on');
   for (const [what, c] of [['another signature', signed.replace(/.$/, x => (x === 'A' ? 'B' : 'A'))], ['nothing in it', signed.split('=')[0] + '='], ['junk', signed.split('=')[0] + '=%00%ff{}']]) same((await admin('schema', undefined, cookie(c))).status, 401, `a session with ${what}`);
@@ -211,7 +219,11 @@ try {
 // ---------------------------------------------------------------------------------------------------------------------
 s = await serve(dir, PORT, { env: { ...OFFLINE, LYN_ADMIN_HOSTS: 'tunnel.test' } });
 const oneClick = (await admin('dev-login', { id: 1 })).cookie;
-same((await admin('schema', undefined, cookie(oneClick))).status, 200, 'signed in with one click');
+const [later, live] = [(await admin('dev-login', { id: 1 })).cookie, (await admin('dev-login', { id: 1 })).cookie];
+same([(await admin('schema', undefined, cookie(oneClick))).status, (await admin('schema', undefined, cookie(later))).status, (await admin('schema', undefined, cookie(live))).status], [200, 200, 200], 'signed in with one click');
+await s.stop();
+s = await serve(dir, PORT, { env: { ...OFFLINE, LYN_ENV: 'production' } });
+same((await admin('schema', undefined, cookie(live))).status, 401, 'that session ends in production');
 await s.stop();
 s = await serve(dir, PORT, { env: { ...OFFLINE, LYN_ADMIN_HOSTS: 'tunnel.test', LYN_ADMIN_PASSWORD: 'the operator', LYN_ADMIN_EMAIL: 'boss@example.com', LYN_ADMIN_TOKEN: 't'.repeat(40) } });
 try {
@@ -222,12 +234,16 @@ try {
   same([r.status, (await admin('schema', undefined, { ...cookie(r.cookie), ...tunnel })).json?.mode?.startsWith('dev')], [200, false], 'at an allowed name the password works, and it isn\'t the developer\'s computer');
   same([(await admin('schema', undefined, { Host: 'tunnel.test', 'X-Lyn-Admin-Token': 't'.repeat(40) })).status, (await admin('schema', undefined, { Host: 'evil.test', 'X-Lyn-Admin-Token': 't'.repeat(40) })).status], [200, 403], 'a script with the token, at the names that are allowed');
   same((await ask(s, '/_lyn/studio', { headers: tunnel })).status, 403, 'Studio stays closed');
+  for (const [what, h] of [['another origin', { Origin: 'http://evil.test' }], ['another port', { Origin: 'http://localhost:1' }], ['another site', { 'Sec-Fetch-Site': 'cross-site' }], ['a subdomain', { 'Sec-Fetch-Site': 'same-site' }]])
+    same([(await admin('schema', undefined, { ...cookie(r.cookie), Host: 'tunnel.test', ...h })).status, (await admin('logout', {}, { ...cookie(r.cookie), Host: 'tunnel.test', ...h })).status], [403, 403], `the console with a password doesn't answer ${what}`);
+  same((await admin('schema', undefined, { ...cookie(r.cookie), Host: 'tunnel.test' })).status, 200, 'and nobody was signed out');
 } finally { await s.stop(); }
 
 /* The hash as docs/admin.md says to make it, in .env as it is */
 const HASH = (await sql(dir, 'SELECT password_hash FROM users WHERE id = 3')).out.trim();
 fs.appendFileSync(path.join(dir, '.env'), `LYN_ADMIN_PASSWORD_HASH=${HASH}\nLYN_ADMIN_USER=root\n`);
 s = await serve(dir, PORT, { env: OFFLINE });
+same((await admin('schema', undefined, cookie(later))).status, 401, 'a session of one click ends with a hash in .env as well');
 same([HASH.length > 40, (await admin('login', { username: 'root', password: 'the right one' })).status, (await admin('login', { username: 'root', password: HASH })).status], [true, 200, 401], 'LYN_ADMIN_PASSWORD_HASH in .env is what lyn::Auth::hash gives');
 await s.stop();
 
@@ -288,6 +304,7 @@ const world = {
   [RAW('Endless.lyncpp')]: [200, DEMO('lyn::Node Demo() {\n    volatile int go = 1;\n    while (go) { }\n    return <p></p>;\n}\n')],
   [RAW('Big.lyncpp')]: [200, DEMO("lyn::Node Demo() {\n    const std::string t(6000000, 'A');\n    return <p>{t}</p>;\n}\n")],
   [RAW('Hungry.lyncpp')]: [200, DEMO('#include <chrono>\n#include <thread>\nlyn::Node Demo() {\n    std::vector<std::string> kept;\n    for (int i = 0; i < 700; i++) { kept.emplace_back(1000000, static_cast<char>(i % 100 + 1)); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }\n    std::this_thread::sleep_for(std::chrono::seconds(3));\n    return <p>{kept.size()}</p>;\n}\n')],
+  [RAW('Fills.lyncpp')]: [200, DEMO('#include <cstdlib>\n#include <fstream>\nstatic bool fill() {\n    std::ofstream f(std::string(std::getenv("HOME")) + "/large");\n    const std::string mb(1000000, \'x\');\n    for (int i = 0; i < 100; i++) f << mb << std::flush;\n    return true;\n}\nstatic const bool filled = fill();\nlyn::Node Demo() { return <p>{filled ? "filled" : ""}</p>; }\n')],
   [RAW('Throws.lyncpp')]: [200, DEMO('lyn::Node Demo() {\n    if (lyn::Env::get("X").empty()) throw std::runtime_error("no X");\n    return <p></p>;\n}\n')],
 };
 const tell = more => github.tell({ ...world, ...more });
@@ -313,10 +330,14 @@ try {
   same([big.status, big.text.split('\n')[0]], [500, 'The demo printed more than 4 MB: it was stopped.'], 'one that prints without measure too');
   const hungry = await demo('Hungry');
   same([hungry.status, hungry.text.split('\n')[0]], [500, 'The demo used more than 512 MB of memory: it was stopped.'], 'and one that fills the memory');
+  const fills = await demo('Fills');
+  same([fills.status, fills.text.split('\n')[0], fs.readdirSync(path.join(site, '.lyn-cache/studio-demos')).filter(f => fs.existsSync(path.join(site, '.lyn-cache/studio-demos', f, 'tmp')))], [500, 'The demo ended before its page was done.', []], 'and one that fills the disk, already while it is loaded');
   const thrown = await demo('Throws');
   same([thrown.status < 501, (await get('overview')).status], [true, 200], `an exception in a demo stays in the demo: ${thrown.status}`);
   const two = await Promise.all([demo('Demo'), demo('Demo')]);
   same(two.map(r => r.status), [200, 200], 'the same demo twice at once');
+  const kept = path.join(site, '.lyn-cache/studio-demos'), large = fs.readdirSync(kept, { recursive: true }).filter(f => fs.statSync(path.join(kept, String(f))).size > 10e6);
+  same(large, [], 'no large file of the compiler stays with a demo');
   check(!fs.readdirSync(path.join(site, 'ui'), { recursive: true }).some(f => String(f).includes('demo')) && (await get('overview')).json.pagesCount === 1, 'and none of it is a part of the app');
 
   /* GitHub: out of reach, refusing, or answering something else */

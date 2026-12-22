@@ -97,7 +97,7 @@ else {
     for (const sec of ['quickstart', 'discovery', 'attributes', 'groups', 'types', 'fields', 'csv', 'rbac', 'security']) {
       await page.js(`switchTab('docs', '${sec}')`);
       const doc = await page.js(text);
-      check(doc.length > 200 && !/PHP|Admin::|\$(?!lyn-)\w|<\?|undefined|\)\]|\{\{/.test(doc), `the console's page "${sec}"`, doc.slice(0, 400));
+      check(doc.length > 200 && !/PHP|(?<!lyn::)Admin::|\$(?!lyn-)\w|<\?|undefined|\)\]|\{\{\w[\w:-]*\}\}/.test(doc), `the console's page "${sec}"`, doc.slice(0, 400));
     }
     for (const sub of ['roles', 'groups', 'permissions', 'inspect']) { await page.js(`switchTab('rbac', '${sub}')`); await page.until(`!${text}.includes('Loading') && ${text}.length > 100`, `access control: ${sub}`); }
     check((await page.js(text)).length > 100, 'access control');

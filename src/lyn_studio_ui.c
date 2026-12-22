@@ -1514,15 +1514,16 @@ static void api_remote_install(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp
  * app's memory nor what is set in its environment. (It still is a program of this account.) ---- */
 
 enum { DEMO_BROKEN = 3, DEMO_SLOW = 200, DEMO_ENDED = 201, DEMO_LARGE = 202, DEMO_HEAVY = 203 };
-enum { DEMO_SECONDS = 40, DEMO_RUNS = 10, DEMO_MAX = 4 * 1024 * 1024, DEMO_MAX_FILE = 64 * 1024 * 1024, DEMO_KEPT = 24 * 3600 };
+enum { DEMO_SECONDS = 40, DEMO_RUNS = 10, DEMO_MAX = 4 * 1024 * 1024, DEMO_MAX_FILE = 64 * 1024 * 1024, DEMO_MAX_BUILD = 1024 * 1024 * 1024, DEMO_KEPT = 24 * 3600 };
 #define DEMO_MEMORY (512LL * 1024 * 1024)
 
 /* lyncpp studio:demo <dir>: prints the page /. Only Studio starts it. */
 int lyn_studio_print_demo(const char *dir) {
     LynVal *errors = NULL;
-    struct rlimit none = {0, 0}, file = {DEMO_MAX_FILE, DEMO_MAX_FILE};
+    struct rlimit none = {0, 0}, file = {DEMO_MAX_FILE, DEMO_MAX_BUILD};
     setrlimit(RLIMIT_CORE, &none);
     setrlimit(RLIMIT_FSIZE, &file); /* it doesn't fill the disk with one file */
+    lyn_cc_file_limit(DEMO_MAX_BUILD); /* (what GCC makes of lyn.hpp alone has more than 64 MB) */
     fflush(stdout);
     int page = dup(STDOUT_FILENO); /* what the demo prints doesn't get into its page */
     dup2(STDERR_FILENO, STDOUT_FILENO);
@@ -1585,6 +1586,17 @@ static int64_t memory_of(pid_t pid) {
     if (f) fclose(f);
     return got == 2 ? (int64_t)resident * sysconf(_SC_PAGESIZE) : 0;
 #endif
+}
+
+/* What the compiler made of lyn.hpp for this demo alone: 25 MB with Clang, over 100 with GCC. The demo is built, it needs it no more. */
+static void drop_precompiled(const char *dir) {
+    char bin[PATH_MAX], p[PATH_MAX];
+    if ((size_t)snprintf(bin, sizeof(bin), "%s/.lyn-cache/bin", dir) >= sizeof(bin)) return;
+    DIR *d = opendir(bin);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d))) if (ends_with(de->d_name, ".gch") && (size_t)snprintf(p, sizeof(p), "%s/%s", bin, de->d_name) < sizeof(p)) unlink(p);
+    closedir(d);
 }
 
 /* 0 and the page in out, or why not: DEMO_*, or how the program ended; what it said is in says */
@@ -1657,6 +1669,7 @@ static int run_apart(const char *dir, LynBuf *out, LynBuf *says) {
     kill(-pid, SIGKILL); /* also what it left behind */
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) { }
     lyn_delete_tree(tmp);
+    drop_precompiled(dir);
     if (stop) return heavy ? DEMO_HEAVY : large ? DEMO_LARGE : DEMO_SLOW;
     return WIFEXITED(st) ? WEXITSTATUS(st) : WIFSIGNALED(st) && WTERMSIG(st) == SIGALRM ? DEMO_SLOW : DEMO_ENDED;
 }

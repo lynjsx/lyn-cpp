@@ -26,6 +26,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -884,19 +885,22 @@ static void write_wrappers(const Decl &d, std::string &o) {
     }
     size_t most = 0, least = 0;
     for (const Param &p : ps) if (!is_request(p.type)) { most++; if (p.def.empty()) least = most; }
+    /* The values are read one after the other, so that every compiler names the same one of two wrong ones (GCC reads the
+     * arguments of a call from the last to the first) */
     auto call = [&](size_t count) {
-        std::string a;
+        std::string a, read;
         size_t k = 0;
         for (const Param &p : ps) {
             if (is_request(p.type)) { a += (a.empty() ? "" : ",") + std::string("__a.req"); continue; }
             if (k >= count) break;
-            const std::string at = std::to_string(k++) + ",\"" + p.name + "\"";
+            const std::string v = "__v" + std::to_string(k), at = std::to_string(k++) + ",\"" + p.name + "\"";
             if (!a.empty()) a += ",";
-            if (takes_all(d)) a += "__a.all()";
-            else if (p.def.empty()) a += "__a.at<" + p.type + ">(" + at + ")";
-            else a += "__a.at_or<" + p.type + ">(" + at + ",[&]()->std::remove_cvref_t<" + p.type + ">{return " + p.def + ";})"; /* the console leaves one out in the middle */
+            if (takes_all(d)) { a += "__a.all()"; continue; }
+            a += "std::move(" + v + ")";
+            if (p.def.empty()) read += "auto " + v + "=__a.at<" + p.type + ">(" + at + ");";
+            else read += "auto " + v + "=__a.at_or<" + p.type + ">(" + at + ",[&]()->std::remove_cvref_t<" + p.type + ">{return " + p.def + ";});"; /* the console leaves one out in the middle */
         }
-        return "return " + d.name + "(" + a + ");";
+        return read + "return " + d.name + "(" + a + ");";
     };
     if (has(d, "Endpoint")) o += n + "ep_" + d.sym + "(LynReqCtx *rc){return lyn::rt::endpoint(rc,[&](lyn::rt::Args& __a){(void)__a;" + call(0) + "});}\n";
     o += n + "rpc_" + d.sym + "(LynReqCtx *rc,const LynVal *args){return lyn::rt::rpc(rc,args,[&](lyn::rt::Args& __a){(void)__a;";
@@ -1292,6 +1296,9 @@ const char *lyn_cc_bin(void) {
     return "c++";
 }
 
+static long long cc_file_limit = 0;
+void lyn_cc_file_limit(long long bytes) { cc_file_limit = bytes; }
+
 /* Without a shell in between; everything they say goes to outs */
 void lyn_run_ccs(char *const *const *argvs, size_t n, int at_once, LynBuf *outs, bool *oks) {
     struct Run { pid_t pid = -1; int fd = -1; size_t i = 0; };
@@ -1310,6 +1317,7 @@ void lyn_run_ccs(char *const *const *argvs, size_t n, int at_once, LynBuf *outs,
             pid_t pid = fork();
             if (pid < 0) { close(fd[0]); close(fd[1]); continue; }
             if (pid == 0) {
+                if (cc_file_limit) { struct rlimit most = {static_cast<rlim_t>(cc_file_limit), static_cast<rlim_t>(cc_file_limit)}; setrlimit(RLIMIT_FSIZE, &most); }
                 setenv("LC_ALL", "C", 1);
                 dup2(fd[1], STDOUT_FILENO);
                 dup2(fd[1], STDERR_FILENO);

@@ -240,7 +240,7 @@ try {
   await settle();
   // A table that can't be read: its module isn't there
   await s.stop();
-  await run(['-batch', path.join(dir, 'database/app.sqlite'), "PRAGMA writable_schema = ON; INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES ('table', 'broken', 'broken', 0, 'CREATE VIRTUAL TABLE broken USING nosuchmodule(id)');"], { bin: 'sqlite3' });
+  await run(['-batch', path.join(dir, 'database/app.sqlite'), '.dbconfig defensive off', "PRAGMA writable_schema = ON; INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES ('table', 'broken', 'broken', 0, 'CREATE VIRTUAL TABLE broken USING nosuchmodule(id)');"], { bin: 'sqlite3' });
   s = await serve(dir, PORT, { env: { ...github.env, LYN_JOBS: 'off' } });
   const tables = (await studio('db/tables')).tables;
   same([tables.find(t => t.name === 'broken').rows, tables.find(t => t.name === 'broken').columns, tables.find(t => t.name === 'users').rows], [null, [], 2], 'a table that can\'t be read, beside one that can');
