@@ -514,7 +514,10 @@ static bool build_native_bundle(LynApp *app, const char *const *files, const siz
         const LynVal *more = lyn_obj_get(app->config, "cc");
         snprintf(tmp, sizeof(tmp), "%s/new_%d_%.16s." LIB_EXT, dir, (int)getpid(), hash);
         arg(&link, "-o"); arg(&link, tmp);
-        for (size_t i = 0; i < lyn_arr_len(more); i++) arg(&link, lyn_as_str(lyn_arr_get(more, i), ""));
+        for (size_t i = 0; i < lyn_arr_len(more); i++) {
+            const char *m = lyn_as_str(lyn_arr_get(more, i), "");
+            if (*m) arg(&link, m); /* (GCC takes an empty one for a file) */
+        }
         said.len = 0;
         lynbuf_puts(&said, "");
         ok = lyn_run_cc(link.v, &said);

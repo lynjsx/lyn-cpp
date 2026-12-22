@@ -265,7 +265,7 @@ const mixed = app('project-more', {
   'third/third.hpp': '#pragma once\ninline int third() { return 33; }\n',
   'ui/Api.lyncpp': `${H}\n// @Endpoint("GET", "/api/mail/{to}")\nlyn::Json mail_it(const lyn::Request& r) { return lyn::Mailer::send(r.param("to"), "Tea", "Hello\\n.\\nBye", false, "Shop <shop@example.com>"); }\n`,
   '.env': `MAIL_DRIVER=smtp\nSMTP_HOST=127.0.0.1\nSMTP_PORT=${PORT + 3}\n`,
-}, { cc: ['-DGREETING="hello "', `-I${path.join(TMP, 'project-more/third')}`, '-Wl,-x', 5] });
+}, { cc: ['-DGREETING="hello "', `-I${path.join(TMP, 'project-more/third')}`, '-Wl,-x', 5, ''] });
 const bin = path.join(mixed, '.lyn-cache/bin'), ago = new Date(Date.now() - 8 * 86400e3);
 fs.mkdirSync(bin, { recursive: true });
 for (const [f, old] of [['app_old.so', true], ['pre_old.hpp', true], ['pre_used.hpp', true], ['pre_used.hpp.gch', false], ['obj_new.o', false], ['mine.txt', true]]) {
