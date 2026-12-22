@@ -4,116 +4,123 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, app, ask, check, done, page, rpc, run, same, scripts, serve, shape, PORT } from './lib.mjs';
 
+const H = '#include <lyn/lyn.hpp>\n';
 const files = {
-  'app/shop.h': `#include "lyn.h"
-#include <stdarg.h>
-static inline LynVal *obj_(const char *key, ...) {
-    LynVal *o = lyn_obj();
-    va_list ap;
-    va_start(ap, key);
-    for (; key; key = va_arg(ap, const char *)) lyn_obj_set(o, key, va_arg(ap, LynVal *));
-    va_end(ap);
-    return o;
-}
-#define obj(...) obj_(__VA_ARGS__, (char *)NULL)
+  'app/shop.hpp': `#pragma once
+${H}
+void sell_teas();
 `,
-  'app/boot.c': `#include "shop.h"
-static LynVal *empty_the_cache(const LynVal *args) {
-    if (strcmp(lyn_obj_get_str(args, "tag", ""), "bad") == 0) { lyn_throw_invalid(lyn_json("{\\"tag\\": \\"No such tag\\"}")); return NULL; }
-    if (strcmp(lyn_obj_get_str(args, "tag", ""), "worse") == 0) { lyn_throw(409, "It is in use"); return NULL; }
-    return obj("got", lyn_clone(args), "password_hash", lyn_str("not to be seen"));
+  'app/boot.cpp': `#include "shop.hpp"
+void sell_teas() {
+    using namespace lyn;
+    Db::execScript("CREATE TABLE IF NOT EXISTS teas (sku TEXT PRIMARY KEY, name TEXT, stock INTEGER);"
+                   "INSERT OR IGNORE INTO teas VALUES ('assam','Assam',10), ('sencha','Sencha',8);");
 }
-void lyn_app_bootstrap(LynApp *app) {
-    db_exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, username TEXT, role TEXT, password_hash TEXT)", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS teas (sku TEXT PRIMARY KEY, name TEXT, stock INTEGER)", NULL);
-    db_exec("INSERT OR IGNORE INTO teas VALUES ('assam','Assam',10), ('sencha','Sencha',8)", NULL);
-    static const char *const WHO[][4] = {{"Ada", "ada@example.com", "ada", "admin"}, {"Mia", "mia@example.com", "mia", "member"}, {"Olga", "olga@example.com", "olga", "Owner"}, {"Ops", "ops@example.com", "ops", "operator"}};
+static lyn::Json empty_the_cache(const lyn::Json& args) {
+    if (args.str("tag") == "bad") throw lyn::Invalid(lyn::Json::object({{"tag", "No such tag"}}));
+    if (args.str("tag") == "worse") throw lyn::RpcError("It is in use", 409);
+    return lyn::Json::object({{"got", args}, {"password_hash", "not to be seen"}});
+}
+void lyn_app_bootstrap(lyn::App&) {
+    using namespace lyn;
+    Db::exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, username TEXT, role TEXT, password_hash TEXT)");
+    sell_teas();
+    const char *const WHO[][4] = {{"Ada", "ada@example.com", "ada", "admin"}, {"Mia", "mia@example.com", "mia", "member"}, {"Olga", "olga@example.com", "olga", "Owner"}, {"Ops", "ops@example.com", "ops", "operator"}};
     for (int i = 0; i < 4; i++) {
-        if (db_query_one("SELECT id FROM users WHERE id = ?", lyn_arr1(lyn_int(i + 1)))) continue;
-        LynVal *row = lyn_arr1(lyn_int(i + 1));
-        for (int k = 0; k < 4; k++) lyn_arr_push(row, lyn_str(WHO[i][k]));
-        lyn_arr_push(row, lyn_str(auth_hash("the right one")));
-        db_exec("INSERT INTO users VALUES (?,?,?,?,?,?)", row);
+        if (Db::scalarInt("SELECT COUNT(*) FROM users WHERE id = ?", {i + 1})) continue;
+        Db::exec("INSERT INTO users VALUES (?,?,?,?,?,?)", {i + 1, WHO[i][0], WHO[i][1], WHO[i][2], WHO[i][3], Auth::hash("the right one")});
     }
-    lyn_perms_define_perm(app->perms, "teas.view", "Shop", "May see the teas");
-    lyn_perms_grant_role(app->perms, "keeper", "teas.view");
-    lyn_perms_grant_role(app->perms, "keeper", "admin.access");
-    lyn_perms_grant_role(app->perms, "keeper", "admin.rbac");
-    lyn_perms_grant_role(app->perms, "big", "teas.edit");
-    lyn_perms_deny_role(app->perms, "big", "teas.burn");
-    lyn_perms_assign_user_role(app->perms, "4", "keeper");
-    lyn_perms_grant_user(app->perms, "1", "billing.refund");
-    admin_group("Shop", "box", 1, "What is sold");
-    admin_register((LynAdminItem){.id = "cache.clear", .title = "Empty the cache", .group = "System", .type = "action", .params = "tag, limit:int, dry_run:bool",
-        .fields = "{\\"limit\\": {\\"default\\": 5}, \\"tag\\": {\\"placeholder\\": \\"all\\"}}", .danger = true, .confirm = "Really?", .run = empty_the_cache});
+    Perms::define("teas.view", "Shop", "May see the teas");
+    Perms::defineRole("keeper", "Keeps the shop");
+    Perms::grantRole("keeper", {"teas.view", "admin.access", "admin.rbac"});
+    Perms::grantRole("big", "teas.edit");
+    Perms::denyRole("big", "teas.burn");
+    Perms::assignRole("4", "keeper");
+    Perms::grantUser("1", "billing.refund");
+    Admin::group("Shop", "box", 1, "What is sold");
+    Admin::add({.id = "cache.clear", .title = "Empty the cache", .group = "System", .type = "action", .params = "tag, limit:int, dry_run:bool",
+                .fields = Json::object({{"limit", Json::object({{"default", 5}})}, {"tag", Json::object({{"placeholder", "all"}})}}), .confirm = "Really?", .danger = true, .run = empty_the_cache});
 }
 `,
-  'ui/pages/index.lync': '// @Namespace("shop")\n#include "lyn.h"\n' + page('Index', '    return <main><button permission="teas.edit">Edit</button>{is_allowed("teas.view") ? <b>1</b> : null}</main>;'),
-  'ui/admin/actions.lync': `// @Namespace("shop.admin.billing")
-#include "shop.h"
+  'ui/pages/Index.lyncpp': `${H}namespace shop {\nlyn::Node Index() {\n    return <main><button permission="teas.edit">Edit</button>{lyn::can("teas.view") ? <b>1</b> : nullptr}</main>;\n}\n}\n`,
+  'ui/admin/Actions.lyncpp': `#include "shop.hpp"
+#include <map>
+namespace shop::admin::billing {
 // Every tea of the shop
 // @Endpoint("GET", "/api/admin/teas")
 // @Admin(title="Teas", type="table", group="Shop", icon="box", order=1, columns="sku, name", fields='{"q": {"label": "Search"}, "sort": {"options": {"name": "Name", "stock": "In stock"}}}')
-LynVal *api_teas(void) { return db_query("SELECT * FROM teas WHERE name LIKE ? ORDER BY sku", lyn_arr1(lyn_str(lyn_fmt("%%%s%%", req_query("q"))))); }
+lyn::Json api_teas(const lyn::Request& r) { return lyn::Db::query("SELECT * FROM teas WHERE name LIKE ? ORDER BY sku", {"%" + r.query("q") + "%"}); }
 // @Endpoint("POST", "/api/admin/teas/{sku}")
 // @Admin(title="Change a tea", group="Shop", fields='{"stock": {"type": "number", "min": 0}, "note": {"type": "textarea", "required": false}, "active": {"type": "checkbox"}}')
-LynVal *api_change(void) {
-    const LynVal *b = req_body();
-    if (lyn_obj_get_int(b, "stock", 0) > 100) { lyn_throw_invalid(lyn_validate(b, lyn_json("{\\"stock\\": \\"max:100\\"}"))); return NULL; }
-    return obj("sku", lyn_str(req_param("sku")), "stock", lyn_int(lyn_obj_get_int(b, "stock", -1)), "active", lyn_bool(lyn_obj_get_bool(b, "active", false)));
+lyn::Json api_change(const lyn::Request& r) {
+    const lyn::Json b = r.body();
+    lyn::Json errors = lyn::Validator::check(b, lyn::Json::object({{"stock", "max:100"}}));
+    if (!errors.empty()) throw lyn::Invalid(errors);
+    return lyn::Json::object({{"sku", r.param("sku")}, {"stock", b.integer("stock", -1)}, {"active", b.flag("active")}});
 }
 // @Endpoint("POST", "/api/admin/teas-csv")
 // @Admin(group="Shop", type="import", fields='{"file": {"type": "file"}}')
-LynVal *api_import(void) { return lyn_int(1); }
+int api_import() { return 1; }
 // @Endpoint("DELETE", "/admin/orders/:id")
 // @Auth("admin")
-LynVal *delete_order(void) { return obj("gone", lyn_str(req_param("id"))); }
+lyn::Json delete_order(const lyn::Request& r) { return lyn::Json::object({{"gone", r.param("id")}}); }
 // @Endpoint("POST", "/api/admin/check")
 // @Admin(title="Check", type="form", group="Shop", fields='{"name": {"required": false}}')
-LynVal *api_check(void) {
-    if (strcmp(lyn_obj_get_str(req_body(), "name", ""), "taken") == 0) { Page_status(409); return obj("error", lyn_str("It is taken")); }
-    Page_status(422);
-    return lyn_obj_get(lyn_validate(req_body(), lyn_json("{\\"name\\": \\"required\\"}")), "errors");
+lyn::Json api_check(const lyn::Request& r) {
+    if (r.body().str("name") == "taken") { lyn::Page::status(409); return lyn::Json::object({{"error", "It is taken"}}); }
+    lyn::Page::status(422);
+    return lyn::Validator::check(r.body(), lyn::Json::object({{"name", "required"}}));
 }
 // @Endpoint("GET", "/api/admin/export")
 // @Admin(title="Export", type="custom", group="Shop")
-LynVal *api_export(void) { Page_csv("teas.csv", lyn_json("[[\\"a\\", 1]]")); return NULL; }
+lyn::Response api_export() { return lyn::Response::csv("teas.csv", lyn::Json::array({lyn::Json::array({"a", 1})})); }
+
+struct Money { double amount; std::string currency; };
+LYN_JSON(Money, amount, currency);
 
 // @Admin(title="Refund", type="form", group="Billing", ability="billing.refund", confirm="Refund it?", submitLabel="Refund")
-LynVal *refund(int64_t invoice_id, double amount, const char *reason, bool notify, const LynVal *meta) {
-    return obj("invoice_id", lyn_int(invoice_id), "amount", lyn_double(amount), "reason", lyn_str(reason), "notify", lyn_bool(notify), "meta", lyn_clone(meta));
+lyn::Json refund(int64_t invoice_id, double amount, const std::string& reason, bool notify, const lyn::Json& meta) {
+    return lyn::Json::object({{"invoice_id", invoice_id}, {"amount", amount}, {"reason", reason}, {"notify", notify}, {"meta", meta}});
+}
+// What C++ says of a parameter: one that may be left out, one with a value of its own, a list and a struct
+// @Admin(title="Price it", type="form", group="Billing")
+lyn::Json price(const std::vector<std::string>& skus, std::optional<int> discount, const std::string& currency = "EUR", double vat = 21.5, bool round = true, const std::optional<Money>& paid = std::nullopt) {
+    return lyn::Json::object({{"skus", skus.size()}, {"discount", discount}, {"currency", currency}, {"vat", vat}, {"round", round}, {"paid", paid ? paid->currency : "nothing"}});
 }
 // @Admin(type="stats", group="Billing", autoLoad=false)
 // @Auth("admin")
-LynVal *invoice_stats(void) { return obj("open", lyn_int(3)); }
+std::map<std::string, int> invoice_stats() { return {{"open", 3}}; }
 // @Admin(title="Anything", group="Billing", type="form", fields='{"what": {"required": true}}')
-LynVal *anything(const LynVal *args) { return lyn_clone(args); }
+lyn::Json anything(const lyn::Json& args) { return args; }
 // @Admin(hidden=true)
-LynVal *not_shown(void) { return lyn_int(1); }
+int not_shown() { return 1; }
 // @Admin(title="For keepers", group="Shop")
 // @Permission("teas.view")
-LynVal *for_keepers(void) { return lyn_int(7); }
+int for_keepers() { return 7; }
 // @Admin(title="Slowly", group="Shop", type="action")
 // @RateLimit(2, 60)
-LynVal *slowly(void) { return lyn_int(1); }
-LynVal *no_annotation(void) { return lyn_int(1); }
-`,
-  'ui/api.lync': '// @Namespace("shop")\n#include "lyn.h"\n// @Endpoint("GET", "/api/teas")\nLynVal *api_public(void) { return lyn_arr(); }\n',
-  // what a page calls is callable from the browser: the console calls it as the page does
-  'ui/pages/ops.lync': `// @Namespace("shop")
-#include "lyn.h"
-// @Auth("admin")
-LynNode Ops(void) {
-    LynVal *n = state(0);
-    return <button onClick={async () => { n = await restock("assam", 2); await admin_ping(); await plain_one(); }}>{n}</button>;
+int slowly() { return 1; }
+// @Admin(title="Breaks", group="Shop", type="action")
+int breaks() { throw std::runtime_error("the drawer is stuck"); }
+int no_annotation() { return 1; }
 }
+`,
+  'ui/Api.lyncpp': `${H}namespace shop {\n// @Endpoint("GET", "/api/teas")\nlyn::Json api_public() { return lyn::Json::array(); }\n}\n`,
+  // what a page calls is callable from the browser: the console calls it as the page does
+  'ui/pages/Ops.lyncpp': `${H}namespace shop {
 // @Auth("admin")
 // @Admin(title="Restock", group="Shop", type="form")
-LynVal *restock(const char *sku, int count) { return lyn_str(lyn_fmt("%s +%d", sku, count)); }
+std::string restock(const std::string& sku, int count) { return sku + " +" + std::to_string(count); }
 // @Auth("admin")
-LynVal *admin_ping(void) { return lyn_str("pong"); }
+std::string admin_ping() { return "pong"; }
 // @Public
-LynVal *plain_one(void) { return lyn_int(1); }
+int plain_one() { return 1; }
+// @Auth("admin")
+lyn::Node Ops() {
+    auto n = lyn::state("");
+    return <button onClick={[&] { n = restock("assam", 2); admin_ping(); plain_one(); }}>{n}</button>;
+}
+}
 `,
 };
 const CONFIG = { sources: ['ui'], database: 'database/app.sqlite', auth: { table: 'users' } };
@@ -223,14 +230,14 @@ try {
   const wanted = [...new Set([...ui('admin.html').matchAll(/\bT\('(\w+)'/g)].map(m => m[1]))].sort();
   check(wanted.length > 5 && wanted.every(k => schema.text[k]), 'every text the page asks for', wanted.filter(k => !schema.text[k]));
   const item = title => schema.items.find(i => i.title === title), param = (title, name) => item(title)?.params.find(p => p.name === name);
-  same(schema.items.map(i => i.id).sort(), ['admin_rpc:shop.admin.billing.anything', 'admin_rpc:shop.admin.billing.invoice_stats', 'admin_rpc:shop.admin.billing.refund', 'admin_rpc:shop.admin.billing.slowly',
+  same(schema.items.map(i => i.id).sort(), ['admin_rpc:shop.admin.billing.anything', 'admin_rpc:shop.admin.billing.breaks', 'admin_rpc:shop.admin.billing.invoice_stats', 'admin_rpc:shop.admin.billing.price', 'admin_rpc:shop.admin.billing.refund', 'admin_rpc:shop.admin.billing.slowly',
     'endpoint:DELETE:/admin/orders/{id}', 'endpoint:GET:/api/admin/export', 'endpoint:GET:/api/admin/teas', 'endpoint:POST:/api/admin/check', 'endpoint:POST:/api/admin/teas-csv', 'endpoint:POST:/api/admin/teas/{sku}',
-    'registered:cache.clear', 'rpc:shop.admin_ping', 'rpc:shop.restock'], 'what is shown: @Admin, the names and addresses of administrators, admin_register(); nothing hidden or public');
-  same(schema.counts, { total: 13, groups: schema.groups.length, endpoints: 6, rpcs: 2, adminRpcs: 5, byType: schema.counts.byType }, 'the counts');
-  same(Object.values(schema.counts.byType).reduce((a, b) => a + b, 0), 13, 'by type');
-  same([schema.groups[0].name, schema.groups[0].slug, schema.groups[0].icon, schema.groups[0].order, schema.groups[0].description], ['Shop', 'shop', 'box', 1, 'What is sold'], 'admin_group() comes first');
+    'registered:cache.clear', 'rpc:shop.admin_ping', 'rpc:shop.restock'], 'what is shown: @Admin, the names and addresses of administrators, Admin::add(); nothing hidden or public');
+  same(schema.counts, { total: 15, groups: schema.groups.length, endpoints: 6, rpcs: 2, adminRpcs: 7, byType: schema.counts.byType }, 'the counts');
+  same(Object.values(schema.counts.byType).reduce((a, b) => a + b, 0), 15, 'by type');
+  same([schema.groups[0].name, schema.groups[0].slug, schema.groups[0].icon, schema.groups[0].order, schema.groups[0].description], ['Shop', 'shop', 'box', 1, 'What is sold'], 'Admin::group() comes first');
   const teas = item('Teas');
-  same([teas.kind, teas.type, teas.method, teas.path, teas.columns, teas.autoLoad, teas.submitLabel, teas.discovery, teas.description, teas.source, teas.icon], ['endpoint', 'table', 'GET', '/api/admin/teas', ['sku', 'name'], true, 'Load', 'attribute', 'Every tea of the shop', 'ui/admin/actions.lync:6', 'box'], 'an endpoint with @Admin');
+  same([teas.kind, teas.type, teas.method, teas.path, teas.columns, teas.autoLoad, teas.submitLabel, teas.discovery, teas.description, teas.source, teas.icon], ['endpoint', 'table', 'GET', '/api/admin/teas', ['sku', 'name'], true, 'Load', 'attribute', 'Every tea of the shop', 'ui/admin/Actions.lyncpp:7', 'box'], 'an endpoint with @Admin');
   same(param('Teas', 'sort'), { name: 'sort', label: 'Sort', valueType: 'string', input: 'select', source: 'query', required: false, nullable: false, default: '', placeholder: '', help: '',
     options: [{ value: 'name', label: 'Name' }, { value: 'stock', label: 'In stock' }], min: null, max: null, step: null, rows: 3 }, 'a field with a choice');
   same(item('Change a tea').params.map(p => [p.name, p.valueType, p.input, p.source, p.required, p.default]), [['sku', 'string', 'text', 'path', true, null], ['stock', 'int', 'number', 'body', true, null], ['note', 'string', 'textarea', 'body', false, ''], ['active', 'bool', 'checkbox', 'body', false, false]], 'its fields');
@@ -240,7 +247,7 @@ try {
   same([item('Refund').confirm, item('Refund').submitLabel, item('Refund').ability, item('Refund').danger], ['Refund it?', 'Refund', 'billing.refund', false], 'what @Admin says');
   const order = schema.items.find(i => i.method === 'DELETE');
   same([order.discovery, order.type, order.danger, order.group, order.ability, order.confirm, order.attributes.includes('// @Auth("admin")')], ['convention', 'action', true, 'Orders', 'admin', 'Are you sure you want to run Delete Order?', true], 'one without @Admin gets what its name and address say');
-  same([item('Empty the cache').discovery, item('Empty the cache').params.map(p => [p.name, p.valueType, p.default, p.placeholder])], ['registered', [['tag', 'string', null, 'all'], ['limit', 'int', 5, ''], ['dry_run', 'bool', false, '']]], 'admin_register()');
+  same([item('Empty the cache').discovery, item('Empty the cache').params.map(p => [p.name, p.valueType, p.default, p.placeholder])], ['registered', [['tag', 'string', null, 'all'], ['limit', 'int', 5, ''], ['dry_run', 'bool', false, '']]], 'Admin::add()');
   same([item('Empty the cache').kind, item('Refund').icon, schema.groups.find(g => g.name === 'Billing').icon], ['admin_rpc', '', ''], 'a registered one runs like any function of the console, and what has no icon says so with ""');
   same([item('Invoice Stats').autoLoad, item('Restock').fn, item('Restock').kind], [false, 'shop.restock', 'rpc'], 'autoLoad=false, and the name the page calls');
 
@@ -253,13 +260,13 @@ try {
   same((await invoke(teas.id, { q: 'enc' }, ada)).json.result, [{ sku: 'sencha', name: 'Sencha', stock: 8 }], 'a GET endpoint gets its query');
   same((await invoke(item('Change a tea').id, { sku: 'a b/c', stock: 4, active: true }, ada)).json.result, { sku: 'a b/c', stock: 4, active: true }, 'a POST endpoint its address and body');
   const tooMany = await invoke(item('Change a tea').id, { sku: 'x', stock: 400 }, ada);
-  same([tooMany.status, Object.keys(tooMany.json.errors ?? {})], [422, ['stock']], 'what lyn_validate finds stands beside its field');
+  same([tooMany.status, Object.keys(tooMany.json.errors ?? {})], [422, ['stock']], 'what lyn::Validator finds stands beside its field');
   const mine = [await invoke(item('Check').id, {}, ada), await invoke(item('Check').id, { name: 'taken' }, ada)];
   same(mine.map(r => [r.status, r.json.ok, r.json.error, r.json.errors, 'result' in r.json]), [[422, false, 'This field is required.', { name: ['This field is required.'] }, false], [409, false, 'It is taken', undefined, false]], 'an endpoint that answers with a status of its own');
   same((await invoke(order.id, { id: '12' }, ada)).json.result, { gone: '12' }, 'an address with :id');
   const csv = await invoke(item('Export').id, {}, ada);
   same([csv.status, /^text\/csv/.test(csv.headers['content-type']), csv.headers['content-disposition'], typeof csv.json?.result], [200, false, undefined, 'string'], 'a file stays an answer of the console');
-  same((await invoke(item('Anything').id, { what: 'x', more: 1 }, ada)).json.result, { what: 'x', more: 1 }, 'const LynVal *args gets everything');
+  same((await invoke(item('Anything').id, { what: 'x', more: 1 }, ada)).json.result, { what: 'x', more: 1 }, 'const lyn::Json& args gets everything');
   const reg = await invoke('registered:cache.clear', { tag: 'pages' }, ada);
   same([reg.json.result, reg.text.includes('not to be seen')], [{ got: { tag: 'pages', limit: 5, dry_run: false } }, false], 'a registered function, without what looks like a password');
   same([(await invoke('registered:cache.clear', { tag: 'bad' }, ada)).json.errors, (await invoke('registered:cache.clear', { tag: 'worse' }, ada)).status], [{ tag: ['No such tag'] }, 409], 'and its errors');
@@ -269,6 +276,15 @@ try {
   same((await post('invoke', { fn: 'shop.plain_one', args: {} }, ada)).status, 400, 'and never by the name of a function');
   const slow = []; for (let i = 0; i < 3; i++) slow.push(await invoke(item('Slowly').id, {}, ada));
   same([slow.map(r => r.status), Number(slow[2].headers['retry-after']) > 0], [[200, 200, 429], true], '@RateLimit counts here too');
+
+  same(item('Price it').params.map(p => [p.name, p.valueType, p.input, p.required, p.nullable, p.default]), [['skus', 'array', 'json', true, false, null], ['discount', 'int', 'number', false, true, null], ['currency', 'string', 'text', false, false, 'EUR'],
+    ['vat', 'float', 'number', false, false, 21.5], ['round', 'bool', 'checkbox', false, false, true], ['paid', 'array', 'json', false, true, null]], 'what C++ says of the parameters: their defaults, std::optional, lists and structs');
+  same((await invoke(item('Price it').id, { skus: ['a', 'b'] }, ada)).json.result, { skus: 2, discount: null, currency: 'EUR', vat: 21.5, round: true, paid: 'nothing' }, 'what is left out has the value C++ gives it');
+  same((await invoke(item('Price it').id, { skus: [], discount: 5, currency: 'PHP', vat: 12, round: false, paid: { amount: 1, currency: 'USD' } }, ada)).json.result, { skus: 0, discount: 5, currency: 'PHP', vat: 12, round: false, paid: 'USD' }, 'and what is there its own');
+  const wrongStruct = await invoke(item('Price it').id, { skus: 'one', paid: { amount: 'much' } }, ada);
+  same([wrongStruct.status, wrongStruct.json.error?.startsWith('skus has to be ')], [422, true], `a text where a list belongs: ${wrongStruct.json.error}`);
+  const broke = await invoke(item('Breaks').id, {}, ada);
+  same([broke.status, broke.json.ok, broke.json.status], [500, false, 500], 'an exception is an answer, not the end of the server');
 
   /* ---------------- an account that isn't an administrator's ---------------- */
   const ops = await enter('ops@example.com'), KEEPERS = 'admin_rpc:shop.admin.billing.for_keepers';
@@ -280,11 +296,11 @@ try {
   /* ---------------- Access Control ---------------- */
   const { json: rbac } = await get('rbac', ada);
   shape(rbac, { ok: 'boolean', dbAvailable: 'boolean', permissions: [{ key: 'string', label: 'string', category: 'string', description: 'string', isCustom: 'boolean', sources: 'object' }],
-    roles: [{ id: 'number', name: 'string', slug: 'string', description: 'string', permissions: 'object', permissionCount: 'number', groupIds: 'object', groupCount: 'number' }], groups: 'object', users: [{ id: 'string', name: 'string', email: 'string', role: 'string' }] }, 'rbac');
+    roles: [{ id: 'number', name: 'string', slug: 'string', description: 'string', isSystem: 'boolean', permissions: 'object', permissionCount: 'number', groupIds: 'object', groupCount: 'number' }], groups: 'object', users: [{ id: 'string', name: 'string', email: 'string', role: 'string' }] }, 'rbac');
   same(Object.keys(rbac.users[0]), ['id', 'name', 'email', 'role'], 'accounts without anything else of their row');
   const perm = key => rbac.permissions.find(p => p.key === key);
   same([perm('teas.view').category, perm('teas.view').description, perm('teas.view').sources.map(x => [x.kind, x.component, x.file, typeof x.line]).sort()],
-    ['Shop', 'May see the teas', [['function_attr', 'for_keepers', 'ui/admin/actions.lync', 'number'], ['jsx_flow', 'Index', 'ui/pages/index.lync', 'number']]], 'where a permission is asked for');
+    ['Shop', 'May see the teas', [['function_attr', 'for_keepers', 'ui/admin/Actions.lyncpp', 'number'], ['jsx_flow', 'Index', 'ui/pages/Index.lyncpp', 'number']]], 'where a permission is asked for');
   same([perm('teas.edit').sources[0].kind, perm('teas.edit').sources[0].tag, perm('teas.edit').label, perm('teas.edit').category], ['jsx_tag', '<button permission>', 'Teas — Edit', 'Teas'], 'in a tag');
   const role = body => post('rbac/roles', body, ada), group = body => post('rbac/groups', body, ada);
   const made = await role({ name: 'Sprint Auditor', description: 'Reads', permissions: ['teas.view', 'TEAS.VIEW ', 'reports.*'] });
@@ -295,8 +311,8 @@ try {
   shape(g1.json, { ok: 'boolean', group: { id: 'number', name: 'string', slug: 'string', description: 'string', roleIds: ['number'], memberIds: ['string'], roles: [{ id: 'number', slug: 'string', name: 'string', permissionCount: 'number' }], effectivePermissions: ['string'], memberCount: 'number' } }, 'rbac/groups');
   const inspect = async (id, check_ = '') => (await get(`rbac/inspect?userId=${id}${check_ ? `&check=${encodeURIComponent(check_)}` : ''}`, ada)).json;
   const seen = await inspect(2, 'reports.sales|nothing');
-  shape(seen, { ok: 'boolean', user: { id: 'string', name: 'string', email: 'string', role: 'string' }, roles: [{ id: 'number', slug: 'string', name: 'string', sources: ['string'], permissions: ['string'] }], groups: [{ id: 'number', slug: 'string', name: 'string' }], effectivePermissions: ['string'], check: { key: 'string', allowed: 'boolean' } }, 'rbac/inspect');
-  same([seen.user, seen.roles[0].sources, seen.check, seen.effectivePermissions.includes('teas.view')], [{ id: '2', name: 'Mia', email: 'mia@example.com', role: 'member' }, ['group: Night Shift'], { key: 'reports.sales|nothing', allowed: true }, true], 'what Mia may do');
+  shape(seen, { ok: 'boolean', user: { id: 'string', name: 'string', email: 'string', role: 'string' }, roles: [{ id: 'number', slug: 'string', name: 'string', sources: ['string'], permissions: ['string'] }], groups: [{ id: 'number', slug: 'string', name: 'string' }], permissions: ['string'], check: { key: 'string', allowed: 'boolean' } }, 'rbac/inspect');
+  same([seen.user, seen.roles[0].sources, seen.check, seen.permissions.includes('teas.view')], [{ id: '2', name: 'Mia', email: 'mia@example.com', role: 'member' }, ['group: Night Shift'], { key: 'reports.sales|nothing', allowed: true }, true], 'what Mia may do');
   same([(await get('rbac/inspect', ada)).status, (await inspect(1)).check], [400, undefined], 'whom?');
   const moved = await role({ id: rid, name: 'Auditor', slug: 'auditor', permissions: ['teas.view'] });
   same([moved.json.role.id, moved.json.role.slug, (await inspect(2)).roles.map(r => r.slug)], [rid, 'auditor', ['auditor']], 'a role with another slug stays with its groups');
@@ -340,8 +356,8 @@ try {
   shape(docs, { ok: 'boolean', sections: [{ id: 'string', label: 'string', icon: 'string', keywords: 'any', html: 'string' }] }, 'docs');
   const known = /^(icon:[\w-]+:\d+|copy|prefix|rpcPath|mode|count:(total|endpoints|groups|rpcsAll)|widget:discoveryRows)$/;
   for (const x of docs.sections) {
-    const odd = [...x.html.matchAll(/\{\{([^{}]*)\}\}/g)].map(m => m[1]).filter(t => !known.test(t));
-    check(!odd.length && !/<\?php|#\[|\$this|-&gt;query\(|\bfunc \w+\(ctx/.test(x.html), `${x.id} is about C, with the page's own tokens`, odd);
+    const odd = [...x.html.matchAll(/\{\{([^{}]*)\}\}/g)].map(m => m[1]).filter(t => /^[a-z][\w:-]*$/i.test(t) && !known.test(t)) /* {{"ok", true}} is C++ */;
+    check(!odd.length && !/<\?php|#\[|\$this|-&gt;query\(|\bfunc \w+\(ctx|LynVal|lyn_obj_|\.lync\b|admin_register/.test(x.html), `${x.id} is about C++, with the page's own tokens`, odd);
   }
 
   /* ---------------- guessing ---------------- */
@@ -356,12 +372,12 @@ const samples = {};
 for (const { html } of JSON.parse(fs.readFileSync(path.join(ROOT, 'runtime/port/admin-docs.json'), 'utf8')).sections)
   for (const [, code] of html.matchAll(/<pre>([^]*?)<\/pre>/g)) {
     const text = code.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, '&'), file = /^\/\/ ((?:app|ui)\/\S+)\n/.exec(text)?.[1];
-    if (file) samples[file] = (samples[file] ?? '#include "lyn.h"\n') + text;
+    if (file) samples[file] = (samples[file] ?? H) + text;
   }
 same(Object.keys(samples).length, 12, 'the files in the Docs tab');
-const compiled = await run(['check', app('admin-docs', { 'ui/pages/index.lync': '#include "lyn.h"\n' + page('Index', '    return <p>x</p>;'), ...samples,
+const compiled = await run(['check', app('admin-docs', { 'ui/pages/Index.lyncpp': page('Index', '    return <p>x</p>;'), ...samples,
   // the role that gives what the sample page asks for
-  'app/roles.c': '#include "lyn.h"\nvoid sample_roles(LynApp *app);\nvoid sample_roles(LynApp *app) { lyn_perms_grant_role(app->perms, "lead", "*"); }\n' }, CONFIG)]);
+  'app/roles.cpp': `${H}void sample_roles();\nvoid sample_roles() { lyn::Perms::grantRole("lead", "*"); }\n` }, CONFIG)]);
 same(compiled.code, 0, `they compile: ${compiled.out}`);
 
 /* ---------------- LYN_ADMIN_PASSWORD, and a live site ---------------- */
@@ -392,7 +408,7 @@ try {
 } finally { await s.stop(); }
 
 /* ---------------- an app without accounts ---------------- */
-dir = app('admin-bare', { 'ui/pages/index.lync': '#include "lyn.h"\n' + page('Index', '    return <p>x</p>;'), 'ui/actions.lync': '#include "lyn.h"\n// @Admin(title="One")\nLynVal *one(void) { return lyn_int(1); }\n' }, { sources: ['ui'], database: 'database/app.sqlite', admin: { title: 'My <Console>' } });
+dir = app('admin-bare', { 'ui/pages/Index.lyncpp': page('Index', '    return <p>x</p>;'), 'ui/Actions.lyncpp': `${H}// @Admin(title="One")\nint one() { return 1; }\n` }, { sources: ['ui'], database: 'database/app.sqlite', admin: { title: 'My <Console>' } });
 s = await serve(dir, PORT, at());
 try {
   const r = (await get('schema')).json;
