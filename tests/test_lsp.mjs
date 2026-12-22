@@ -10,7 +10,7 @@ import { LYNC, ROOT, TMP, app, check, done, same } from './lib.mjs';
 function server(env = {}) {
   const p = spawn(LYNC, ['lsp'], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
   let buf = Buffer.alloc(0), log = '', id = 0;
-  const waiting = new Map();
+  const waiting = new Map(), answers = new Map();
   p.stderr.on('data', d => log += d);
   p.stdout.on('data', d => {
     buf = Buffer.concat([buf, d]);
@@ -21,17 +21,20 @@ function server(env = {}) {
       if (buf.length < h + 4 + n) return;
       const m = JSON.parse(buf.subarray(h + 4, h + 4 + n).toString());
       buf = buf.subarray(h + 4 + n);
-      const w = m.method === 'textDocument/publishDiagnostics' && waiting.get(m.params.uri);
-      if (w) { waiting.delete(m.params.uri); w(m.params.diagnostics); }
+      const w = m.method === 'textDocument/publishDiagnostics' ? waiting.get(m.params.uri) : m.id !== undefined && answers.get(m.id);
+      if (w && m.method) { waiting.delete(m.params.uri); w(m.params.diagnostics); } else if (w) { answers.delete(m.id); w(m); }
     }
   });
   const send = m => { const s = JSON.stringify({ jsonrpc: '2.0', ...m }); p.stdin.write(`Content-Length: ${Buffer.byteLength(s)}\r\n\r\n${s}`); };
-  const next = uri => new Promise(r => { waiting.set(uri, r); setTimeout(() => { if (waiting.get(uri) === r) { waiting.delete(uri); r(null); } }, 30000); });
+  const next = (uri, ms = 30000) => new Promise(r => { waiting.set(uri, r); setTimeout(() => { if (waiting.get(uri) === r) { waiting.delete(uri); r(null); } }, ms); });
   send({ id: ++id, method: 'initialize', params: {} });
   let version = 1;
   return {
     get log() { return log; },
-    open(file, text) { const uri = 'file://' + file, got = next(uri); send({ method: 'textDocument/didOpen', params: { textDocument: { uri, languageId: 'lyncpp', version: 1, text } } }); return got; },
+    open(file, text, uri = 'file://' + file, ms = 30000) { const got = next(uri, ms); send({ method: 'textDocument/didOpen', params: { textDocument: { uri, languageId: 'lyncpp', version: 1, text } } }); return got; },
+    /** A request: its answer */
+    ask(method, params = {}) { const n = ++id; send({ id: n, method, params }); return new Promise(r => { answers.set(n, r); setTimeout(() => { if (answers.get(n) === r) { answers.delete(n); r(null); } }, 30000); }); },
+    tell(method, params = {}) { send({ method, params }); },
     change(file, text) { const uri = 'file://' + file, got = next(uri); send({ method: 'textDocument/didChange', params: { textDocument: { uri, version: ++version }, contentChanges: [{ text }] } }); return got; },
     close(file) { const uri = 'file://' + file, got = next(uri); send({ method: 'textDocument/didClose', params: { textDocument: { uri } } }); return got; },
     async stop() { send({ id: ++id, method: 'shutdown' }); send({ method: 'exit' }); await new Promise(r => { p.on('close', r); setTimeout(() => { p.kill(); r(); }, 5000); }); },
@@ -118,5 +121,79 @@ for (const how of ['stop', 'kill']) {
   same(fs.readdirSync(own), [], `gone after ${how}`);
 }
 fs.rmSync(own, { recursive: true, force: true });
-fs.rmSync(path.join(TMP, 'lsp'), { recursive: true, force: true });
+
+// Edge cases: odd paths, odd text, the flags of the app, a folder or a compiler that doesn't work
+const e = server();
+try {
+  // A folder with a space and an accent: the editor sends it percent-encoded
+  const spaced = app('lsp spaced é', { 'ui/pages/Index.lyncpp': CLEAN, 'ui/actions/Maths.lyncpp': MATHS('') });
+  const spacedPage = path.join(spaced, 'ui/pages/Index.lyncpp'), spacedUri = 'file://' + spacedPage.split('/').map(encodeURIComponent).join('/');
+  same(lines(await e.open(spacedPage, CLEAN, spacedUri)), [], 'a percent-encoded path: its app is found, nothing wrong');
+  const sp = await e.open(spacedPage, PAGE('    int k = twice(nosuchvar);'), spacedUri);
+  check(sp?.length === 1 && sp[0].range.start.line === 4 && /nosuchvar/.test(sp[0].message), 'and the compiler\'s error on its line', lines(sp));
+  // Not ASCII: LSP counts UTF-16 units, so the error ends where the editor's line ends
+  const wide = '    int k = twice(nosuchvar); const char *s = "h\u00e9llo \u{1F642}"; (void)s;';
+  const w = await e.change(index, PAGE(wide));
+  check(w?.length === 1 && w[0].range.start.line === 4 && w[0].range.start.character === 4 && w[0].range.end.character === wide.length, 'a line with an accent and an emoji: the range in UTF-16', w?.[0]?.range);
+  // Windows line endings: the same line, without the \r
+  const crlf = await e.change(index, PAGE('    int k = twice(nosuchvar);').replace(/\n/g, '\r\n'));
+  check(crlf?.length === 1 && crlf[0].range.start.line === 4 && crlf[0].range.end.character === '    int k = twice(nosuchvar);'.length, 'CRLF: the error on its line, the \\r left out', crlf?.[0]?.range);
+  // A big page: still checked, the error still on its line
+  const filler = Array.from({ length: 3000 }, (_, i) => `int filler${i}() { return ${i}; }`).join('\n');
+  const big = PAGE('    int k = twice(nosuchvar);').replace('// @Route("/")', `${filler}\n// @Route("/")`);
+  const bg = await e.change(index, big);
+  check(bg?.length === 1 && bg[0].range.start.line === 3004 && /nosuchvar/.test(bg[0].message), 'a page of 3000 more lines: the error on line 3005', lines(bg));
+  same(lines(await e.close(index)), [], 'closed');
+  // Not in an app (no lyn.json in the 15 folders above it): the page alone, with what Lyn finds
+  const deep = path.join(TMP, 'lsp-deep', ...'abcdefghijklmnopq'.split(''));
+  fs.mkdirSync(deep, { recursive: true });
+  const alone = path.join(deep, 'Page.lyncpp');
+  same(lines(await e.open(alone, '#include <lyn/lyn.hpp>\nlyn::Node Index() { return <p>hi</p>; }\n')), [], 'a page in no app: nothing');
+  const al = await e.change(alone, '#include <lyn/lyn.hpp>\nlyn::Node Index() { return <p>hi</div>; }\n');
+  check(al?.length === 1 && al[0].range.start.line === 1 && al[0].source !== 'c++', 'a page in no app: what Lyn finds', lines(al));
+  // The flags of "cc" in lyn.json: -D counts; libraries and linker flags are left out
+  const usesFlag = '#include <lyn/lyn.hpp>\n// @Route("/")\nlyn::Node Index() {\n    int k = LIMIT;\n    return <p>{k}</p>;\n}\n';
+  const flagged = app('lsp-flags', { 'ui/pages/Index.lyncpp': usesFlag }, { cc: ['-DLIMIT=3', '-lm', '-Wl,-rpath,/nowhere', '-framework', 'Foundation', '-shared', 'plain'] });
+  same(lines(await e.open(path.join(flagged, 'ui/pages/Index.lyncpp'), usesFlag)), [], '-DLIMIT=3 of lyn.json: LIMIT is known');
+  const unflagged = app('lsp-noflags', { 'ui/pages/Index.lyncpp': usesFlag });
+  const nf = await e.open(path.join(unflagged, 'ui/pages/Index.lyncpp'), usesFlag);
+  check(nf?.length === 1 && nf[0].range.start.line === 3 && /LIMIT/.test(nf[0].message), 'without it: LIMIT is not declared', lines(nf));
+  // Other messages: hover, a request it doesn't know, a notification it doesn't know
+  const hover = await e.ask('textDocument/hover', { textDocument: { uri: 'file://' + index }, position: { line: 0, character: 0 } });
+  check(typeof hover?.result?.contents?.value === 'string' && hover.result.contents.value.length > 0, 'hover', hover);
+  e.tell('initialized');
+  e.tell('$/someNotification');
+  const unknown = await e.ask('workspace/noSuchRequest');
+  same(unknown?.error?.code, -32601, 'a request it does not know: Method not found, and the server goes on');
+} finally {
+  await e.stop();
+}
+// A temp folder that can't be made: what Lyn finds, and one line that says so
+const noTmp = server({ TMPDIR: path.join(TMP, 'lsp-no-such-folder', 'x') });
+try {
+  same(lines(await noTmp.open(index, PAGE('    int k = twice(nosuchvar);'))), [], 'no temp folder: no compiler errors');
+  const lyn = await noTmp.change(index, PAGE('    int k = 1;').replace('{n} {k}', '{n} {k} <Nope />'));
+  check(lyn?.length === 1 && /Nope/.test(lyn[0].message), 'but what Lyn finds', lines(lyn));
+  await noTmp.change(index, PAGE('    int k = twice(nosuchvar);'));
+} finally {
+  await noTmp.stop();
+}
+check((noTmp.log.match(/can't be made, so the editor shows only what Lyn finds/g) || []).length === 1, 'said once', noTmp.log);
+// A compiler that can't make the precompiled header, and never ends on the page: stopped after 30 s with what it started
+const slowCc = path.join(TMP, 'lsp-slow-cc.sh'), pidFile = path.join(TMP, 'lsp-slow-cc.pid');
+fs.writeFileSync(slowCc, `#!/bin/sh\ncase "$*" in *c++-header*) exit 1;; esac\nsleep 120 &\necho $! > '${pidFile}'\nwait\n`, { mode: 0o755 });
+fs.rmSync(pidFile, { force: true });
+const slow = server({ LYN_CXX: slowCc });
+try {
+  const t0 = Date.now(), sl = await slow.open(index, PAGE('    int k = twice(nosuchvar);'), 'file://' + index, 60000);
+  same(lines(sl), [], 'a compiler that takes too long: nothing of it');
+  check(Date.now() - t0 >= 29000, 'after the time it is given', Date.now() - t0);
+  let alive = true;
+  try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 0); } catch { alive = false; }
+  check(!alive, 'what it started is stopped with it');
+} finally {
+  await slow.stop();
+}
+check(/took more than 30 s/.test(slow.log), 'and the log says so', slow.log);
+for (const d of ['lsp', 'lsp spaced é', 'lsp-deep', 'lsp-flags', 'lsp-noflags', 'lsp-slow-cc.sh', 'lsp-slow-cc.pid']) fs.rmSync(path.join(TMP, d), { recursive: true, force: true });
 done('Language server');
