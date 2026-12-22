@@ -143,6 +143,7 @@ struct LynReqCtx {
     int         retry_after;
     int         err_status;
     char        err_msg[512];
+    char        err_what[600];  /* for Studio: the exception behind "Server error", "std::runtime_error: No ink" */
     LynVal     *err_fields;   /* {field: [message]} of lyn_throw_invalid, or NULL */
 
     /* Request-scoped pool (auto-freed in lyn_req_free) */

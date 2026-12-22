@@ -139,7 +139,7 @@ int main(void) {
     int64_t one = lyn_queue_push(&mem, "one", NULL, 0, 0, NULL, NULL, 1), two = lyn_queue_push(&mem, "two", NULL, 0, 0, NULL, NULL, 1);
     for (int i = 0; i < 2; i++) {
         LynVal *next = lyn_queue_pop(&mem, 60);
-        CHECK(next && lyn_queue_fail(&mem, lyn_obj_get_int(next, "id", 0), lyn_obj_get_str(next, "lease", ""), "no ink"), "Queue in memory: a job fails");
+        CHECK(next && lyn_queue_fail(&mem, lyn_obj_get_int(next, "id", 0), lyn_obj_get_str(next, "lease", ""), "no ink", NULL), "Queue in memory: a job fails");
         lyn_free(next);
     }
     CHECK(lyn_queue_pop(&mem, 60) == NULL, "Queue in memory: failed for good");

@@ -1,4 +1,4 @@
-// The project layout and lyn.json that every Lyn port has: what `lync new` writes, every key, and the names of older
+// The project layout and lyn.json that every Lyn port has: what `lyncpp new` writes, every key, and the names of older
 // apps, which go on working with one line that says the new name. Also where the cache is, in files and in Redis.
 // node tests/test_project.mjs
 import fs from 'node:fs';
@@ -6,26 +6,26 @@ import net from 'node:net';
 import path from 'node:path';
 import { ask, app, check, done, PORT, ROOT, run, same, serve, TMP } from './lib.mjs';
 
-const H = '#include "lyn.h"\n';
+const H = '#include <lyn/lyn.hpp>\n';
 const studio = { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' };
 const there = (dir, f) => fs.existsSync(path.join(dir, f));
 const notices = text => text.split('\n').filter(l => l.startsWith('[lyn] ') && / is now /.test(l));
 
 // ---------------------------------------------------------------------------------------------------------------------
-// lync new
+// lyncpp new
 // ---------------------------------------------------------------------------------------------------------------------
 const fresh = path.join(TMP, 'my-tea_shop');
 fs.rmSync(fresh, { recursive: true, force: true });
 const made = await run(['new', fresh]);
-check(made.code === 0, 'lync new', made.out);
+check(made.code === 0, 'lyncpp new', made.out);
 same(fs.readdirSync(fresh, { recursive: true }).filter(f => fs.statSync(path.join(fresh, f)).isFile()).sort(), [
-  '.env', '.gitignore', 'app/boot.c', 'database/migrations/.gitkeep', 'lyn.json', 'public/style.css',
-  'ui/components/tickets.lync', 'ui/pages/index.lync', 'ui/pages/layout.lync',
+  '.env', '.gitignore', 'app/boot.cpp', 'database/migrations/.gitkeep', 'lyn.json', 'public/style.css',
+  'ui/components/Tickets.lyncpp', 'ui/pages/Index.lyncpp', 'ui/pages/Layout.lyncpp',
 ], 'a new app has the standard layout and nothing else');
 const written = JSON.parse(fs.readFileSync(path.join(fresh, 'lyn.json'), 'utf8'));
 same(written, {
   name: 'My Tea Shop', sources: ['ui'], pages: 'ui/pages', components: 'ui/components', public: 'public', cache: '.lyn-cache',
-  navigation: 'spa', bootstrap: 'app/boot.c', database: 'database/app.sqlite', migrations: 'database/migrations', port: 8080,
+  navigation: 'spa', bootstrap: 'app/boot.cpp', database: 'database/app.sqlite', migrations: 'database/migrations', port: 8080,
 }, 'its lyn.json has every standard key');
 const documented = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/project-structure.md'), 'utf8').match(/```json\n([^]*?)```/)[1]);
 same({ ...documented, name: '' }, { ...written, name: '' }, 'docs/project-structure.md shows the same');
@@ -58,23 +58,27 @@ const outside = path.join(TMP, 'outside');
 fs.rmSync(outside, { recursive: true, force: true });
 fs.mkdirSync(outside, { recursive: true });
 const own = app('project-own', {
-  'web/screens/index.lync': `${H}LynNode Index(void) { return <p>own {lyn_str(context_get_val("x", NULL) ? "a" : "b")}</p>; }\n`,
-  'web/api.lync': `${H}#include "answer.h"\n// @Endpoint("GET", "/api/answer")\nLynVal *answer(void) { return lyn_int(boot_answer()); }\n`,
-  'other/not-a-source.lync': 'this is no .lync file at all <',
-  'start/main.c': `${H}static int n;\nint boot_answer(void) { return n; }\nvoid lyn_app_bootstrap(LynApp *app) { (void)app; n = 42; }\n`,
-  'app/answer.h': 'int boot_answer(void);\n',
+  'web/screens/Index.lyncpp': `${H}lyn::Node Index() { return <p>own</p>; }\n`,
+  'web/Api.lyncpp': `${H}#include "answer.hpp"\n// @Endpoint("GET", "/api/answer")\nlyn::Json answer() { return boot_answer().value; }\n`,
+  // A type of a header in app/ in a function that another file calls: the line that announces it needs the type
+  'web/Uses.lyncpp': `${H}#include "answer.hpp"\n// @Endpoint("GET", "/api/doubled")\nlyn::Json doubled() { return twice(boot_answer()).value; }\n`,
+  'web/Twice.lyncpp': `${H}#include "answer.hpp"\nAnswer twice(const Answer& a) { return {a.value * 2}; }\n`,
+  'other/NotASource.lyncpp': 'this is no .lyncpp file at all <',
+  'start/main.cpp': `${H}#include "answer.hpp"\nstatic int n;\nAnswer boot_answer() { return {n}; }\nvoid lyn_app_bootstrap(lyn::App&) { n = 42; }\n`,
+  'app/answer.hpp': '#pragma once\nstruct Answer { int value; };\nAnswer boot_answer();\n',
   'assets/a.txt': 'asset', 'changes/001_a.sql': 'CREATE TABLE a (x TEXT);\n-- down\nDROP TABLE a;\n',
 }, {
   name: 'Own', sources: { web: 'App\\Ui' }, pages: './web/screens', components: 'web/parts', public: 'assets', cache: path.join(outside, 'cache'),
-  navigation: 'spa', bootstrap: 'start/main.c', database: path.join(outside, 'own.sqlite'), migrations: 'changes/', port: PORT + 1,
+  navigation: 'spa', bootstrap: 'start/main.cpp', database: path.join(outside, 'own.sqlite'), migrations: 'changes/', port: PORT + 1,
 });
 const moved = await run(['migrate', own]);
 check(moved.code === 0 && moved.out.includes('001_a.sql'), 'migrations: from the folder of lyn.json', moved.out);
 const added = await run(['ui:add', 'Card', own]);
-check(added.code === 0 && there(own, 'web/parts/Card.lync'), 'components: ui:add writes there', added.out);
+check(added.code === 0 && there(own, 'web/parts/Card.lyncpp'), 'components: ui:add writes there', added.out);
 s = await serve(own, PORT);
 check((await ask(s, '/')).text.includes('own'), 'pages: another folder');
 same((await ask(s, '/api/answer')).json, 42, 'bootstrap: another file ran, and only the sources are compiled');
+same((await ask(s, '/api/doubled')).json, 84, 'a type of a header in app/ goes from one .lyncpp file to another');
 check((await ask(s, '/a.txt')).text === 'asset', 'public: another folder');
 check(there(outside, 'cache') && !there(own, '.lyn-cache') && there(outside, 'own.sqlite'), 'cache and database: absolute paths');
 same((await ask(s, '/_lyn/studio/api/migrations')).json.migrations.map(m => [m.migration, m.status]), [['001_a.sql', 'ran']], 'Studio reads the same migrations');
@@ -94,15 +98,15 @@ const gone = new Promise(r => child.on('close', r));
 child.kill('SIGTERM');
 await gone;
 
-const none = app('project-no-pages', { 'ui/pages/index.lync': `${H}// @Route("/only")\nLynNode Index(void) { return <p>only by its route</p>; }\n` }, { pages: false, navigation: 'ssr' });
+const none = app('project-no-pages', { 'ui/pages/Index.lyncpp': `${H}// @Route("/only")\nlyn::Node Index() { return <p>only by its route</p>; }\n` }, { pages: false, navigation: 'ssr' });
 s = await serve(none, PORT);
 same([(await ask(s, '/only')).status, (await ask(s, '/')).status, (await ask(s, '/index')).status], [200, 404, 404], 'pages: false leaves only @Route');
 same((await ask(s, '/_lyn/studio/api/overview')).json.navigation, 'mpa', 'navigation: "ssr" is another name for "mpa"');
 await s.stop();
-const strange = await run(['check', app('project-navigation', { 'ui/pages/index.lync': `${H}LynNode Index(void) { return <p>x</p>; }\n` }, { navigation: 'sap' })]);
+const strange = await run(['check', app('project-navigation', { 'ui/pages/Index.lyncpp': `${H}lyn::Node Index() { return <p>x</p>; }\n` }, { navigation: 'sap' })]);
 check(strange.code === 1 && /lyn\.json:1: "navigation" has to be "spa" or "mpa"/.test(strange.out), 'navigation: a misspelled one is named', strange.out);
 
-const wrong = app('project-wrong-types', { 'ui/pages/index.lync': `${H}LynNode Index(void) { return <p>still here</p>; }\n` },
+const wrong = app('project-wrong-types', { 'ui/pages/Index.lyncpp': `${H}lyn::Node Index() { return <p>still here</p>; }\n` },
   { name: 5, pages: 7, components: [], public: {}, cache: null, navigation: [], migrations: false, port: 'x', auth: 'users', admin: [1], cc: 'x' });
 s = await serve(wrong, PORT);
 check((await ask(s, '/')).text.includes('still here') && there(wrong, 'database/app.sqlite') && (await ask(s, '/_lyn/admin')).status === 200, 'keys with a value of the wrong kind: the default, and the other keys count');
@@ -111,28 +115,26 @@ await s.stop();
 // ---------------------------------------------------------------------------------------------------------------------
 // An app from before
 // ---------------------------------------------------------------------------------------------------------------------
-const PAGE = `${H}LynNode Index(void) { return <p>old</p>; }\n`;
+const PAGE = `${H}lyn::Node Index() { return <p>old</p>; }\n`;
 const API = `${H}
 // @Endpoint("GET", "/api/kept")
-LynVal *kept(void) {
-    const char *text = storage_get("note.txt", NULL);
-    LynVal *v = cache_get("seen");
-    cache_set("seen", lyn_int(lyn_as_int(v, 0) + 1), 600);
-    storage_put("new.txt", "new", 3);
-    mail_send("a@example.com", "Hi", "text");
-    LynVal *out = lyn_obj();
-    lyn_obj_set_str(out, "note", text ? text : "");
-    lyn_obj_set(out, "seen", v ? v : lyn_null());
-    lyn_obj_set(out, "row", db_query_one("SELECT x FROM old", NULL));
-    lyn_obj_set_int(out, "helper", helper());
+lyn::Json kept() {
+    const auto text = lyn::Storage::get("note.txt");
+    const auto v = lyn::Cache::get("seen");
+    lyn::Cache::set("seen", v.asInt() + 1, 600);
+    lyn::Storage::put("new.txt", "new");
+    lyn::Mailer::send("a@example.com", "Hi", "text");
+    auto out = lyn::Json::object({{"note", text.value_or("")}, {"seen", v}});
+    out.set("row", lyn::Db::one("SELECT x FROM old"));
+    out.set("helper", helper());
     return out;
 }
 `;
 const old = app('project-old', {
-  'ui/pages/index.lync': PAGE, 'ui/api.lync': API.replace(H, `${H}#include "helper.h"\n`),
-  'bootstrap.c': `${H}#include "helper.h"\nvoid lyn_app_bootstrap(LynApp *app) { (void)app; db_exec("INSERT INTO old SELECT 'from bootstrap' WHERE NOT EXISTS (SELECT 1 FROM old)", NULL); }\n`,
-  'helper.h': 'int helper(void);\n', 'src/helper.c': '#include "helper.h"\nint helper(void) { return 7; }\n',
-  'database/migrations/001_old.sql': 'CREATE TABLE old (x TEXT);\n-- down\nDROP TABLE old;\n',
+  'ui/pages/Index.lyncpp': PAGE, 'ui/Api.lyncpp': API.replace(H, `${H}#include "helper.hpp"\n`),
+  'bootstrap.cpp': `${H}#include "helper.hpp"\nvoid lyn_app_bootstrap(lyn::App&) { lyn::Db::exec("INSERT INTO old SELECT 'from bootstrap' WHERE NOT EXISTS (SELECT 1 FROM old)"); }\n`,
+  'helper.hpp': 'int helper();\n', 'src/helper.cpp': '#include "helper.hpp"\nint helper() { return 7; }\n',
+  'migrations/001_old.sql': 'CREATE TABLE old (x TEXT);\n-- down\nDROP TABLE old;\n',
   'data/storage/note.txt': 'a note', '.env': 'CACHE_DRIVER=file\n',
 }, { database: 'data/old.sqlite' });
 const oldRun = await run(['migrate', old]);
@@ -144,7 +146,7 @@ for (let round = 1; round < 3; round++) {
   same(r.json, { note: 'a note', seen: round === 1 ? null : 1, row: { x: 'from bootstrap' }, helper: 7 }, `an app from before works (start ${round})`);
   same(notices(s.log), [
     '[lyn] migrations/ is now database/migrations/: move the folder, or say "migrations": "migrations" in lyn.json',
-    '[lyn] bootstrap.c is now app/boot.c: move the file, or say "bootstrap": "bootstrap.c" in lyn.json',
+    '[lyn] bootstrap.cpp is now app/boot.cpp: move the file, or say "bootstrap": "bootstrap.cpp" in lyn.json',
     '[lyn] data/ is now storage/ (uploaded files) and .lyn-cache/ (cache, mail.log): move what is in it; data/ is used while it is there',
   ], `it says each new name once (start ${round})`);
   await s.stop();
@@ -153,7 +155,7 @@ check(there(old, 'data/storage/new.txt') && !there(old, 'storage'), 'uploaded fi
 check(there(old, '.lyn-cache/data') && there(old, '.lyn-cache/mail.log'), 'the cache and the mail log are in .lyn-cache', fs.readdirSync(path.join(old, '.lyn-cache')));
 check(there(old, 'data/old.sqlite') && !there(old, 'database'), 'the database stays where lyn.json says');
 
-const all = app('project-old-all', { 'ui/pages/index.lync': PAGE, 'ui/api.lync': API.replace(', helper()', ', 7').replace(/ {4}lyn_obj_set\(out, "row".*\n/, ''), 'data/cache/.keep': '', 'data/mail.log': 'before\n', '.env': 'CACHE_DRIVER=file\n' }, { database: undefined, db: 'data/all.sqlite' });
+const all = app('project-old-all', { 'ui/pages/Index.lyncpp': PAGE, 'ui/Api.lyncpp': API.replace(', helper()', ', 7').replace(/ {4}out\.set\("row".*\n/, ''), 'data/cache/.keep': '', 'data/mail.log': 'before\n', '.env': 'CACHE_DRIVER=file\n' }, { database: undefined, db: 'data/all.sqlite' });
 s = await serve(all, PORT);
 await ask(s, '/api/kept');
 same((await ask(s, '/api/kept')).json?.seen, 1, 'data/cache is used while it is there');
@@ -162,10 +164,10 @@ await s.stop();
 check(fs.readFileSync(path.join(all, 'data/mail.log'), 'utf8').startsWith('before\n') && fs.readFileSync(path.join(all, 'data/mail.log'), 'utf8').includes('a@example.com') && !there(all, '.lyn-cache/mail.log'), 'and data/mail.log is written further');
 check(there(all, 'data/all.sqlite') && there(all, 'storage/new.txt'), 'the database of "db"; what has no old folder is in the new one');
 
-const kept = app('project-old-kept', { 'ui/pages/index.lync': PAGE, 'bootstrap.c': `${H}void lyn_app_bootstrap(LynApp *app) { (void)app; }\n`, 'database/migrations/001_a.sql': 'CREATE TABLE a (x TEXT);\n' }, { bootstrap: 'bootstrap.c', migrations: 'migrations' });
+const kept = app('project-old-kept', { 'ui/pages/Index.lyncpp': PAGE, 'bootstrap.cpp': `${H}void lyn_app_bootstrap(lyn::App&) { }\n`, 'migrations/001_a.sql': 'CREATE TABLE a (x TEXT);\n' }, { bootstrap: 'bootstrap.cpp', migrations: 'migrations' });
 const quiet = await run(['migrate', kept]);
 check(quiet.code === 0 && quiet.out.includes('001_a.sql') && !notices(quiet.out).length, 'who names the old places in lyn.json keeps them, without a word', quiet.out);
-const both = app('project-both', { 'ui/pages/index.lync': PAGE, 'database/migrations/001_old.sql': 'SELECT 1;\n', 'database/migrations/001_new.sql': 'CREATE TABLE a (x TEXT);\n' });
+const both = app('project-both', { 'ui/pages/Index.lyncpp': PAGE, 'migrations/001_old.sql': 'SELECT 1;\n', 'database/migrations/001_new.sql': 'CREATE TABLE a (x TEXT);\n' });
 const newer = await run(['migrate', both]);
 check(newer.out.includes('001_new.sql') && !newer.out.includes('001_old.sql') && !notices(newer.out).length, 'with both, the new folder counts', newer.out);
 
@@ -210,10 +212,10 @@ const redis = net.createServer(c => {
 });
 await new Promise(r => redis.listen(PORT + 2, '127.0.0.1', r));
 const cached = app('project-redis', {
-  'ui/pages/index.lync': PAGE,
-  'ui/api.lync': `${H}
+  'ui/pages/Index.lyncpp': PAGE,
+  'ui/Api.lyncpp': `${H}
 // @Endpoint("GET", "/api/set/{k}")
-LynVal *set_it(void) { cache_set(req_param("k"), lyn_str("value"), 600); return cache_get(req_param("k")); }
+lyn::Json set_it(const lyn::Request& r) { lyn::Cache::set(r.param("k"), "value", 600); return lyn::Cache::get(r.param("k")); }
 `,
   '.env': `CACHE_DRIVER=redis\nREDIS_HOST=127.0.0.1\nREDIS_PORT=${PORT + 2}\n`,
 });

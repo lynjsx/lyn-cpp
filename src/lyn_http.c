@@ -834,26 +834,109 @@ static void handle_app_request(LynReqCtx *rc, LynHttpResponse *resp) {
 
 /* For Studio's list of requests: what is called password, token, ... in an answer to a form, in an object, or as a
  * parameter of the function */
-static void hide_secrets(LynVal *v) {
-    if (v && v->type == LYN_ARR) for (size_t i = 0; i < lyn_arr_len(v); i++) hide_secrets(lyn_arr_get(v, i));
+#define HIDDEN "[REDACTED]"
+/* found gets what was hidden: it isn't shown elsewhere in the entry either, such as in a page that greets with it */
+static void remember(const LynVal *v, LynVal *found) {
+    if (!v) return;
+    if (v->type == LYN_ARR) for (size_t i = 0; i < v->u.a.len; i++) remember(v->u.a.items[i], found);
+    if (v->type == LYN_OBJ) for (size_t i = 0; i < v->u.o.len; i++) remember(v->u.o.entries[i].val, found);
+    if (v->type == LYN_STR && v->u.s.len >= 4) lyn_arr_push(found, lyn_clone(v)); /* (shorter ones are in every text) */
+    if (v->type == LYN_INT && (v->u.i > 999 || v->u.i < -999)) {
+        char t[24];
+        snprintf(t, sizeof(t), "%lld", (long long)v->u.i);
+        lyn_arr_push(found, lyn_str(t));
+    }
+}
+static void hide_secrets(LynVal *v, LynVal *found) {
+    if (v && v->type == LYN_ARR) for (size_t i = 0; i < lyn_arr_len(v); i++) hide_secrets(lyn_arr_get(v, i), found);
     if (!v || v->type != LYN_OBJ) return;
     for (size_t i = 0; i < v->u.o.len; i++) {
         LynKV *kv = &v->u.o.entries[i];
-        if (lyn_db_is_secret_column(kv->key)) { lyn_free(kv->val); kv->val = lyn_str("[REDACTED]"); }
-        else hide_secrets(kv->val);
+        if (lyn_db_is_secret_column(kv->key)) { remember(kv->val, found); lyn_free(kv->val); kv->val = lyn_str(HIDDEN); }
+        else hide_secrets(kv->val, found);
     }
 }
-static void hide_secret_args(const LynApp *app, LynVal *body) {
+
+static size_t is_hash_or_token(const char *s) {
+    static const char *const P[] = {"$2a$", "$2b$", "$2x$", "$2y$", "$argon2", "$lyn-pbkdf2", "$scrypt$", "eyJ", NULL};
+    for (int i = 0; P[i]; i++) {
+        size_t n = strlen(P[i]);
+        if (strncmp(s, P[i], n) != 0) continue;
+        while (s[n] && !strchr(" \t\r\n\"'<>&,", s[n])) n++;
+        if (n > 20) return n;
+    }
+    return 0;
+}
+
+/* Text without the secrets of this request, as they are and as a URL, JSON and HTML write them; without password
+ * hashes and signed tokens; and without what a field of a page holds whose name says it is secret */
+static char *without_secrets(const char *text, size_t len, const LynVal *found) {
+    LynVal *forms = lyn_arr();
+    for (size_t i = 0; i < lyn_arr_len(found); i++) {
+        const LynVal *f = lyn_arr_get(found, i);
+        char *html = lyn_html_escape(lyn_as_str(f, "")), *url = lyn_url_encode(lyn_as_str(f, ""), f->u.s.len), *js = lyn_json_stringify(f);
+        lyn_arr_push(forms, lyn_clone(f));
+        lyn_arr_push(forms, lyn_str(html));
+        lyn_arr_push(forms, lyn_str(url));
+        if (strlen(js) > 2) lyn_arr_push(forms, lyn_strn(js + 1, strlen(js) - 2));
+        free(html); free(url); free(js);
+    }
+    LynBuf b;
+    lynbuf_init(&b);
+    bool field = false; /* in a tag after name="password" */
+    for (size_t i = 0; i < len;) {
+        size_t n = 0;
+        for (size_t k = 0; k < lyn_arr_len(forms); k++) {
+            const LynVal *f = lyn_arr_get(forms, k);
+            if (f->u.s.len > n && f->u.s.len <= len - i && memcmp(text + i, f->u.s.ptr, f->u.s.len) == 0) n = f->u.s.len;
+        }
+        const char *at = text + i;
+        if (!n && (*at == '$' || *at == 'e') && (i == 0 || !isalnum((unsigned char)at[-1]))) n = is_hash_or_token(at);
+        if (n) { lynbuf_puts(&b, HIDDEN); i += n < len - i ? n : len - i; continue; }
+        if (*at == '<' || *at == '>') field = false;
+        if (i && isspace((unsigned char)at[-1])) {
+            if (strncmp(at, "name=\"", 6) == 0) {
+                char name[96];
+                snprintf(name, sizeof(name), "%.*s", (int)strcspn(at + 6, "\""), at + 6);
+                field = lyn_db_is_secret_column(name);
+            }
+            size_t head = field && strncmp(at, "value=\"", 7) == 0 ? 7 : field && strncmp(at, "content=\"", 9) == 0 ? 9 : 0;
+            if (head) {
+                lynbuf_append(&b, at, head);
+                lynbuf_puts(&b, HIDDEN);
+                i += head;
+                while (i < len && text[i] != '"') i++;
+                continue;
+            }
+        }
+        lynbuf_putc(&b, *at);
+        i++;
+    }
+    lyn_free(forms);
+    return b.data ? lynbuf_steal(&b) : lyn_strdup("");
+}
+static void forget(LynVal *v, const LynVal *found) {
+    if (v && v->type == LYN_ARR) for (size_t i = 0; i < v->u.a.len; i++) forget(v->u.a.items[i], found);
+    if (v && v->type == LYN_OBJ) for (size_t i = 0; i < v->u.o.len; i++) forget(v->u.o.entries[i].val, found);
+    if (!v || v->type != LYN_STR || !v->u.s.len || strcmp(v->u.s.ptr, HIDDEN) == 0) return;
+    char *t = without_secrets(v->u.s.ptr, v->u.s.len, found);
+    free(v->u.s.ptr);
+    v->u.s.ptr = t;
+    v->u.s.len = strlen(t);
+}
+
+static void hide_secret_args(const LynApp *app, LynVal *body, LynVal *found) {
     LynVal *calls = body && body->type == LYN_ARR ? body : lyn_obj_get(body, "batch"); /* (a list isn't answered, but shown) */
-    for (size_t i = 0; i < lyn_arr_len(calls); i++) hide_secret_args(app, lyn_arr_get(calls, i));
+    for (size_t i = 0; i < lyn_arr_len(calls); i++) hide_secret_args(app, lyn_arr_get(calls, i), found);
     LynVal *args = lyn_obj_get(body, "args");
     const LynVal *fn = lyn_obj_get(app->functions, lyn_obj_get_str(app->rpc, lyn_obj_get_str(body, "fn", ""), ""));
     const LynVal *ps = lyn_obj_get(fn, "params");
     for (size_t i = 0; args && args->type == LYN_ARR && i < lyn_arr_len(args); i++) {
         /* of a function that isn't known, nothing is kept, nor what is more than it takes */
         if (!fn || i >= lyn_arr_len(ps) || lyn_db_is_secret_column(lyn_obj_get_str(lyn_arr_get(ps, i), "name", ""))) {
+            remember(args->u.a.items[i], found);
             lyn_free(args->u.a.items[i]);
-            args->u.a.items[i] = lyn_str("[REDACTED]");
+            args->u.a.items[i] = lyn_str(HIDDEN);
         }
     }
 }
@@ -894,7 +977,7 @@ static LynVal *shown_url(const char *url) {
         p++;
         size_t n = strcspn(p, "&"), k = strcspn(p, "=&");
         char *name = lyn_path_decode(p, k);
-        if (k < n && lyn_db_is_secret_column(name)) { lynbuf_append(&b, p, k); lynbuf_puts(&b, "=[REDACTED]"); }
+        if (k < n && lyn_db_is_secret_column(name)) { lynbuf_append(&b, p, k); lynbuf_puts(&b, "=" HIDDEN); }
         else lynbuf_append(&b, p, n);
         free(name);
         p += n;
@@ -911,14 +994,25 @@ static LynVal *shown_header(const char *name, const LynVal *value) {
     size_t n = 0;
     for (; name[n] && n + 1 < sizeof(low); n++) low[n] = name[n] == '-' ? '_' : name[n]; /* X-Api-Key, as api_key */
     low[n] = '\0';
-    if (lyn_db_is_secret_column(low)) return lyn_str("[REDACTED]");
-    for (int i = 0; WHO[i]; i++) if (lyn_strcasecmp(name, WHO[i]) == 0) return lyn_str("[REDACTED]");
+    if (lyn_db_is_secret_column(low)) return lyn_str(HIDDEN);
+    for (int i = 0; WHO[i]; i++) if (lyn_strcasecmp(name, WHO[i]) == 0) return lyn_str(HIDDEN);
     for (int i = 0; WHERE[i]; i++) if (lyn_strcasecmp(name, WHERE[i]) == 0) return shown_url(lyn_as_str(value, ""));
     return lyn_clone(value);
 }
 
+/* What stands in Authorization and Cookie: "Bearer x", "a=x; b=y" */
+static void remember_header(const char *value, LynVal *found) {
+    for (const char *p = value; *p;) {
+        p += strspn(p, " ;,=");
+        size_t n = strcspn(p, " ;,=");
+        if (n >= 8) lyn_arr_push(found, lyn_strn(p, n));
+        p += n;
+    }
+}
+
 static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
     static unsigned seq;
+    LynVal *found = lyn_arr();
     const LynVal *req = rc->req;
     const char *path = lyn_obj_get_str(req, "path", "/"), *qs = lyn_obj_get_str(req, "query_string", "");
     LynVal *e = lyn_obj();
@@ -946,17 +1040,17 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
     lyn_obj_set_str(e, "ip", lyn_obj_get_str(req, "ip", ""));
 
     LynVal *route = rc->route_info ? lyn_clone(rc->route_info) : lyn_null();
-    hide_secrets(lyn_obj_get(route, "params"));
+    hide_secrets(lyn_obj_get(route, "params"), found);
     lyn_obj_set(e, "route", route);
 
     LynVal *params = lyn_obj(), *body = lyn_obj_get(req, "body") ? lyn_clone(lyn_obj_get(req, "body")) : lyn_null();
     bool rpc = strcmp(path, "/_lyn/rpc") == 0;
-    hide_secrets(body);
-    if (rpc) hide_secret_args(app, body);
+    hide_secrets(body, found);
+    if (rpc) hide_secret_args(app, body, found);
     LynVal *query = lyn_obj_get(req, "query") ? lyn_clone(lyn_obj_get(req, "query")) : lyn_obj();
     LynVal *in_path = lyn_obj_get(req, "params") ? lyn_clone(lyn_obj_get(req, "params")) : lyn_obj();
-    hide_secrets(query);
-    hide_secrets(in_path);
+    hide_secrets(query, found);
+    hide_secrets(in_path, found);
     lyn_obj_set(params, "query", query);
     lyn_obj_set(params, "route", in_path);
     lyn_obj_set(params, "rpc", rpc && lyn_obj_get(body, "args") ? lyn_clone(lyn_obj_get(body, "args")) : lyn_null());
@@ -966,7 +1060,10 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
     LynVal *hdrs = lyn_obj();
     const LynVal *in = lyn_obj_get(req, "headers");
     for (size_t i = 0; in && in->type == LYN_OBJ && i < in->u.o.len; i++) {
-        lyn_obj_set(hdrs, in->u.o.entries[i].key, shown_header(in->u.o.entries[i].key, in->u.o.entries[i].val));
+        const char *name = in->u.o.entries[i].key;
+        LynVal *shown = shown_header(name, in->u.o.entries[i].val);
+        if (strcmp(lyn_as_str(shown, ""), HIDDEN) == 0) remember_header(lyn_as_str(in->u.o.entries[i].val, ""), found);
+        lyn_obj_set(hdrs, name, shown);
     }
     lyn_obj_set(e, "headers", hdrs);
 
@@ -980,7 +1077,7 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
     lyn_obj_set(ctx, "user", user);
     lyn_obj_set_bool(ctx, "isImpersonating", lyn_session_get(&rc->session, "_lyn_impersonator_id") != NULL);
     LynVal *values = rc->ctx.values ? lyn_clone(rc->ctx.values) : lyn_obj();
-    hide_secrets(values);
+    hide_secrets(values, found);
     lyn_obj_set(ctx, "values", values);
     lyn_obj_set(e, "context", ctx);
 
@@ -989,25 +1086,32 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
     size_t made = app->db && app->db->log_queries ? app->db->query_count - q_start : 0;
     if (made) {
         const LynVal *log = app->db->query_log;
-        size_t len = lyn_arr_len(log);
-        for (size_t i = made < len ? len - made : 0; i < len; i++) {
+        size_t len = lyn_arr_len(log), from = made < len ? len - made : 0;
+        for (size_t i = from; i < len; i++) {
+            sql_ms += lyn_obj_get_double(lyn_arr_get(log, i), "ms", 0.0);
+            if (i >= from + 50) continue; /* the first 50 are shown, and all are counted */
             const LynVal *q = lyn_arr_get(log, i);
             LynVal *o = lyn_obj(), *b = lyn_clone(lyn_obj_get(q, "bindings"));
             const char *sql = lyn_obj_get_str(q, "sql", "");
             /* which value goes where isn't known: a statement about a secret shows none */
-            if (sql_is_secret(sql)) for (size_t k = 0; k < lyn_arr_len(b); k++) { lyn_free(b->u.a.items[k]); b->u.a.items[k] = lyn_str("[REDACTED]"); }
+            if (sql_is_secret(sql)) for (size_t k = 0; k < lyn_arr_len(b); k++) { lyn_free(b->u.a.items[k]); b->u.a.items[k] = lyn_str(HIDDEN); }
             double ms = lyn_obj_get_double(q, "ms", 0.0);
-            sql_ms += ms;
+            lyn_obj_set_str(o, "connection", "default");
             lyn_obj_set_str(o, "sql", sql);
             lyn_obj_set(o, "bindings", b);
             lyn_obj_set_int(o, "rows", lyn_obj_get_int(q, "rows", 0));
             lyn_obj_set_double(o, "durationMs", round2(ms));
+            lyn_obj_set_double(o, "time", lyn_obj_get_double(q, "time", 0.0));
             lyn_arr_push(queries, o);
         }
     }
     lyn_obj_set_int(e, "queryCount", (int64_t)made);
     lyn_obj_set_double(e, "totalSqlMs", round2(sql_ms));
     lyn_obj_set(e, "queries", queries);
+    if (rc->err_what[0]) lyn_obj_set_str(e, "error", rc->err_what);
+    static const char *const SHOWN[] = {"uri", "path", "params", "headers", "context", "queries", "error", NULL};
+    for (int i = 0; SHOWN[i]; i++) forget(lyn_obj_get(e, SHOWN[i]), found);
+    lyn_obj_set(e, "found", found); /* until profile_done */
     return e;
 }
 
@@ -1024,28 +1128,34 @@ static void profile_done(LynApp *app, LynVal *e, const LynHttpResponse *resp, do
         lyn_obj_set_double(e, "memoryMb", round2(mb)); /* the most that this process has had */
     } else lyn_obj_set(e, "memoryMb", lyn_null());
 
-    LynVal *r = lyn_obj(), *h = lyn_obj();
+    LynVal *r = lyn_obj(), *h = lyn_obj(), *found = lyn_clone(lyn_obj_get(e, "found"));
+    lyn_obj_del(e, "found");
     lyn_obj_set_int(r, "status", resp->status);
     lyn_obj_set_int(r, "size", (int64_t)resp->body_len);
     if (resp->ctype) lyn_obj_set_str(h, "Content-Type", resp->ctype);
     for (size_t i = 0; resp->headers && i < resp->headers->u.o.len; i++)
         lyn_obj_set(h, resp->headers->u.o.entries[i].key, shown_header(resp->headers->u.o.entries[i].key, resp->headers->u.o.entries[i].val));
-    if (lyn_arr_len(resp->set_cookies)) lyn_obj_set_str(h, "Set-Cookie", "[REDACTED]");
+    if (lyn_arr_len(resp->set_cookies)) lyn_obj_set_str(h, "Set-Cookie", HIDDEN);
     lyn_obj_set(r, "headers", h);
     bool json = resp->ctype && strstr(resp->ctype, "json"), text = json || (resp->ctype && strncmp(resp->ctype, "text/", 5) == 0);
     LynVal *parsed = json && resp->body && resp->body_len < 256 * 1024 ? lyn_json_parse_ex(resp->body, resp->body_len, 256 * 1024, 32, NULL, 0) : NULL;
     const char *err = resp->status >= 400 ? lyn_obj_get_str(parsed, "error", NULL) : NULL;
-    lyn_obj_set(e, "error", err ? lyn_str(err) : resp->status >= 500 ? lyn_str("HTTP error 500") : lyn_null());
+    if (!lyn_obj_has(e, "error")) lyn_obj_set(e, "error", err ? lyn_str(err) : resp->status >= 500 ? lyn_str("HTTP error 500") : lyn_null());
     char *shown = NULL;
-    if (parsed) { hide_secrets(parsed); shown = lyn_json_stringify(parsed); } /* also what an answer calls a token */
-    const char *body = shown ? shown : resp->body;
-    size_t n = body ? shown ? strlen(shown) : resp->body_len : 0;
-    if (text && n && (shown || !json)) {
+    if (parsed) { hide_secrets(parsed, found); shown = lyn_json_stringify(parsed); } /* also what an answer calls a token */
+    /* the secrets go before the cut, which could leave half of one */
+    else if (text && !json && resp->body) shown = without_secrets(resp->body, resp->body_len < 256 * 1024 ? resp->body_len : 256 * 1024, found);
+    const char *body = shown;
+    size_t n = body ? strlen(shown) : 0;
+    if (n) {
         size_t cut = n < 2000 ? n : 2000;
         while (cut < n && cut > 0 && ((unsigned char)body[cut] & 0xC0) == 0x80) cut--; /* whole characters */
         lyn_obj_set(r, "preview", lyn_strn(body, cut));
     } else lyn_obj_set(r, "preview", lyn_null());
+    forget(r, found);
+    forget(lyn_obj_get(e, "error"), found);
     lyn_obj_set(e, "response", r);
+    lyn_free(found);
     free(shown);
     lyn_free(parsed);
 

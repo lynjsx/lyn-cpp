@@ -146,6 +146,12 @@ static void bind_params(sqlite3_stmt *stmt, const LynVal *params) {
     }
 }
 
+static double now_s(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return (double)t.tv_sec + (double)(t.tv_nsec / 1000000) / 1000.0;
+}
+
 /* Studio's profiler: the last statements, with their values and how many rows they gave or changed */
 static void record_query(LynDb *db, const char *sql, const LynVal *params, int64_t rows, double elapsed_ms) {
     if (!db->log_queries || !db->query_log) return;
@@ -160,6 +166,7 @@ static void record_query(LynDb *db, const char *sql, const LynVal *params, int64
     lyn_obj_set(entry, "bindings", params && params->type == LYN_ARR ? lyn_clone(params) : lyn_arr());
     lyn_obj_set_int(entry, "rows", rows);
     lyn_obj_set_double(entry, "ms", elapsed_ms);
+    lyn_obj_set_double(entry, "time", now_s());
     lyn_arr_push(all, entry);
     db->query_count++;
 }

@@ -32,12 +32,13 @@ bool lyn_work_one_job(LynApp *app) {
     int64_t id = lyn_obj_get_int(job, "id", 0);
     const char *type = lyn_obj_get_str(job, "type", ""), *lease = lyn_obj_get_str(job, "lease", "");
     LynReqCtx rc;
-    char err[512] = "", what[160];
+    char err[512] = "", what[160], thrown[600];
     snprintf(what, sizeof(what), "job %lld (%.100s)", (long long)id, type);
     begin(&rc, app, &req, "/_lyn/job");
     LynVal *result = lyn_run_job(&rc, job, err, sizeof(err));
+    snprintf(thrown, sizeof(thrown), "%s", rc.err_what);
     end(&rc, req, what);
-    bool mine = result ? lyn_queue_complete(&app->queue, id, lease, result) : lyn_queue_fail(&app->queue, id, lease, err);
+    bool mine = result ? lyn_queue_complete(&app->queue, id, lease, result) : lyn_queue_fail(&app->queue, id, lease, err, thrown);
     if (!result) fprintf(stderr, "[lyn] %s: %s\n", what, err);
     if (!mine) fprintf(stderr, "[lyn] %s took longer than its lease and another worker has it now: this result is dropped\n", what);
     lyn_free(result);

@@ -619,6 +619,12 @@ static LynVal *payload_of(const LynVal *row) {
     return v ? v : lyn_str(raw);
 }
 
+/* The text of the exception itself; what the app gives to the browser is "Server error" then */
+static const char *why_failed(const LynVal *row) {
+    const char *said = strstr(lyn_obj_get_str(row, "failure", ""), ": ");
+    return said ? said + 2 : lyn_obj_get_str(row, "last_error", "");
+}
+
 static void api_queue(LynApp *app, LynHttpResponse *resp) {
     LynVal *o = lyn_obj();
     bool init = app->db && has_table(app, "lyn_jobs");
@@ -645,7 +651,7 @@ static void api_queue(LynApp *app, LynHttpResponse *resp) {
         const LynVal *r = lyn_arr_get(rows, i);
         bool running = strcmp(lyn_obj_get_str(r, "status", ""), "running") == 0;
         const char *key = lyn_obj_get_str(r, "unique_key", "");
-        const char *err = lyn_obj_get_str(r, "last_error", "");
+        const char *err = why_failed(r);
         LynVal *j = lyn_obj();
         lyn_obj_set_int(j, "id", lyn_obj_get_int(r, "id", 0));
         lyn_obj_set_str(j, "queue", "default");
@@ -673,21 +679,23 @@ static void api_queue(LynApp *app, LynHttpResponse *resp) {
         lyn_obj_set_str(j, "queue", "default");
         lyn_obj_set_str(j, "name", lyn_obj_get_str(r, "type", ""));
         lyn_obj_set_str(j, "payload", lyn_obj_get_str(r, "payload", "")); /* the JSON text: the page shows it as it is */
-        lyn_obj_set_str(j, "exception_class", "std::exception");
-        lyn_obj_set_str(j, "error_message", lyn_obj_get_str(r, "last_error", ""));
+        const char *failure = lyn_obj_get_str(r, "failure", ""), *said = strstr(failure, ": ");
+        lyn_obj_set(j, "exception_class", said ? lyn_strn(failure, (size_t)(said - failure)) : lyn_str("std::exception"));
+        lyn_obj_set_str(j, "error_message", why_failed(r));
+        lyn_obj_set(j, "trace", lyn_null());
         lyn_obj_set_int(j, "attempts", lyn_obj_get_int(r, "attempts", 0));
         lyn_obj_set_int(j, "failed_at", lyn_obj_get_int(r, "updated_at", 0));
         lyn_arr_push(failed, j);
     }
     lyn_free(rows);
     lyn_obj_set(o, "failed", failed);
-    rows = lyn_db_query(app->db, "SELECT id, type, status, progress, progress_msg, last_error, updated_at FROM lyn_jobs "
+    rows = lyn_db_query(app->db, "SELECT id, type, status, progress, progress_msg, last_error, failure, result, updated_at FROM lyn_jobs "
                                  "WHERE progress > 0 OR progress_msg <> '' OR status IN ('completed','dead') ORDER BY updated_at DESC, id DESC LIMIT 25", NULL);
     LynVal *progress = lyn_arr();
     for (size_t i = 0; i < lyn_arr_len(rows); i++) {
         const LynVal *r = lyn_arr_get(rows, i);
         const char *st = lyn_obj_get_str(r, "status", "");
-        const char *err = lyn_obj_get_str(r, "last_error", "");
+        const char *err = why_failed(r);
         LynVal *j = lyn_obj();
         lyn_obj_set_int(j, "jobId", lyn_obj_get_int(r, "id", 0));
         lyn_obj_set_str(j, "queue", "default");
@@ -695,6 +703,8 @@ static void api_queue(LynApp *app, LynHttpResponse *resp) {
         lyn_obj_set_str(j, "status", strcmp(st, "dead") == 0 ? "failed" : st);
         lyn_obj_set_int(j, "progress", lyn_obj_get_int(r, "progress", 0));
         lyn_obj_set_str(j, "message", lyn_obj_get_str(r, "progress_msg", ""));
+        LynVal *result = lyn_json_parse(lyn_obj_get_str(r, "result", ""), NULL, 0);
+        lyn_obj_set(j, "result", result ? result : lyn_null());
         lyn_obj_set(j, "error", *err ? lyn_str(err) : lyn_null());
         lyn_obj_set_int(j, "updatedAt", lyn_obj_get_int(r, "updated_at", 0));
         lyn_arr_push(progress, j);

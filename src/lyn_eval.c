@@ -288,6 +288,7 @@ void lyn_req_free(LynReqCtx *rc) {
 static void no_error(LynReqCtx *rc) {
     rc->err_status = 0;
     rc->err_msg[0] = '\0';
+    rc->err_what[0] = '\0';
     lyn_free(rc->err_fields);
     rc->err_fields = NULL;
 }

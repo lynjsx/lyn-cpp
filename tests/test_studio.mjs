@@ -7,57 +7,67 @@ import { ROOT, app, ask, check, done, rpc, same, scripts, serve, shape, sleep, P
 
 /* The files every Lyn port serves: copied from lyn-php's src/Dev/ui, never edited here */
 const SHARED = {
-  'studio.html': '18136b00fac241a9c38bb8352c265a16e8da3c09d256f6bf4f479a3464d09d50',
-  'studio-graph.js': '71d0298774f8b8eef55f4b50b224fe12932a836da0423ee31b69691ea014965b',
-  'admin.html': '772b71a19cf9163d590966d125b33591aff79c19c3789fba5a34605f84ee336f',
-  'admin-login.html': '6ec58299edf61010c0d5f6d60b669fe87d29d733fedf72f6148bfcea0823a644',
-  'admin-forbidden.html': 'f3c1a9a6bf00745ce78b66305f3e0f0d41d7d054f67c0551dfe97d77e8636311',
+  'studio.html': '3776d6deeff10f5fd40b8dc81bd443c0c27f824defcc4ae16db61a1179f2940d',
+  'studio-graph.js': '69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c',
+  'admin.html': 'e927c948e6e49327b034ca443c6d42137931a48a15de495912d6897e5975b58a',
+  'admin-login.html': 'f92e55dad619f09053b25af3b759faf66d543e9278ca42db04a70e4a3ea6d4d5',
+  'admin-forbidden.html': 'c0b658c5f8856905640bf945a088e5dd4a6d3075995d7f436e794ab0940e8bcc',
 };
 for (const [file, hash] of Object.entries(SHARED))
   same(createHash('sha256').update(fs.readFileSync(path.join(ROOT, 'runtime/ui', file))).digest('hex'), hash, `runtime/ui/${file} is lyn-php's file, byte for byte`);
 
 const files = {
   '.env': 'APP_KEY=0123456789abcdef0123456789abcdef\nPAYMENT_SECRET=sk_live_abcdefghijklmnop\nSHORT_TOKEN=abc\nAPP_COLOUR=blue\n',
-  'app/boot.c': `#include "lyn.h"
-void lyn_app_bootstrap(LynApp *app) {
-    lyn_perms_grant_role(app->perms, "staff", "teas.view");
-    db_exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT, password_hash TEXT);"
-            "CREATE TABLE IF NOT EXISTS teas (sku TEXT PRIMARY KEY, name TEXT, price REAL, stock INTEGER)", NULL);
-    db_exec("INSERT OR IGNORE INTO users VALUES (1,'Ada','ada@example.com','admin','hash-of-ada'), (2,'Ben','ben@example.com','member','hash-of-ben')", NULL);
-    db_exec("INSERT OR IGNORE INTO teas VALUES ('assam','Assam',3.9,10), ('sencha','Sencha',4.5,8)", NULL);
+  'app/boot.cpp': `#include <lyn/lyn.hpp>
+void lyn_app_bootstrap(lyn::App&) {
+    lyn::Perms::grantRole("staff", "teas.view");
+    lyn::Db::execScript("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT, password_hash TEXT);"
+                        "CREATE TABLE IF NOT EXISTS teas (sku TEXT PRIMARY KEY, name TEXT, price REAL, stock INTEGER)");
+    lyn::Db::exec("INSERT OR IGNORE INTO users VALUES (1,'Ada','ada@example.com','admin','hash-of-ada'), (2,'Ben','ben@example.com','member','hash-of-ben')");
+    lyn::Db::exec("INSERT OR IGNORE INTO teas VALUES ('assam','Assam',3.9,10), ('sencha','Sencha',4.5,8)");
 }
 `,
-  'ui/pages/layout.lync': '// @Namespace("shop")\n#include "lyn.h"\nLynNode Layout(LynVal *props, const char *children) { return <main>{children}</main>; }\n',
-  'ui/pages/index.lync': `// @Namespace("shop")
-#include "lyn.h"
-LynNode Index(void) {
-    LynVal *n = state(1);
-    LynVal *answer = state("");
-    return <section><Price amount={3} /><button onClick={async () => { answer = await order_tickets(n, "x"); }}>{answer}</button></section>;
-}
-LynNode Price(LynVal *props) { return <b>{props.amount}</b>; }
-
+  'ui/pages/Layout.lyncpp': '#include <lyn/lyn.hpp>\nnamespace shop {\nlyn::Node Layout(const lyn::Node& children) { return <main>{children}</main>; }\n}\n',
+  'ui/pages/Index.lyncpp': `#include <lyn/lyn.hpp>
+namespace shop {
 // @Public
 // @RateLimit(100, 60)
-LynVal *order_tickets(int quantity, const char *note) { (void)note; return lyn_str(lyn_fmt("Ordered: %d", quantity)); }
+std::string order_tickets(int quantity, const std::string& note = "") { (void)note; return "Ordered: " + std::to_string(quantity); }
+
+lyn::Node Price(int amount);
+lyn::Node Index() {
+    auto n = lyn::state(1);
+    auto answer = lyn::state("");
+    return <section><Price amount={3} /><button onClick={[&]{ answer = order_tickets(n, "x"); }}>{answer}</button></section>;
+}
+
+lyn::Node Price(int amount) { return <b>{amount}</b>; }
 
 // @Auth("admin")
-LynVal *nobody_calls_this(void) { return lyn_int(1); }
+int nobody_calls_this() { return 1; }
+}
 `,
-  'ui/pages/staff.lync': '// @Namespace("shop")\n#include "lyn.h"\n// @Auth("admin")\n// @NoLayout\nLynNode Staff(void) { return <p>staff</p>; }\n',
-  'ui/api.lync': `// @Namespace("shop")
-#include "lyn.h"
+  'ui/pages/Staff.lyncpp': '#include <lyn/lyn.hpp>\nnamespace shop {\n// @Auth("admin")\n// @NoLayout\nlyn::Node Staff() { return <p>staff</p>; }\n}\n',
+  'ui/Api.lyncpp': `#include <lyn/lyn.hpp>
+namespace shop {
 // @Endpoint("GET", "/api/teas/{sku}")
 // @Permission("teas.view")
-LynVal *api_tea(void) { return db_query_one("SELECT * FROM teas WHERE sku = ?", lyn_arr1(lyn_str(req_param("sku")))); }
+lyn::Json api_tea(const lyn::Request& r) { return lyn::Db::one("SELECT * FROM teas WHERE sku = ?", {r.param("sku")}); }
 // @Endpoint("POST", "/api/keep")
-LynVal *api_keep(void) { cache_set("report", lyn_str("a slow result"), 600); cache_set("forever", lyn_int(1), 0); queue_push("letter", req_body(), 5, "1"); queue_push("broken", lyn_obj(), 0, ""); return lyn_obj(); }
+lyn::Json api_keep(const lyn::Request& r) {
+    lyn::Cache::set("report", "a slow result", 600);
+    lyn::Cache::set("forever", 1, 0);
+    lyn::Queue::push("letter", r.body(), {.owner = "1"});
+    lyn::Queue::push("broken", lyn::Json::object(), {.priority = 0});
+    return lyn::Json::object();
+}
 // @Endpoint("POST", "/api/fail")
-LynVal *api_fail(void) { db_query("SELECT name FROM users WHERE password_hash = ?", lyn_arr1(lyn_str("hush-hush"))); lyn_throw(500, "It broke"); return NULL; }
+lyn::Json api_fail() { lyn::Db::query("SELECT name FROM users WHERE password_hash = ?", {"hush-hush"}); throw lyn::RpcError("It broke", 500); }
 // @Job("letter")
-LynVal *letter(const LynVal *payload, int64_t job_id, const char *lease) { queue_progress(job_id, lease, 40, "Writing"); return lyn_str(lyn_obj_get_str(payload, "to", "")); }
+std::string letter(const lyn::Json& payload, const lyn::Job& job) { job.progress(40, "Writing"); return payload.str("to"); }
 // @Job("broken")
-LynVal *broken(void) { lyn_throw(500, "No ink"); return NULL; }
+void broken() { throw std::runtime_error("No ink"); }
+}
 `,
   'database/migrations/001_origin.sql': "ALTER TABLE teas ADD COLUMN origin TEXT DEFAULT '';\n-- down\nALTER TABLE teas DROP COLUMN origin;\n",
 };
@@ -65,24 +75,24 @@ const dir = app('studio', files, { sources: ['ui'], database: 'database/app.sqli
 
 /* GitHub, as far as the Online Explorer asks it: a program named curl in front of the real one */
 const bin = path.join(dir, 'fake-bin'), hub = path.join(dir, 'hub.json'), SHA = 'a'.repeat(40);
-const CARD = '// @Namespace("their.place")\n#include "lyn.h"\n\n// A price with its label\nLynNode PriceTag(LynVal *props) { return <b class="price-tag">{props.label}</b>; }\n';
-const DEMO = '// @Namespace("their.demo")\n// @Use("their.place")\n#include "lyn.h"\nLynNode Demo(void) { return <div><h1>Demo</h1><PriceTag label="42" /></div>; }\n';
+const CARD = '#include <lyn/lyn.hpp>\n\nnamespace their::place {\n// A price with its label\nlyn::Node PriceTag(const std::string& label) { return <b class="price-tag">{label}</b>; }\n}\n';
+const DEMO = '#include <lyn/lyn.hpp>\n\nnamespace their::demo {\nusing namespace their::place;\nlyn::Node Demo() { return <div><h1>Demo</h1><PriceTag label="42" /></div>; }\n}\n';
 fs.mkdirSync(bin, { recursive: true });
 fs.writeFileSync(hub, JSON.stringify({
-  'https://api.github.com/repos/lynjsx/c-components/commits/main': JSON.stringify({ sha: SHA }),
-  [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/registry.json`]: JSON.stringify({ components: [
-    { name: 'PriceTag', file: 'price/PriceTag.lync', demo: 'price/Demo.lync', docs: 'price/README.md', description: 'A price', category: 'Display', version: '1.2.0', tags: ['Money', 'label'], contributor: { name: 'Ada', website: 'javascript:alert(1)' } },
-    { name: 'Escape', file: '../../etc/passwd.lync' }] }),
-  [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/price/PriceTag.lync`]: CARD,
-  [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/price/Demo.lync`]: DEMO,
-  [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/price/README.md`]: '# PriceTag\n',
-  [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/price/Env.lync`]: DEMO.replace('return <div>', 'const char *secret = getenv("SECRET_OF_THE_SHELL");\n    printf("said aloud\\n");\n    return <div data-secret={secret ? secret : "none"}>'),
-  [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/price/Crash.lync`]: DEMO.replace('return <div>', 'volatile int *nowhere = NULL;\n    *nowhere = 1;\n    return <div>'),
-  [`https://raw.githubusercontent.com/lynjsx/c-components/${SHA}/price/Wrong.lync`]: DEMO.replace('<h1>', '<h2>'),
+  'https://api.github.com/repos/lynjsx/cpp-components/commits/main': JSON.stringify({ sha: SHA }),
+  [`https://raw.githubusercontent.com/lynjsx/cpp-components/${SHA}/registry.json`]: JSON.stringify({ components: [
+    { name: 'PriceTag', file: 'price/PriceTag.lyncpp', demo: 'price/Demo.lyncpp', docs: 'price/README.md', description: 'A price', category: 'Display', version: '1.2.0', tags: ['Money', 'label'], contributor: { name: 'Ada', website: 'javascript:alert(1)' } },
+    { name: 'Escape', file: '../../etc/passwd.lyncpp' }] }),
+  [`https://raw.githubusercontent.com/lynjsx/cpp-components/${SHA}/price/PriceTag.lyncpp`]: CARD,
+  [`https://raw.githubusercontent.com/lynjsx/cpp-components/${SHA}/price/Demo.lyncpp`]: DEMO,
+  [`https://raw.githubusercontent.com/lynjsx/cpp-components/${SHA}/price/README.md`]: '# PriceTag\n',
+  [`https://raw.githubusercontent.com/lynjsx/cpp-components/${SHA}/price/Env.lyncpp`]: DEMO.replace('return <div>', 'const char *found = std::getenv("SECRET_OF_THE_SHELL");\n    const std::string secret = found ? found : "none";\n    std::puts("said aloud");\n    return <div data-secret={secret}>'),
+  [`https://raw.githubusercontent.com/lynjsx/cpp-components/${SHA}/price/Crash.lyncpp`]: DEMO.replace('return <div>', 'volatile int *nowhere = nullptr;\n    *nowhere = 1;\n    return <div>'),
+  [`https://raw.githubusercontent.com/lynjsx/cpp-components/${SHA}/price/Wrong.lyncpp`]: DEMO.replace('<h1>', '<h2>'),
   'https://api.github.com/repos/some/tree/commits/dev': JSON.stringify({ sha: 'b'.repeat(40) }),
   [`https://api.github.com/repos/some/tree/git/trees/${'b'.repeat(40)}?recursive=1`]: JSON.stringify({ tree: [
-    { type: 'blob', path: 'components/forms/DatePick/component/DatePick.lync' }, { type: 'blob', path: 'components/forms/DatePick/docs/README.md' },
-    { type: 'blob', path: 'Loose.lync' }, { type: 'blob', path: 'README.md' }] }),
+    { type: 'blob', path: 'components/forms/DatePick/component/DatePick.lyncpp' }, { type: 'blob', path: 'components/forms/DatePick/docs/README.md' },
+    { type: 'blob', path: 'Loose.lyncpp' }, { type: 'blob', path: 'README.md' }] }),
 }));
 fs.writeFileSync(path.join(bin, 'curl'), `#!${process.execPath}
 const url = process.argv[process.argv.length - 1], hub = JSON.parse(require('fs').readFileSync(${JSON.stringify(hub)}));
@@ -122,7 +132,7 @@ for (const [what, headers] of Object.entries({
 same((await get('overview', { Host: 'localhost:81', Origin: 'http://localhost:81' })).status, 200, 'the same Origin may');
 for (const [what, headers] of [['Origin: null', { Origin: 'null' }], ['a page on another port of this computer', { 'Sec-Fetch-Site': 'same-site' }]]) same((await get('overview', headers)).status, 403, `${what} may not`);
 
-const MUTATIONS = ['impersonation/start', 'impersonation/stop', 'env/reveal', 'db/query', 'database/migrations/run', 'database/migrations/rollback', 'queue/work', 'queue/retry', 'queue/forget',
+const MUTATIONS = ['impersonation/start', 'impersonation/stop', 'env/reveal', 'db/query', 'migrations/run', 'migrations/rollback', 'queue/work', 'queue/retry', 'queue/forget',
   'cache/forget', 'cache/flush', 'profiler/clear', 'ui/remote/install', 'ui/add', 'ui/crud', 'ui/export', 'ui/install'];
 const READS = ['overview', 'routes', 'graph', 'services', 'middlewares', 'impersonation', 'db/tables', 'migrations', 'queue', 'cache', 'profiler', 'ui/catalog', 'diagnostics'];
 for (const a of MUTATIONS) {
@@ -138,7 +148,7 @@ for (const a of ['ui/remote', 'ui/remote/preview?file=price/README.md']) {
   same((await get(a, { ...X, 'Sec-Fetch-Site': 'same-origin' })).status, 200, `${a} with it`);
 }
 for (const [what, h] of [['no Sec-Fetch-Site', {}], ['same-site', { 'Sec-Fetch-Site': 'same-site' }], ['none', { 'Sec-Fetch-Site': 'none' }], ['another Origin', { 'Sec-Fetch-Site': 'same-origin', Origin: 'http://localhost:1' }]])
-  same((await get('ui/remote/demo?file=a.lync&demo=b.lync', h)).status, 403, `the demo frame with ${what}`);
+  same((await get('ui/remote/demo?file=a.lyncpp&demo=b.lyncpp', h)).status, 403, `the demo frame with ${what}`);
 
 /* ---------------- overview ---------------- */
 const FRAMEWORK = { name: 'string', id: 'string', lang: 'string', version: 'string', fileExt: 'string', runtime: 'string', runtimeVersion: 'string', componentsRepo: 'string', keywords: ['string'] };
@@ -149,12 +159,12 @@ shape(o, { root: 'string', navigation: 'string', filesCount: 'number', component
   endpointsCount: 'number', serverFunctionsCount: 'number', dbConnected: 'boolean', dbDriver: 'string', tablesCount: 'number', recentRequests: 'number', recentErrors: 'number',
   lastCompile: { durationMs: 'number', compiledFiles: 'number', totalFiles: 'number', time: 'string', timestamp: 'number' }, refreshMs: 'number',
   env: [{ key: 'string', value: 'string', masked: 'boolean' }], framework: FRAMEWORK, features: ['string'], text: 'object' }, 'overview');
-same([o.framework.id, o.framework.lang, o.framework.fileExt, o.framework.runtime], ['lyn-c', 'c', '.lync', 'C'], 'the framework');
+same([o.framework.id, o.framework.lang, o.framework.fileExt, o.framework.runtime], ['lyn-cpp', 'cpp', '.lyncpp', 'C++'], 'the framework');
 check(/^\d+\.\d+\.\d+$/.test(o.framework.version), 'the version', o.framework.version);
 check(o.framework.keywords.every(k => /^\w+$/.test(k)), 'keywords are words');
 same(o.features, FEATURES, 'every section');
 same(Object.keys(o.text).sort(), ['accountsEmpty', 'bundlePlaceholder', 'cacheEmpty', 'crudAuthLabel', 'dbNotConnected', 'envEmpty', 'middlewareEmpty', 'queueEmpty', 'queueProgressEmpty', 'rpcPlaceholder', 'servicesEmpty'], 'every text');
-check(!/php|\$app|composer|::/i.test(JSON.stringify([o.text, o.framework])), 'no text of another language', JSON.stringify(o.text));
+check(!/php|\$app|composer|LynVal|void\)/i.test(JSON.stringify([o.text, o.framework])), 'no text of another language', JSON.stringify(o.text));
 same([o.pagesCount, o.endpointsCount, o.serverFunctionsCount, o.componentsCount, o.interactiveComponentsCount, o.filesCount], [2, 3, 1, 4, 1, 4], 'what the app has');
 const env = Object.fromEntries(o.env.map(e => [e.key, e]));
 same([env.PAYMENT_SECRET, env.SHORT_TOKEN, env.APP_COLOUR], [{ key: 'PAYMENT_SECRET', value: 'sk_l••••••••mnop', masked: true }, { key: 'SHORT_TOKEN', value: '••••••••', masked: true }, { key: 'APP_COLOUR', value: 'blue', masked: false }], 'secrets are hidden in the middle');
@@ -167,8 +177,8 @@ shape(routes, { pages: [{ method: 'string', path: 'string', component: 'string',
   endpoints: [{ method: 'string', path: 'string', function: 'string', params: 'object', attributes: ['string'] }],
   serverFunctions: [{ function: 'string', path: 'string', line: 'number', callers: ['string'], params: [{ name: 'string', type: 'string', optional: 'boolean' }], signature: 'string', attributes: ['string'] }] }, 'routes');
 same(routes.pages.map(p => [p.path, p.layouts, p.attributes]), [['/', ['shop.Layout'], []], ['/staff', [], ['// @Auth("admin")', '// @NoLayout']]], 'the pages');
-same(routes.serverFunctions, [{ function: 'shop.order_tickets', path: 'ui/pages/index.lync', line: 12, callers: ['shop.Index'], params: [{ name: 'quantity', type: 'int', optional: false }, { name: 'note', type: 'string', optional: false }],
-  signature: 'LynVal *order_tickets(int quantity, const char *note)', attributes: ['// @Public', '// @RateLimit(100, 60)'] }], 'the function browser code calls, and not the other one');
+same(routes.serverFunctions, [{ function: 'shop.order_tickets', path: 'ui/pages/Index.lyncpp', line: 5, callers: ['shop.Index'], params: [{ name: 'quantity', type: 'int', optional: false }, { name: 'note', type: 'string', optional: true }],
+  signature: 'std::string order_tickets(int quantity, const std::string& note = "")', attributes: ['// @Public', '// @RateLimit(100, 60)'] }], 'the function browser code calls, and not the other one');
 same(routes.endpoints[0], { method: 'GET', path: '/api/teas/{sku}', function: 'shop.api_tea', params: [], attributes: ['// @Endpoint("GET", "/api/teas/{sku}")', '// @Permission("teas.view")'] }, 'an endpoint');
 const ran = await rpc(s, routes.serverFunctions[0].function, [3, 'x']);
 same([ran.status, JSON.stringify(ran.json).includes('Ordered: 3')], [200, true], 'the playground can call a function by that name');
@@ -225,11 +235,11 @@ check(!(await post('db/query', { sql: 'SELECT * FROM users' })).text.includes('h
 /* ---------------- migrations ---------------- */
 const m0 = (await get('migrations')).json;
 same([m0.connected, m0.directory?.endsWith('/database/migrations'), m0.migrations], [true, true, [{ migration: '001_origin.sql', status: 'pending', batch: null, ran_at: null }]], 'one hasn\'t run');
-const m1 = (await post('database/migrations/run')).json;
+const m1 = (await post('migrations/run')).json;
 same([m1.ok, m1.applied, m1.migrations[0].status, m1.migrations[0].batch], [true, ['001_origin.sql'], 'ran', 1], 'now it has');
 check(m1.migrations[0].ran_at, 'and says when', m1.migrations[0]);
 check((await get('db/tables')).json.tables.find(t => t.name === 'teas').columns.some(c => c.name === 'origin'), 'the column is there');
-const m2 = (await post('database/migrations/rollback')).json;
+const m2 = (await post('migrations/rollback')).json;
 same([m2.ok, m2.rolledBack, m2.migrations[0].status], [true, ['001_origin.sql'], 'pending'], 'and undone');
 
 /* ---------------- queue ---------------- */
@@ -282,42 +292,42 @@ same([(await get('overview')).json.recentErrors, (await post('profiler/clear')).
 /* ---------------- the kit and the generator ---------------- */
 const cat = (await get('ui/catalog')).json;
 shape(cat, { catalog: [{ name: 'string', version: 'string', category: 'string', description: 'string', tags: 'object', installed: 'boolean' }], componentsDir: 'string', componentsNamespace: 'string', tables: ['string'], files: ['string'] }, 'ui/catalog');
-same([cat.componentsDir, cat.componentsNamespace, cat.tables, cat.files.includes('ui/pages/index.lync')], ['ui/components', 'app.components', ['teas', 'users'], true], 'where components go');
-same((await post('ui/add', { name: 'card' })).json, { ok: true, path: 'ui/components/Card.lync', namespace: 'app.components' }, 'a component of the kit');
+same([cat.componentsDir, cat.componentsNamespace, cat.tables, cat.files.includes('ui/pages/Index.lyncpp')], ['ui/components', 'app::components', ['teas', 'users'], true], 'where components go');
+same((await post('ui/add', { name: 'card' })).json, { ok: true, path: 'ui/components/Card.lyncpp', namespace: 'app::components' }, 'a component of the kit');
 same([(await post('ui/add', { name: 'Card' })).status, (await post('ui/add', { name: 'Card', force: true })).status, (await post('ui/add', { name: 'Nope' })).status, (await post('ui/add', {})).status], [409, 200, 404, 400], 'not twice, unless asked');
-const ex = (await post('ui/export', { file: 'ui/components/Card.lync', author: 'Ann', version: '2.0.0' })).json;
+const ex = (await post('ui/export', { file: 'ui/components/Card.lyncpp', author: 'Ann', version: '2.0.0' })).json;
 shape(ex, { ok: 'boolean', bundle: { schema: 'string', name: 'string', version: 'string', description: 'string', author: 'string', license: 'string', tags: ['string'], components: ['string'], source: 'string' } }, 'ui/export');
 same([ex.bundle.schema, ex.bundle.name, ex.bundle.components, ex.bundle.author], ['lyn-ui/v1', 'Card', ['Card'], 'Ann'], 'as a bundle');
-for (const file of ['.env', 'lyn.json', '../studio/ui/pages/index.lync', '/etc/passwd', 'app/boot.c', 'ui/nope.lync']) check((await post('ui/export', { file })).status >= 400, `${file} can't be exported`);
+for (const file of ['.env', 'lyn.json', '../studio/ui/pages/Index.lyncpp', '/etc/passwd', 'app/boot.cpp', 'ui/nope.lyncpp']) check((await post('ui/export', { file })).status >= 400, `${file} can't be exported`);
 const mine = JSON.stringify({ schema: 'lyn-ui/v1', name: 'MyBox', source: CARD.replaceAll('PriceTag', 'MyBox') });
-same((await post('ui/install', { bundle: mine })).json, { ok: true, path: 'ui/components/MyBox.lync', namespace: 'app.components' }, 'a bundle is installed');
-check(fs.readFileSync(path.join(dir, 'ui/components/MyBox.lync'), 'utf8').startsWith('// @Namespace("app.components")\n'), 'in the namespace of the components');
-for (const [what, b] of Object.entries({ 'no JSON': '{', 'another schema': '{"schema":"x","name":"A","source":"x"}', 'a path as its name': JSON.stringify({ schema: 'lyn-ui/v1', name: '../../x', source: CARD }), 'a source that doesn\'t compile': JSON.stringify({ schema: 'lyn-ui/v1', name: 'Bad', source: 'LynNode Bad(void) { return <p>; }' }) }))
+same((await post('ui/install', { bundle: mine })).json, { ok: true, path: 'ui/components/MyBox.lyncpp', namespace: 'app::components' }, 'a bundle is installed');
+check(fs.readFileSync(path.join(dir, 'ui/components/MyBox.lyncpp'), 'utf8').includes('namespace app::components {\n'), 'in the namespace of the components');
+for (const [what, b] of Object.entries({ 'no JSON': '{', 'another schema': '{"schema":"x","name":"A","source":"x"}', 'a path as its name': JSON.stringify({ schema: 'lyn-ui/v1', name: '../../x', source: CARD }), 'a source that doesn\'t compile': JSON.stringify({ schema: 'lyn-ui/v1', name: 'Bad', source: 'lyn::Node Bad() { return <p>; }' }) }))
   same((await post('ui/install', { bundle: b })).status, 422, `a bundle with ${what}`);
 same([(await post('ui/install', {})).status, (await post('ui/install', { bundle: mine })).status], [400, 409], 'nothing, and twice');
 same((await get('diagnostics')).json, { files: 6, problems: [] }, 'diagnostics');
 
 const settle = async what => { for (let i = 0; i < 300; i++) { await sleep(100); try { if ((await ask(s, what)).status === 200) return true; } catch { /* starting again */ } } return false; };
 const crud = (await post('ui/crud', { model: 'teas' })).json;
-same([crud.ok, crud.path, crud.component, crud.table, crud.route, typeof crud.mode], [true, 'ui/pages/teas.lync', 'Teas', 'teas', '/teas', 'string'], 'a page for a table');
+same([crud.ok, crud.path, crud.component, crud.table, crud.route, typeof crud.mode], [true, 'ui/pages/Teas.lyncpp', 'Teas', 'teas', '/teas', 'string'], 'a page for a table');
 check(await settle('/teas'), 'and the page works', s.log.slice(-1500));
 let list = await ask(s, '/teas');
 check(list.text.includes('Sencha') && list.text.includes('Assam'), 'with its rows');
 let r = await rpc(s, 'app.pages.teas_create', ['mug', 'Mug', 12.5, 3]);
 check(r.status === 200 && JSON.stringify(r.json).includes('Mug'), 'it adds one', r.text);
-r = await rpc(s, 'app.pages.teas_delete', [1, 1]);
+r = await rpc(s, 'app.pages.teas_delete', ['1', 1]);
 check(r.status === 200 && !JSON.stringify(r.json).includes('Assam'), 'and deletes one', r.text);
 same((await post('ui/crud', { model: 'teas' })).status, 409, 'not twice');
 const made = (await post('ui/crud', { model: 'OrderItem', fields: 'title:string, count:int, class:string, paid:bool', virtual: true, auth: true })).json;
-same([made.ok, made.path, made.component, made.table, made.route], [true, 'ui/pages/order_items.lync', 'OrderItems', 'order_items', '/order_items'], 'a page for a table that isn\'t there yet');
+same([made.ok, made.path, made.component, made.table, made.route], [true, 'ui/pages/OrderItems.lyncpp', 'OrderItems', 'order_items', '/order-items'], 'a page for a table that isn\'t there yet');
 check(/^database\/migrations\/.*_create_order_items\.sql$/.test(made.migration) && fs.existsSync(path.join(dir, made.migration)), 'with a migration', made);
 check(await settle('/teas'), 'the app goes on');
-for (let i = 0; i < 100 && (await ask(s, '/order_items').catch(() => ({ status: 0 }))).status === 404; i++) await sleep(100);
-same([(await post('database/migrations/run')).json.applied.length, (await ask(s, '/order_items')).status], [2, 401], 'for who is signed in');
+for (let i = 0; i < 100 && (await ask(s, '/order-items').catch(() => ({ status: 0 }))).status === 404; i++) await sleep(100);
+same([(await post('migrations/run')).json.applied.length, (await ask(s, '/order-items')).status], [2, 401], 'for who is signed in');
 const ben = await post('impersonation/start', { id: 2 });
-same((await ask(s, '/order_items', { headers: { Cookie: ben.cookie } })).status, 200, 'and it works');
+same((await ask(s, '/order-items', { headers: { Cookie: ben.cookie } })).status, 200, 'and it works');
 r = await rpc(s, 'app.pages.order_items_create', ['A box', 2, 'x', true], ben.cookie);
-check(r.status === 200 && JSON.stringify(r.json).includes('A box'), 'with a field that is a word of C', r.text);
+check(r.status === 200 && JSON.stringify(r.json).includes('A box'), 'with a field that is a word of C++', r.text);
 same((await rpc(s, 'app.pages.order_items_create', ['A box', 2, 'x', true])).status, 401, 'nobody else adds one');
 same([(await post('ui/crud', {})).status, (await post('ui/crud', { model: 'a b' })).status, (await post('ui/crud', { model: 'Thing' })).status, (await post('ui/crud', { model: 'Thing', fields: 'x y' })).status, (await post('ui/crud', { model: 'lyn_jobs' })).status], [400, 422, 422, 422, 422], 'mistakes');
 
@@ -326,49 +336,49 @@ const rem = (await get('ui/remote', X)).json;
 shape(rem, { repo: 'string', branch: 'string', commit: 'string', source: 'string', empty: 'boolean', cached: 'boolean', categories: ['string'], tags: ['string'],
   items: [{ name: 'string', version: 'string', description: 'string', category: 'string', author: 'string', website: 'any', contributedAt: 'string', tags: ['string'], file: 'string', demo: 'any', docs: 'any', faq: 'any', image: 'any', imageUrl: 'any', kind: 'string', installed: 'boolean' }],
   componentsDir: 'string', componentsNamespace: 'string' }, 'ui/remote');
-same([rem.repo, rem.branch, rem.commit, rem.source, rem.items.length, rem.items[0].website, rem.items[0].installed], ['lynjsx/c-components', 'main', SHA, 'registry.json', 1, null, false], 'one component, without a path that leaves the repository or a website that is code');
+same([rem.repo, rem.branch, rem.commit, rem.source, rem.items.length, rem.items[0].website, rem.items[0].installed], ['lynjsx/cpp-components', 'main', SHA, 'registry.json', 1, null, false], 'one component, without a path that leaves the repository or a website that is code');
 same([(await get('ui/remote', X)).json.cached, (await get('ui/remote?refresh=1', X)).json.cached], [true, false], 'kept for a while, unless asked again');
 const tree = (await get('ui/remote?repo=some/tree&branch=dev', X)).json;
 same([tree.source, tree.items.map(i => [i.name, i.category, i.docs])], ['github-tree', [['DatePick', 'Forms', 'components/forms/DatePick/docs/README.md'], ['Loose', 'General', null]]], 'without a registry.json: its folders');
 const none = (await get('ui/remote?repo=nobody/nothing', X)).json;
 same([none.empty, none.commit, none.items], [true, null, []], 'a repository that isn\'t there');
 same([(await get('ui/remote?repo=../x', X)).status, (await get('ui/remote?branch=../x', X)).status], [422, 422], 'a repository is owner/name');
-const pre = (await get('ui/remote/preview?file=price/PriceTag.lync', X)).json;
-same([pre.file, pre.kind, pre.source, pre.bundle], ['price/PriceTag.lync', 'lyn', CARD, null], 'its source');
-same([(await get('ui/remote/preview?file=price/README.md', X)).json.kind, (await get('ui/remote/preview', X)).status, (await get('ui/remote/preview?file=../x.lync', X)).status], ['markdown', 400, 502], 'its text');
-const demo = await get(`ui/remote/demo?file=price/PriceTag.lync&demo=price/Demo.lync`, { 'Sec-Fetch-Site': 'same-origin' });
+const pre = (await get('ui/remote/preview?file=price/PriceTag.lyncpp', X)).json;
+same([pre.file, pre.kind, pre.source, pre.bundle], ['price/PriceTag.lyncpp', 'lyn', CARD, null], 'its source');
+same([(await get('ui/remote/preview?file=price/README.md', X)).json.kind, (await get('ui/remote/preview', X)).status, (await get('ui/remote/preview?file=../x.lyncpp', X)).status], ['markdown', 400, 502], 'its text');
+const demo = await get(`ui/remote/demo?file=price/PriceTag.lyncpp&demo=price/Demo.lyncpp`, { 'Sec-Fetch-Site': 'same-origin' });
 same([demo.status, demo.headers['x-frame-options'], demo.text.includes('<b class="price-tag">42</b>')], [200, 'SAMEORIGIN', true], 'its demo, compiled');
-const drawn = async f => { const r = await get(`ui/remote/demo?file=price/PriceTag.lync&demo=price/${f}.lync`, { 'Sec-Fetch-Site': 'same-origin' }); return [r.status, r.text]; };
+const drawn = async f => { const r = await get(`ui/remote/demo?file=price/PriceTag.lyncpp&demo=price/${f}.lyncpp`, { 'Sec-Fetch-Site': 'same-origin' }); return [r.status, r.text]; };
 const [es, et] = await drawn('Env');
 check(es === 200 && et.includes('data-secret="none"') && !et.includes('said aloud'), "a demo doesn't get the environment of the app, and what it prints isn't in its page", et.slice(0, 400));
 const [cs, ct] = await drawn('Crash');
 same([cs, ct.split('\n')[0], (await ask(s, '/teas')).status], [422, 'The demo ended before its page was done.', 200], 'one that crashes ends alone');
 const [ws, wt] = await drawn('Wrong');
 check(ws === 422 && wt.startsWith("The demo doesn't compile:\n") && wt.includes('h2'), "one with a mistake says which", wt);
-const inst = (await post('ui/remote/install', { file: 'price/PriceTag.lync', commit: SHA })).json;
-same([inst.ok, inst.path, inst.namespace, inst.commit, /^[0-9a-f]{64}$/.test(inst.sha256)], [true, 'ui/components/PriceTag.lync', 'app.components', SHA, true], 'installed');
+const inst = (await post('ui/remote/install', { file: 'price/PriceTag.lyncpp', commit: SHA })).json;
+same([inst.ok, inst.path, inst.namespace, inst.commit, /^[0-9a-f]{64}$/.test(inst.sha256)], [true, 'ui/components/PriceTag.lyncpp', 'app::components', SHA, true], 'installed');
 const lock = JSON.parse(fs.readFileSync(path.join(dir, 'lyn-ui.lock.json')));
-same([lock.components['ui/components/PriceTag.lync'].commit, lock.components['ui/components/PriceTag.lync'].sha256], [SHA, inst.sha256], 'and written down in lyn-ui.lock.json');
-same([(await post('ui/remote/install', { file: 'price/PriceTag.lync' })).status, (await post('ui/remote/install', { file: 'price/README.md' })).status, (await post('ui/remote/install', {})).status], [409, 422, 400], 'not twice, only components');
+same([lock.components['ui/components/PriceTag.lyncpp'].commit, lock.components['ui/components/PriceTag.lyncpp'].sha256], [SHA, inst.sha256], 'and written down in lyn-ui.lock.json');
+same([(await post('ui/remote/install', { file: 'price/PriceTag.lyncpp' })).status, (await post('ui/remote/install', { file: 'price/README.md' })).status, (await post('ui/remote/install', {})).status], [409, 422, 400], 'not twice, only components');
 fs.writeFileSync(hub, fs.readFileSync(hub, 'utf8').replaceAll('price-tag', 'price-bad'));
-same([(await post('ui/remote/install', { file: 'price/PriceTag.lync', force: true })).status, fs.readFileSync(path.join(dir, 'ui/components/PriceTag.lync'), 'utf8').includes('price-bad')], [409, false], 'another text for the same commit is refused');
+same([(await post('ui/remote/install', { file: 'price/PriceTag.lyncpp', force: true })).status, fs.readFileSync(path.join(dir, 'ui/components/PriceTag.lyncpp'), 'utf8').includes('price-bad')], [409, false], 'another text for the same commit is refused');
 
 /* ---------------- with a mistake in the source, Studio still answers ---------------- */
 await settle('/teas');
-fs.writeFileSync(path.join(dir, 'ui/pages/bad.lync'), '#include "lyn.h"\nLynNode Bad(void) {\n    return <p><b>x</p>;\n}\n');
+fs.writeFileSync(path.join(dir, 'ui/pages/Bad.lyncpp'), '#include <lyn/lyn.hpp>\nlyn::Node Bad() {\n    return <p><b>x</p>;\n}\n');
 let d;
 for (let i = 0; i < 100; i++) { await sleep(100); d = await get('diagnostics').catch(() => null); if (d?.json?.problems?.length) break; }
 shape(d.json, { files: 'number', problems: [{ message: 'string', file: 'string', line: 'number', column: 'number' }] }, 'diagnostics');
-same([d.json.problems[0].file, d.json.problems[0].line], ['ui/pages/bad.lync', 3], 'where the mistake is');
+same([d.json.problems[0].file, d.json.problems[0].line], ['ui/pages/Bad.lyncpp', 3], 'where the mistake is');
 for (let i = 0; i < 100 && (await ask(s, '/').catch(() => ({ status: 0 }))).status !== 500; i++) await sleep(100);
 same([(await ask(s, '/')).status, (await ask(s, '/_lyn/studio')).status, (await get('overview')).status, (await get('diagnostics')).json.problems.length], [500, 200, 200, 1], 'Studio is there while the app isn\'t');
 await s.stop();
 
 /* ---------------- on a live site there is no Studio; without a database it says so ---------------- */
-const live = await serve(app('studio-live', { '.env': 'APP_ENV=production\nAPP_KEY=0123456789abcdef0123456789abcdef\n', 'ui/pages/index.lync': files['ui/pages/staff.lync'].replace('// @Auth("admin")\n', '') }), PORT);
+const live = await serve(app('studio-live', { '.env': 'APP_ENV=production\nAPP_KEY=0123456789abcdef0123456789abcdef\n', 'ui/pages/Index.lyncpp': files['ui/pages/Staff.lyncpp'].replace('// @Auth("admin")\n', '') }), PORT);
 for (const u of ['/_lyn/studio', '/_lyn/studio/api/overview']) same((await ask(live, u)).status, 404, `${u} in production`);
 await live.stop();
-const bare = await serve(app('studio-bare', { 'ui/pages/index.lync': files['ui/pages/staff.lync'].replace('// @Auth("admin")\n', '') }, { database: undefined }), PORT);
+const bare = await serve(app('studio-bare', { 'ui/pages/Index.lyncpp': files['ui/pages/Staff.lyncpp'].replace('// @Auth("admin")\n', '') }, { database: undefined }), PORT);
 const bget = async a => (await ask(bare, API + a)).json, bpost = async (a, body = {}) => (await ask(bare, API + a, { method: 'POST', headers: X, body: JSON.stringify(body) })).status;
 const bo = await bget('overview');
 same([typeof bo.dbConnected, (await bget('impersonation')).accounts], ['boolean', []], 'an app without "database"');

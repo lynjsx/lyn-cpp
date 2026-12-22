@@ -9,6 +9,8 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
+#include <cxxabi.h>
+#include <typeinfo>
 
 namespace lyn {
 
@@ -326,7 +328,8 @@ int work(int most) {
         LynVal *res = lyn_run_job(here, job, why, sizeof(why));
         here->err_status = 0;
         here->err_msg[0] = '\0';
-        if (res) lyn_queue_complete(&a->queue, id, lease, res); else lyn_queue_fail(&a->queue, id, lease, why[0] ? why : "Job failed");
+        if (res) lyn_queue_complete(&a->queue, id, lease, res); else lyn_queue_fail(&a->queue, id, lease, why[0] ? why : "Job failed", here->err_what);
+        here->err_what[0] = '\0';
         lyn_free(res);
         lyn_free(job);
     }
@@ -527,6 +530,18 @@ void comp_html(Out &o, const char *name, const Props &p, const std::string &kids
     if (pending) { std::exception_ptr e = pending; pending = nullptr; std::rethrow_exception(e); }
 }
 
+/* What is caught now: its type and text, for Studio */
+static void note(LynReqCtx *c) {
+    if (!c) return;
+    const std::type_info *t = abi::__cxa_current_exception_type();
+    int st = 0;
+    char *name = t ? abi::__cxa_demangle(t->name(), nullptr, nullptr, &st) : nullptr;
+    std::string said;
+    try { throw; } catch (const std::exception &e) { said = e.what(); } catch (...) { said = "no std::exception"; }
+    snprintf(c->err_what, sizeof(c->err_what), "%s: %s", name ? name : "exception", said.c_str());
+    free(name);
+}
+
 char *run(LynReqCtx *rc, const char *name, const LynVal *props, const char *children, void (*draw)(Rt &, const Props &, const Node &)) {
     try {
         Rt rt(rc, name);
@@ -536,6 +551,7 @@ char *run(LynReqCtx *rc, const char *name, const LynVal *props, const char *chil
         return h ? h : lyn_strdup("");
     } catch (...) {
         if (rc && rc->depth > 1) { pending = std::current_exception(); return lyn_strdup(""); }
+        note(rc);
         int status = 500;
         std::string said = "Server error";
         try { throw; }
@@ -557,6 +573,7 @@ void answer(LynReqCtx *rc, const Response &r) {
 
 void failed(LynReqCtx *, const char *what) {
     if (pending) pending = nullptr;
+    note(lyn_cur_rc());
     try { throw; }
     catch (const Invalid &e) { Val v(e.errors()); lyn_throw_invalid(v.v); }
     catch (const RpcError &e) { lyn_throw(e.status(), e.what()); }

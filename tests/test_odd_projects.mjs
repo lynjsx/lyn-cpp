@@ -63,7 +63,7 @@ try {
   const none = initialized => ({ connected: true, initialized, stats: { pending: 0, delayed: 0, reserved: 0, failed: 0, queues: {} }, jobs: [], failed: [], progress: [] });
   same(seen.queue, none(true), 'a queue that nobody has used');
   same([(await studio('db/query', { sql: 'DROP TABLE lyn_jobs', allowWrite: true })).status, (await studio('queue')).json], [200, none(false)], 'and one whose table somebody has dropped');
-  same([(await studio('queue/work', {})).status, (await studio('database/migrations/run', {})).status, (await studio('env/reveal', { key: 'APP_KEY' })).status], [200, 200, 404], 'actions on nothing');
+  same([(await studio('queue/work', {})).status, (await studio('migrations/run', {})).status, (await studio('env/reveal', { key: 'APP_KEY' })).status], [200, 200, 404], 'actions on nothing');
   same([(await studio('ui/nothing')).status, (await studio('nothing')).status, (await admin('nothing')).status], [404, 404, 404], 'actions that aren\'t there');
   for (const site of ['same-site', 'cross-site', 'junk']) same([(await studio('env/reveal', { key: 'A' }, { 'Sec-Fetch-Site': site })).status, (await admin('schema', undefined, '', { 'Sec-Fetch-Site': site })).status], [403, 403], `from ${site}`);
   same([(await studio('overview', undefined, { 'Sec-Fetch-Site': 'same-origin' })).status, (await admin('schema', undefined, '', { 'Sec-Fetch-Site': 'none' })).status], [200, 200], 'its own page');
@@ -127,7 +127,7 @@ for (const column of ['full_name', 'username', 'email']) {
     const both = async (a, b) => (await Promise.all([studio(a, b), studio(a, b)])).map(r => r.status).sort();
     same([await both('ui/add', { name: 'Card' }), await both('ui/crud', { model: 'Thing', fields: 'name:string' }), await both('ui/add', { name: 'Card', force: true })], [[200, 409], [200, 409], [200, 200]], 'two clicks on Add and Generate');
     same(fs.readdirSync(path.join(dir, 'database/migrations')).filter(f => /_create_things/.test(f)).length, 1, 'one migration');
-    const ran = await Promise.all([studio('database/migrations/run', {}), studio('database/migrations/run', {})]);
+    const ran = await Promise.all([studio('migrations/run', {}), studio('migrations/run', {})]);
     same([ran.map(r => r.status), ran.flatMap(r => r.json.applied).length], [[200, 200], 1], 'which runs once');
     /* A file that is a link to somewhere else */
     const away = path.join(TMP, 'odd-away.lync');

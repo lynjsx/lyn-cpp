@@ -238,7 +238,7 @@ try {
   const built = await run(['check', gen]);
   same([built.code, (await run(['build', gen])).code === 0 || built.code === 0], [0, true], `the app has no mistakes: ${built.out.slice(-600)}`);
   check(await settle('/codes'), 'and it builds', s.log.slice(-2000));
-  same((await post('database/migrations/run')).json?.applied?.length, 1, 'the migration runs');
+  same((await post('migrations/run')).json?.applied?.length, 1, 'the migration runs');
   for (const url of ['/product', '/categories', '/order_items', '/order', '/codes', '/countries', '/we_ird_tab', '/script_b', '/n', '/entries']) same((await ask(s, url)).status, 200, `${url} works`);
   same((await rpc(s, 'app.pages.order_create', ['</b>', 7])).json?.result?.rows?.map(r => [r.group, r.count]), [['</b>', 7], ['one', 5]], 'it adds to a table and column that are words of SQL');
   const codes = (await rpc(s, 'app.pages.codes_create', ['x2', 'Third'])).json.result.rows;
@@ -321,7 +321,7 @@ try {
   for (const a of READS) same((await get(a)).status, 200, `${a} of an app without anything`);
   same((await get('overview')).json.env, [], 'no .env, no variables');
   same([(await get('impersonation')).json.accounts, (await get('queue')).json.jobs, (await get('migrations')).json.migrations], [[], [], []], 'empty lists');
-  for (const [a, b] of [['impersonation/start', { id: 1 }], ['impersonation/stop', {}], ['queue/work', {}], ['queue/retry', { id: 1 }], ['queue/forget', { all: true }], ['database/migrations/run', {}], ['database/migrations/rollback', {}], ['env/reveal', { key: 'X' }]]) { const r = await post(a, b); check(r.status < 500, `${a} of an app without anything`, `${r.status} ${r.text}`); }
+  for (const [a, b] of [['impersonation/start', { id: 1 }], ['impersonation/stop', {}], ['queue/work', {}], ['queue/retry', { id: 1 }], ['queue/forget', { all: true }], ['migrations/run', {}], ['migrations/rollback', {}], ['env/reveal', { key: 'X' }]]) { const r = await post(a, b); check(r.status < 500, `${a} of an app without anything`, `${r.status} ${r.text}`); }
   same((await admin('schema')).status, 200, 'the console too, which asks nobody who it is');
   for (const [what, h] of [['another name', { Host: 'tunnel.test' }], ['an address of the network', { Host: '192.168.1.9' }], ['a tunnel that says localhost', { Host: 'localhost', 'X-Forwarded-For': '9.9.9.9' }], ['one that names no visitor', { Host: 'localhost', 'X-Forwarded-Host': 'tunnel.test' }]])
     same([(await admin('schema', undefined, h)).status, (await admin('invoke', { id: 'x' }, h)).status, (await ask(s, '/_lyn/admin', { headers: h })).status], [403, 403, 403], `so it stays closed for ${what}`);
