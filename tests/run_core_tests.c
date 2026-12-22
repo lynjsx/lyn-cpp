@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
 #include "lyn_val.h"
 #include "lyn_core.h"
