@@ -235,4 +235,52 @@ list = (await ask(s, '/_lyn/studio/api/cache')).json;
 check(list.entries.length === 0 && typeof list.error === 'string' && list.error, 'when Redis is away, Studio says so', list);
 await s.stop();
 
+// ---------------------------------------------------------------------------------------------------------------------
+// "cc" of lyn.json, mail through a relay, what an old build left in the cache folder, a context that is used twice
+// ---------------------------------------------------------------------------------------------------------------------
+const mails = [];
+const relay = net.createServer(c => {
+  let buf = '', data = false;
+  c.on('error', () => {});
+  c.write('220-relay\r\n220 ready\r\n');
+  c.on('data', d => {
+    buf += d;
+    for (;;) {
+      const end = data ? '\r\n.\r\n' : '\r\n', at = buf.indexOf(end);
+      if (at < 0) return;
+      const line = buf.slice(0, at);
+      buf = buf.slice(at + end.length);
+      mails.push(line);
+      if (data) { data = false; c.write('250 taken\r\n'); }
+      else if (/^RCPT TO:<nobody@/.test(line)) c.write('550 no such person\r\n');
+      else if (line === 'DATA') { data = true; c.write('354 go on\r\n'); }
+      else c.write(/^EHLO/.test(line) ? '250-hello\r\n250 SIZE 1000000\r\n' : '250 ok\r\n');
+    }
+  });
+});
+await new Promise(r => relay.listen(PORT + 3, '127.0.0.1', r));
+const mixed = app('project-more', {
+  'ui/pages/Index.lyncpp': `${H}#include "third.hpp"\nlyn::Node Index() { return <main><Twice /><b>{GREETING}{third()}</b></main>; }\n`,
+  'ui/Twice.lyncpp': `${H}lyn::Node Twice() {\n    auto seen = lyn::context("basket", 0);\n    auto packs = lyn::context("basket", 0);\n    return <button onClick={[&]{ packs++; }}>{seen}</button>;\n}\n`,
+  'third/third.hpp': '#pragma once\ninline int third() { return 33; }\n',
+  'ui/Api.lyncpp': `${H}\n// @Endpoint("GET", "/api/mail/{to}")\nlyn::Json mail_it(const lyn::Request& r) { return lyn::Mailer::send(r.param("to"), "Tea", "Hello\\n.\\nBye", false, "Shop <shop@example.com>"); }\n`,
+  '.env': `MAIL_DRIVER=smtp\nSMTP_HOST=127.0.0.1\nSMTP_PORT=${PORT + 3}\n`,
+}, { cc: ['-DGREETING="hello "', `-I${path.join(TMP, 'project-more/third')}`, '-Wl,-x', 5] });
+const bin = path.join(mixed, '.lyn-cache/bin'), ago = new Date(Date.now() - 8 * 86400e3);
+fs.mkdirSync(bin, { recursive: true });
+for (const [f, old] of [['app_old.so', true], ['pre_old.hpp', true], ['pre_used.hpp', true], ['pre_used.hpp.gch', false], ['obj_new.o', false], ['mine.txt', true]]) {
+  fs.writeFileSync(path.join(bin, f), '');
+  if (old) fs.utimesSync(path.join(bin, f), ago, ago);
+}
+s = await serve(mixed, PORT);
+check((await ask(s, '/')).text.replace(/<!--.*?-->/g, '').includes('<b>hello 33</b>'), '"cc" of lyn.json gets to the compiler', (await ask(s, '/')).text.slice(0, 600));
+same(['app_old.so', 'pre_old.hpp', 'pre_used.hpp', 'pre_used.hpp.gch', 'obj_new.o', 'mine.txt'].filter(f => there(bin, f)), ['pre_used.hpp', 'pre_used.hpp.gch', 'obj_new.o', 'mine.txt'], 'old builds go from the cache folder after a week, and nothing that is in use or somebody else\'s');
+const graph = (await ask(s, '/_lyn/studio/api/graph')).json, twice = graph.components.find(c => c.name === 'Twice');
+same([twice.contexts, graph.contexts.map(c => [c.readers.length, c.writers.length, c.default])], [[{ id: 'client:basket', key: 'basket', kind: 'client', access: 'write', variable: 'seen' }], [[1, 1, '0']]], 'a component that has a context twice, and changes it by one of them');
+same([(await ask(s, '/api/mail/ann@example.com')).json, (await ask(s, '/api/mail/nobody@example.com')).json, (await ask(s, '/api/mail/no-address')).json], [true, false, false], 'mail goes to the relay, which may refuse it');
+same(mails.filter(m => /^(MAIL|RCPT)/.test(m)), ['MAIL FROM:<shop@example.com>', 'RCPT TO:<ann@example.com>', 'MAIL FROM:<shop@example.com>', 'RCPT TO:<nobody@example.com>'], 'from and to whom it is');
+check(/^Subject: Tea\r$/m.test(mails.find(m => m.includes('Subject:')) ?? '') && /Hello\r?\n\.\.\r?\nBye/.test(mails.find(m => m.includes('Subject:')) ?? ''), 'a line with a dot alone doesn\'t end it', mails);
+await s.stop();
+await new Promise(r => relay.close(r));
+
 done('Project layout');
