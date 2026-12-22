@@ -30,3 +30,18 @@ jobs:
       - run: make
       - run: make check-demos
       - run: make test
+
+  coverage: # the same tests once more, in a build that notes which lines ran; fewer than tools/coverage.mjs asks for is an error
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev sqlite3 build-essential clang-18 llvm-18
+      - run: make coverage CC=clang-18 CXX=clang++-18
