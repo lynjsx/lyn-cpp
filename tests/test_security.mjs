@@ -199,7 +199,7 @@ try {
   const closed = await admin('/_lyn/admin', JSON_ADMIN);
   check(closed.status === 200 && /type="password"/.test(closed.text) && !/api\/invoke/.test(closed.text), 'an app with accounts asks who is there, also in development', closed.text.slice(0, 200));
   for (const a of ['schema', 'docs', 'rbac', 'rbac/inspect?userId=1']) same((await admin(`/_lyn/admin/api/${a}`, JSON_ADMIN)).status, 401, `/_lyn/admin/api/${a} without an account`);
-  const strangers = [['a foreign Host', { Host: 'evil.example' }], ['a Host that only begins right', { Host: '127.0.0.1.evil.example' }], ...CROSS, ['through a proxy', { 'X-Forwarded-For': '127.0.0.1' }]];
+  const strangers = [['a foreign Host', { Host: 'evil.example' }], ['a Host that only begins right', { Host: '127.0.0.1.evil.example' }], ...CROSS, ['through a proxy', { 'X-Forwarded-For': '9.9.9.9' }], ['through a tunnel, a local proxy and with a lie', { 'X-Forwarded-For': '127.0.0.1, 9.9.9.9, 127.0.0.1' }]];
   for (const url of ['/_lyn/admin', '/_lyn/admin/login', '/_lyn/admin/api/schema', '/_lyn/admin/api/rbac', '/_lyn/admin/api/rbac/inspect?userId=1', '/_lyn/studio', '/_lyn/studio/api/db?table=users', '/_lyn/studio/api/db/rows?table=users', '/_lyn/studio/api/profiler', '/_lyn/studio/api/impersonation', '/_lyn/studio/api/overview', '/_lyn/studio/api/graph', '/_lyn/hmr'])
     for (const [what, h] of strangers) same((await admin(url, h)).status, 403, `${url} with ${what}`);
   for (const [what, h] of strangers) {
