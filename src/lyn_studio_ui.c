@@ -535,7 +535,7 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
     for (int i = 0; i < nf; i++) {
         char *c = sql_in_cpp(f[i].name);
         lynbuf_appendf(&cols, ", %s", c);
-        if (strcmp(c, var[i]) != 0) lynbuf_appendf(&cols, " AS %s", var[i]);
+        if (strcmp(f[i].name, var[i]) != 0) lynbuf_appendf(&cols, " AS %s", var[i]); /* (f_group, never a word of SQL) */
         free(c);
     }
 

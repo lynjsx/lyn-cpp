@@ -9,8 +9,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { LYNC, PORT, ROOT, TMP, app, ask, check, done, hub, page, rpc, run, same, serve, shape, sleep } from './lib.mjs';
 
-const H = '#include "lyn.h"\n';
-const INDEX = H + page('Index', '    return <main><h1>Home</h1></main>;');
+const H = '#include <lyn/lyn.hpp>\n';
+const INDEX = page('Index', '    return <main><h1>Home</h1></main>;');
 const S = '/_lyn/studio/api/', A = '/_lyn/admin/api/';
 const XS = { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' }, XA = { 'X-Lyn-Admin': '1', 'Content-Type': 'application/json' };
 let s;
@@ -26,38 +26,38 @@ const sql = (dir, q) => run(['-batch', path.join(dir, 'database/app.sqlite'), '.
 // An app with accounts, and tables whose names SQL needs in quotes
 // ---------------------------------------------------------------------------------------------------------------------
 const files = {
-  'app/boot.c': `${H}
-void lyn_app_bootstrap(LynApp *app) {
-    (void)app;
-    db_exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT, password_hash TEXT)", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS \\"order-items\\" (id INTEGER PRIMARY KEY, name TEXT, \\"unit price\\" REAL)", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS \\"we\\"\\"ird tab\\" (a TEXT)", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS \\"\\xc3\\xbcn\\xc3\\xaf\\xf0\\x9f\\x8d\\xb5\\" (a TEXT)", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS \\"order\\" (id INTEGER PRIMARY KEY, \\"group\\" TEXT, count INTEGER)", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS \\"</script><b>\\" (a TEXT)", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS product (id INTEGER PRIMARY KEY, title TEXT)", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS Categories (id INTEGER PRIMARY KEY, title TEXT)", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS codes (id TEXT, label TEXT)", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS countries (code TEXT PRIMARY KEY, name TEXT) WITHOUT ROWID", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS seats (hall TEXT, seat INTEGER, PRIMARY KEY (hall, seat)) WITHOUT ROWID", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS odd (big INTEGER, bytes BLOB, text TEXT, api_token TEXT, blank TEXT)", NULL);
-    db_exec("CREATE TABLE IF NOT EXISTS empty_one (a TEXT)", NULL);
-    if (db_query_one("SELECT 1 AS n FROM users", NULL)) return;
-    db_exec("INSERT INTO users VALUES (1,'Ada','ada@example.com','admin',?), (2,'Mia','mia@example.com','member','')", lyn_arr1(lyn_str(auth_hash("the right one"))));
-    db_exec("INSERT INTO users VALUES (3,'Zoe','zoe@example.com','member',?)", lyn_arr1(lyn_str(auth_hash("the right one"))));
-    db_exec("INSERT INTO \\"order-items\\" VALUES (1,'Mug',2.5)", NULL);
-    db_exec("INSERT INTO \\"we\\"\\"ird tab\\" VALUES ('</script><script>alert(1)</script>')", NULL);
-    db_exec("INSERT INTO \\"order\\" VALUES (1,'one',5)", NULL);
-    db_exec("INSERT INTO codes VALUES ('x1','First'), ('x1','Second')", NULL);
-    db_exec("INSERT INTO countries VALUES ('NL','Netherlands'), ('PH','Philippines')", NULL);
-    db_exec("INSERT INTO odd VALUES (9007199254740993, x'ff00fe', CAST(x'c328' AS TEXT), 'sk-token', NULL)", NULL);
-    db_exec("INSERT INTO odd VALUES (-9007199254740991, x'" "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00ff" "', 'line one\\nline two \\xe2\\x98\\x95', NULL, NULL)", NULL);
-    queue_push("fail", lyn_json("{\\"to\\": \\"Ben\\"}"), 0, NULL);
-    queue_push("fail", lyn_json("{\\"to\\": \\"Ann\\"}"), 0, NULL);
+  'app/boot.cpp': `${H}
+void lyn_app_bootstrap(lyn::App&) {
+    using namespace lyn;
+    Db::exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT, password_hash TEXT)");
+    Db::exec("CREATE TABLE IF NOT EXISTS \\"order-items\\" (id INTEGER PRIMARY KEY, name TEXT, \\"unit price\\" REAL)");
+    Db::exec("CREATE TABLE IF NOT EXISTS \\"we\\"\\"ird tab\\" (a TEXT)");
+    Db::exec("CREATE TABLE IF NOT EXISTS \\"\\xc3\\xbcn\\xc3\\xaf\\xf0\\x9f\\x8d\\xb5\\" (a TEXT)");
+    Db::exec("CREATE TABLE IF NOT EXISTS \\"order\\" (id INTEGER PRIMARY KEY, \\"group\\" TEXT, count INTEGER)");
+    Db::exec("CREATE TABLE IF NOT EXISTS \\"</script><b>\\" (a TEXT)");
+    Db::exec("CREATE TABLE IF NOT EXISTS product (id INTEGER PRIMARY KEY, title TEXT)");
+    Db::exec("CREATE TABLE IF NOT EXISTS Categories (id INTEGER PRIMARY KEY, title TEXT)");
+    Db::exec("CREATE TABLE IF NOT EXISTS codes (id TEXT, label TEXT)");
+    Db::exec("CREATE TABLE IF NOT EXISTS countries (code TEXT PRIMARY KEY, name TEXT) WITHOUT ROWID");
+    Db::exec("CREATE TABLE IF NOT EXISTS seats (hall TEXT, seat INTEGER, PRIMARY KEY (hall, seat)) WITHOUT ROWID");
+    Db::exec("CREATE TABLE IF NOT EXISTS odd (big INTEGER, bytes BLOB, text TEXT, api_token TEXT, blank TEXT)");
+    Db::exec("CREATE TABLE IF NOT EXISTS empty_one (a TEXT)");
+    if (Db::scalarInt("SELECT COUNT(*) FROM users")) return;
+    Db::exec("INSERT INTO users VALUES (1,'Ada','ada@example.com','admin',?), (2,'Mia','mia@example.com','member','')", {Auth::hash("the right one")});
+    Db::exec("INSERT INTO users VALUES (3,'Zoe','zoe@example.com','member',?)", {Auth::hash("the right one")});
+    Db::exec("INSERT INTO \\"order-items\\" VALUES (1,'Mug',2.5)");
+    Db::exec("INSERT INTO \\"we\\"\\"ird tab\\" VALUES ('</script><script>alert(1)</script>')");
+    Db::exec("INSERT INTO \\"order\\" VALUES (1,'one',5)");
+    Db::exec("INSERT INTO codes VALUES ('x1','First'), ('x1','Second')");
+    Db::exec("INSERT INTO countries VALUES ('NL','Netherlands'), ('PH','Philippines')");
+    Db::exec("INSERT INTO odd VALUES (9007199254740993, x'ff00fe', CAST(x'c328' AS TEXT), 'sk-token', NULL)");
+    Db::exec("INSERT INTO odd VALUES (-9007199254740991, x'00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00ff', 'line one\\nline two \\xe2\\x98\\x95', NULL, NULL)");
+    Queue::push("fail", Json::object({{"to", "Ben"}}));
+    Queue::push("fail", Json::object({{"to", "Ann"}}));
 }
 `,
-  'ui/pages/index.lync': INDEX,
-  'ui/jobs.lync': `${H}// @Job("fail")\nLynVal *fail(void) { lyn_throw(500, "No ink"); return NULL; }\n// @Admin(title="Rows", type="form")\nLynVal *rows(const char *name) { return lyn_str(name); }\n`,
+  'ui/pages/Index.lyncpp': INDEX,
+  'ui/Jobs.lyncpp': `${H}// @Job("fail")\nvoid fail() { throw lyn::RpcError("No ink", 500); }\n// @Admin(title="Rows", type="form")\nstd::string rows(const std::string& name) { return name; }\n`,
   '.env': 'APP_KEY=' + 'k'.repeat(40) + '\r\nCRLF_VALUE=windows\r\nAPI_TOKEN="a \'quoted\' </script> \u2615 value"\r\nEMPTY=\r\n',
 };
 const github = hub('edge'), OFFLINE = { ...github.env, LYN_JOBS: 'off' }; // no test asks GitHub
@@ -108,8 +108,8 @@ try {
   for (const [a, b, field] of [['env/reveal', { key: ['API_TOKEN'] }, 'key'], ['db/query', { sql: 5.5, allowWrite: 'yes' }, 'allowWrite'], ['db/query', { sql: 'DELETE FROM empty_one', allowWrite: 'yes' }, 'allowWrite'], ['db/query', { sql: 'DELETE FROM empty_one', allowWrite: 2 }, 'allowWrite'],
     ['db/query', { sql: 'DELETE FROM empty_one', allowWrite: [1] }, 'allowWrite'], ['db/query', { sql: { a: 1 } }, 'sql'], ['db/query', { sql: 'SELECT 1\0; DELETE FROM users' }, 'sql'], ['queue/work', { maxJobs: 'all' }, 'maxJobs'], ['queue/work', { maxJobs: 0 }, 'maxJobs'], ['queue/work', { queue: 3.5, maxJobs: 1.5 }, 'maxJobs'],
     ['queue/retry', { id: 1.5 }, 'id'], ['queue/retry', { id: 'one' }, 'id'], ['queue/retry', { id: -1 }, 'id'], ['queue/forget', { id: '1x' }, 'id'], ['queue/forget', { all: 'yes' }, 'all'], ['queue/forget', { id: '99999999999999999999' }, 'id'], ['cache/forget', { key: 7.5 }, 'key'],
-    ['impersonation/start', { id: { $gt: 0 } }, 'id'], ['impersonation/start', { id: true }, 'id'], ['ui/add', { name: 'Card', force: 'maybe' }, 'force'], ['ui/add', { name: [] }, 'name'], ['ui/crud', { model: {} }, 'model'], ['ui/crud', { model: 'X', auth: 'on' }, 'auth'], ['ui/export', { file: 'ui/pages/index.lync', author: {} }, 'author'],
-    ['ui/install', { bundle: { schema: 'lyn-ui/v1' } }, 'bundle'], ['ui/remote/install', { file: 'a.lync', commit: 7.5 }, 'commit'], ['ui/remote/install', { file: 'a.lync', commit: 'main' }, 'commit'], ['ui/remote/install', { file: 'a.lync', repo: ['x/y'] }, 'repo']]) {
+    ['impersonation/start', { id: { $gt: 0 } }, 'id'], ['impersonation/start', { id: true }, 'id'], ['ui/add', { name: 'Card', force: 'maybe' }, 'force'], ['ui/add', { name: [] }, 'name'], ['ui/crud', { model: {} }, 'model'], ['ui/crud', { model: 'X', auth: 'on' }, 'auth'], ['ui/export', { file: 'ui/pages/Index.lyncpp', author: {} }, 'author'],
+    ['ui/install', { bundle: { schema: 'lyn-ui/v1' } }, 'bundle'], ['ui/remote/install', { file: 'a.lyncpp', commit: 7.5 }, 'commit'], ['ui/remote/install', { file: 'a.lyncpp', commit: 'main' }, 'commit'], ['ui/remote/install', { file: 'a.lyncpp', repo: ['x/y'] }, 'repo']]) {
     const r = await post(a, b);
     check(r.status === 422 && r.json?.error?.includes(`"${field}"`), `${a}: ${JSON.stringify(b)} names ${field}`, `${r.status} ${r.text}`);
   }
@@ -206,27 +206,27 @@ try {
 const HASH = (await sql(dir, 'SELECT password_hash FROM users WHERE id = 3')).out.trim();
 fs.appendFileSync(path.join(dir, '.env'), `LYN_ADMIN_PASSWORD_HASH=${HASH}\nLYN_ADMIN_USER=root\n`);
 s = await serve(dir, PORT, { env: OFFLINE });
-same([HASH.length > 40, (await admin('login', { username: 'root', password: 'the right one' })).status, (await admin('login', { username: 'root', password: HASH })).status], [true, 200, 401], 'LYN_ADMIN_PASSWORD_HASH in .env is what auth_hash gives');
+same([HASH.length > 40, (await admin('login', { username: 'root', password: 'the right one' })).status, (await admin('login', { username: 'root', password: HASH })).status], [true, 200, 401], 'LYN_ADMIN_PASSWORD_HASH in .env is what lyn::Auth::hash gives');
 await s.stop();
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The generator: the table that is there, its own name, and an app that still builds
 // ---------------------------------------------------------------------------------------------------------------------
-const gen = app('edge-crud', { ...files, 'lib/taken.lync': `${H}// @Endpoint("GET", "/api/taken")\nLynVal *box_delete(void) { return NULL; }\n// @Public\nLynVal *boxes_delete(void) { return NULL; }\n`,
-  'web/index.lync': INDEX }, { auth: { table: 'users' }, sources: ['web', 'lib'], pages: 'web', migrations: 'changes', components: 'web/parts' });
+const gen = app('edge-crud', { ...files, 'lib/Taken.lyncpp': `${H}namespace app::pages {\n// @Endpoint("GET", "/api/taken")\nint box_delete() { return 1; }\n// @Public\nint boxes_delete() { return 1; }\n}\n`,
+  'web/Index.lyncpp': INDEX }, { auth: { table: 'users' }, sources: ['web', 'lib'], pages: 'web', migrations: 'changes', components: 'web/parts' });
 s = await serve(gen, PORT, { env: OFFLINE });
 try {
   const crud = async (model, more = {}) => { const r = await post('ui/crud', { model, ...more }); return r.status === 200 ? [r.json.table, r.json.path, r.json.component, r.json.migration ?? null] : [r.status, r.json?.error]; };
-  same(await crud('Product'), ['product', 'web/product.lync', 'Product', null], 'the table of a model, named in the singular');
-  same(await crud('Category'), ['Categories', 'web/categories.lync', 'Categories', null], 'or with its plural, in any case');
-  same(await crud('order-items'), ['order-items', 'web/order_items.lync', 'OrderItems', null], 'a name with a dash');
-  same(await crud('ORDER'), ['order', 'web/order.lync', 'Order', null], 'a word of SQL');
-  same(await crud('codes'), ['codes', 'web/codes.lync', 'Codes', null], 'an id that is text and there twice');
-  same(await crud('countries', { virtual: true }), ['countries', 'web/countries.lync', 'Countries', null], 'a table without a rowid');
+  same(await crud('Product'), ['product', 'web/Product.lyncpp', 'Product', null], 'the table of a model, named in the singular');
+  same(await crud('Category'), ['Categories', 'web/Categories.lyncpp', 'Categories', null], 'or with its plural, in any case');
+  same(await crud('order-items'), ['order-items', 'web/OrderItems.lyncpp', 'OrderItems', null], 'a name with a dash');
+  same(await crud('ORDER'), ['order', 'web/Order.lyncpp', 'Order', null], 'a word of SQL');
+  same(await crud('codes'), ['codes', 'web/Codes.lyncpp', 'Codes', null], 'an id that is text and there twice');
+  same(await crud('countries', { virtual: true }), ['countries', 'web/Countries.lyncpp', 'Countries', null], 'a table without a rowid');
   same((await crud('seats'))[0], 422, 'a key of two columns: told, not guessed');
-  same(await crud('we"ird tab'), ['we"ird tab', 'web/we_ird_tab.lync', 'WeIrdTab', null], 'quotes and blanks');
-  same(await crud('</script><b>'), ['</script><b>', 'web/script_b.lync', 'ScriptB', null], 'what would be code in a page');
-  same((await crud('\u00fcn\u00ef\u{1f375}')).slice(0, 2), ['\u00fcn\u00ef\u{1f375}', 'web/n.lync'], 'letters of another alphabet');
+  same(await crud('we"ird tab'), ['we"ird tab', 'web/WeIrdTab.lyncpp', 'WeIrdTab', null], 'quotes and blanks');
+  same(await crud('</script><b>'), ['</script><b>', 'web/ScriptB.lyncpp', 'ScriptB', null], 'what would be code in a page');
+  same((await crud('\u00fcn\u00ef\u{1f375}')).slice(0, 2), ['\u00fcn\u00ef\u{1f375}', 'web/N.lyncpp'], 'letters of another alphabet');
   same(fs.existsSync(path.join(gen, 'changes')), false, 'no migration for a table that is there');
   same((await crud('Box', { fields: 'label' }))[0], 409, 'a function of that name is somewhere else already');
   const made = await crud('Entry', { fields: 'created_at:string, name:string, count:int' });
@@ -234,39 +234,41 @@ try {
   const again = await crud('Entry', { fields: 'name:string', force: true });
   check(again[0] === 409 && again[1].includes('_create_entries') && fs.readdirSync(path.join(gen, 'changes')).length === 1, 'no second migration while the first one waits', again);
   same([(await crud('Bad Name', { fields: 'a' }))[0], (await crud('X', { fields: 'Name, name' }))[0], (await crud('_lyn_migrations'))[0], (await crud('LYN_JOBS'))[0], (await crud('../x', { fields: 'a' }))[0]], [422, 422, 422, 422, 422], 'mistakes');
-  for (const f of fs.readdirSync(path.join(gen, 'web'))) check(/^[a-z_]+(\.lync)?$/.test(f), `a plain file name: ${f}`);
+  for (const f of fs.readdirSync(path.join(gen, 'web'))) check(/^[A-Za-z]+(\.lyncpp)?$/.test(f), `a plain file name: ${f}`);
   const built = await run(['check', gen]);
   same([built.code, (await run(['build', gen])).code === 0 || built.code === 0], [0, true], `the app has no mistakes: ${built.out.slice(-600)}`);
   check(await settle('/codes'), 'and it builds', s.log.slice(-2000));
   same((await post('migrations/run')).json?.applied?.length, 1, 'the migration runs');
-  for (const url of ['/product', '/categories', '/order_items', '/order', '/codes', '/countries', '/we_ird_tab', '/script_b', '/n', '/entries']) same((await ask(s, url)).status, 200, `${url} works`);
-  same((await rpc(s, 'app.pages.order_create', ['</b>', 7])).json?.result?.rows?.map(r => [r.group, r.count]), [['</b>', 7], ['one', 5]], 'it adds to a table and column that are words of SQL');
+  for (const url of ['/product', '/categories', '/order-items', '/order', '/codes', '/countries', '/we-ird-tab', '/script-b', '/n', '/entries']) same((await ask(s, url)).status, 200, `${url} works`);
+  same((await rpc(s, 'app.pages.order_create', ['</b>', 7])).json?.result?.rows?.map(r => [r.group, r.count]), [['</b>', '7'], ['one', '5']], 'it adds to a table and column that are words of SQL');
   const codes = (await rpc(s, 'app.pages.codes_create', ['x2', 'Third'])).json.result.rows;
-  same([codes.map(r => [r.row_id, r.id]), (await rpc(s, 'app.pages.codes_delete', [2, 1])).json.result.rows.map(r => r.label)], [[[3, 'x2'], [2, 'x1'], [1, 'x1']], ['Third', 'First']], 'Delete takes one row, also when two have the same id');
+  same([codes.map(r => [r.row_id, r.f_id]), (await rpc(s, 'app.pages.codes_delete', ['2', 1])).json.result.rows.map(r => r.label)], [[['3', 'x2'], ['2', 'x1'], ['1', 'x1']], ['Third', 'First']], 'Delete takes one row, also when two have the same id');
   same((await rpc(s, 'app.pages.countries_delete', ['NL'])).json?.result?.rows?.map(r => r.code), ['PH'], 'a key that is text');
-  same((await ask(s, '/_lyn/studio/api/ui/export', { method: 'POST', headers: XS, body: '{"file":"web/order.lync"}' })).status, 200, 'its file can be exported');
+  same((await ask(s, '/_lyn/studio/api/ui/export', { method: 'POST', headers: XS, body: '{"file":"web/Order.lyncpp"}' })).status, 200, 'its file can be exported');
 } finally { await s.stop(); }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Demos from a repository, and GitHub on a bad day
 // ---------------------------------------------------------------------------------------------------------------------
-const site = app('edge-hub', { 'ui/pages/index.lync': INDEX });
+const site = app('edge-hub', { 'ui/pages/Index.lyncpp': INDEX });
 const SHA = 'c'.repeat(40);
 const RAW = f => `https://raw.githubusercontent.com/a/b/${SHA}/${f}`, TIP = 'https://api.github.com/repos/a/b/commits/main';
-const DEMO = body => `${H}// @Use("x")\n${body}`;
+const DEMO = body => `${H}${body}`;
 const world = {
   [TIP]: [200, JSON.stringify({ sha: SHA })],
-  [RAW('Tag.lync')]: [200, `${H}LynNode Tag(LynVal *props) { LynVal *n = state(0); return <button onClick={() => { n = n + 1; }}>{props.label}{n}</button>; }\n`],
-  [RAW('Demo.lync')]: [200, DEMO('LynNode Demo(void) { return <div><Tag label="x" /></div>; }\n')],
-  [RAW('Files.lync')]: [200, DEMO(`LynNode Demo(void) {\n    const char *home = getenv("HOME"), *tmp = getenv("TMPDIR"), *key = getenv("AWS_SECRET");\n    FILE *f = fopen(lyn_fmt("%s/left", home), "w");\n    bool wrote = f != NULL;\n    if (f) { fputs("x", f); fclose(f); }\n    return <p data-home={home} data-tmp={tmp} data-key={key ? key : "none"} data-wrote={wrote ? "yes" : "no"}></p>;\n}\n`)],
-  [RAW('Endless.lync')]: [200, DEMO('LynNode Demo(void) {\n    volatile int go = 1;\n    while (go) { }\n    return <p></p>;\n}\n')],
-  [RAW('Big.lync')]: [200, DEMO('LynNode Demo(void) {\n    char *b = calloc(1, 6000001);\n    if (b) memset(b, 65, 6000000);\n    LynVal *t = lyn_str(b);\n    free(b);\n    return <p>{t}</p>;\n}\n')],
+  [RAW('Tag.lyncpp')]: [200, `${H}lyn::Node Tag(const std::string& label) { auto n = lyn::state(0); return <button onClick={[&]{ n++; }}>{label}{n}</button>; }\n`],
+  [RAW('Demo.lyncpp')]: [200, DEMO('lyn::Node Demo() { return <div><Tag label="x" /></div>; }\n')],
+  [RAW('Files.lyncpp')]: [200, DEMO(`#include <cstdlib>\n#include <fstream>\nstatic std::string env_of(const char* name) { const char* v = std::getenv(name); return v ? v : "none"; }\nlyn::Node Demo() {\n    const std::string home = env_of("HOME"), tmp = env_of("TMPDIR"), key = env_of("AWS_SECRET");\n    std::ofstream f(home + "/left");\n    f << "x";\n    f.close();\n    const bool wrote = f.good();\n    return <p data-home={home} data-tmp={tmp} data-key={key} data-wrote={wrote ? "yes" : "no"}></p>;\n}\n`)],
+  [RAW('Endless.lyncpp')]: [200, DEMO('lyn::Node Demo() {\n    volatile int go = 1;\n    while (go) { }\n    return <p></p>;\n}\n')],
+  [RAW('Big.lyncpp')]: [200, DEMO("lyn::Node Demo() {\n    const std::string t(6000000, 'A');\n    return <p>{t}</p>;\n}\n")],
+  [RAW('Hungry.lyncpp')]: [200, DEMO('#include <chrono>\n#include <thread>\nlyn::Node Demo() {\n    std::vector<std::string> kept;\n    for (int i = 0; i < 700; i++) { kept.emplace_back(1000000, static_cast<char>(i % 100 + 1)); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }\n    std::this_thread::sleep_for(std::chrono::seconds(3));\n    return <p>{kept.size()}</p>;\n}\n')],
+  [RAW('Throws.lyncpp')]: [200, DEMO('lyn::Node Demo() {\n    if (lyn::Env::get("X").empty()) throw std::runtime_error("no X");\n    return <p></p>;\n}\n')],
 };
 const tell = more => github.tell({ ...world, ...more });
 tell({});
 s = await serve(site, PORT, { env: { ...OFFLINE, AWS_SECRET: 'aws-hush' } });
 try {
-  const frame = { 'Sec-Fetch-Site': 'same-origin' }, demo = f => get(`ui/remote/demo?repo=a/b&file=Tag.lync&demo=${f}.lync`, frame);
+  const frame = { 'Sec-Fetch-Site': 'same-origin' }, demo = f => get(`ui/remote/demo?repo=a/b&file=Tag.lyncpp&demo=${f}.lyncpp`, frame);
   const SAFE = { 'content-security-policy': "sandbox allow-scripts; frame-ancestors 'self'; form-action 'none'; base-uri 'none'", 'x-frame-options': 'SAMEORIGIN', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' };
   const headers = r => Object.fromEntries(Object.keys(SAFE).map(k => [k, r.headers[k]]));
   const good = await demo('Demo');
@@ -274,15 +276,19 @@ try {
   const inline = [...good.text.matchAll(/<script(?![^>]*json)[^>]*>([^]*?)<\/script>/g)].map(m => m[1]);
   check(!/<script[^>]* src=/.test(good.text) && !good.text.includes('/_lyn/hmr') && inline.length >= 2, 'which gets no files from this server: its scripts are in the page', good.text.slice(-300));
   for (const t of inline) { let why = ''; try { new vm.Script(t); } catch (e) { why = String(e); } same(why, '', 'each of them whole'); }
-  for (const [what, r] of [['a missing file', await demo('Nope')], ['no parameters', await get('ui/remote/demo', frame)], ['no repository', await get('ui/remote/demo?repo=../x&file=a.lync&demo=b.lync', frame)]]) same([r.status >= 400, headers(r), r.headers['content-type']], [true, SAFE, 'text/plain; charset=utf-8'], `${what}: the frame shows why`);
+  for (const [what, r] of [['a missing file', await demo('Nope')], ['no parameters', await get('ui/remote/demo', frame)], ['no repository', await get('ui/remote/demo?repo=../x&file=a.lyncpp&demo=b.lyncpp', frame)]]) same([r.status >= 400, headers(r), r.headers['content-type']], [true, SAFE, 'text/plain; charset=utf-8'], `${what}: the frame shows why`);
   const own = await demo('Files'), attr = k => own.text.match(new RegExp(`data-${k}="([^"]*)"`))?.[1];
   check(own.status === 200 && attr('home').startsWith(path.join(site, '.lyn-cache/studio-demos/')) && attr('tmp') === attr('home'), 'a home and a temporary folder of its own', own.text.slice(0, 400));
   same([attr('key'), attr('wrote'), fs.existsSync(attr('home'))], ['none', 'yes', false], 'nothing of the shell, and nothing left behind');
   const t0 = Date.now(), slow = await demo('Endless');
-  same([slow.status, slow.text.split('\n')[0]], [422, 'The demo took too long: it was stopped.'], 'one without an end is stopped');
+  same([slow.status, slow.text.split('\n')[0]], [500, 'The demo took too long: it was stopped.'], 'one without an end is stopped');
   check(Date.now() - t0 < 38000, 'in time', `${Date.now() - t0} ms`);
   const big = await demo('Big');
-  same([big.status, big.text.split('\n')[0]], [422, 'The demo printed more than 4 MB: it was stopped.'], 'one that prints without measure too');
+  same([big.status, big.text.split('\n')[0]], [500, 'The demo printed more than 4 MB: it was stopped.'], 'one that prints without measure too');
+  const hungry = await demo('Hungry');
+  same([hungry.status, hungry.text.split('\n')[0]], [500, 'The demo used more than 512 MB of memory: it was stopped.'], 'and one that fills the memory');
+  const thrown = await demo('Throws');
+  same([thrown.status < 501, (await get('overview')).status], [true, 200], `an exception in a demo stays in the demo: ${thrown.status}`);
   const two = await Promise.all([demo('Demo'), demo('Demo')]);
   same(two.map(r => r.status), [200, 200], 'the same demo twice at once');
   check(!fs.readdirSync(path.join(site, 'ui'), { recursive: true }).some(f => String(f).includes('demo')) && (await get('overview')).json.pagesCount === 1, 'and none of it is a part of the app');
@@ -295,8 +301,8 @@ try {
     const r = await remote('&branch=off');
     same([r.status, typeof r.json?.error, (await get('overview')).status], [status, 'string', 200], `GitHub: ${what}`);
   }
-  for (const [what, more, want] of [['a registry that is no JSON, and no tree', { [REG]: [200, 'junk'], [TREE]: [500, ''] }, null], ['a registry with values of the wrong kind', { [REG]: [200, JSON.stringify({ components: [5, null, 'x', { file: 7 }, { file: 'A.lync', name: ['x'], tags: 'x', contributor: 'me', website: 'https://x.test' }, { name: 'B', file: '/B.lync', tags: [1, null, { a: 1 }], contributor: { website: 'java\nscript:x' } }] })] }, ['A.lync', 'B.lync']],
-    ['a tree with values of the wrong kind', { [REG]: [404, ''], [TREE]: [200, JSON.stringify({ tree: [1, null, { type: 'blob' }, { type: 'blob', path: 5 }, { type: 'blob', path: 'components//x/component/a.lync' }, { type: 'blob', path: 'Ok.lync' }] })] }, ['components//x/component/a.lync', 'Ok.lync']],
+  for (const [what, more, want] of [['a registry that is no JSON, and no tree', { [REG]: [200, 'junk'], [TREE]: [500, ''] }, null], ['a registry with values of the wrong kind', { [REG]: [200, JSON.stringify({ components: [5, null, 'x', { file: 7 }, { file: 'A.lyncpp', name: ['x'], tags: 'x', contributor: 'me', website: 'https://x.test' }, { name: 'B', file: '/B.lyncpp', tags: [1, null, { a: 1 }], contributor: { website: 'java\nscript:x' } }] })] }, ['A.lyncpp', 'B.lyncpp']],
+    ['a tree with values of the wrong kind', { [REG]: [404, ''], [TREE]: [200, JSON.stringify({ tree: [1, null, { type: 'blob' }, { type: 'blob', path: 5 }, { type: 'blob', path: 'components//x/component/a.lyncpp' }, { type: 'blob', path: 'Ok.lyncpp' }] })] }, ['components//x/component/a.lyncpp', 'Ok.lyncpp']],
     ['no list at all', { [REG]: [200, '{"components":{"a":1}}'] }, []]]) {
     tell(more);
     const r = await remote(`&branch=${sha2}`);
@@ -304,7 +310,7 @@ try {
     else { same([r.status, r.json?.items?.map(i => i.file)], [200, want], what); for (const i of r.json?.items ?? []) shape(i, { name: 'string', version: 'string', author: 'string', tags: 'object', website: 'any', kind: 'string' }, what); }
   }
   tell({});
-  same((await post('ui/remote/install', { repo: 'a/b', file: 'Tag.lync', commit: SHA })).status, 200, 'then it works again');
+  same((await post('ui/remote/install', { repo: 'a/b', file: 'Tag.lyncpp', commit: SHA })).status, 200, 'then it works again');
 } finally { await s.stop(); }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -313,7 +319,7 @@ try {
 const bare = path.join(TMP, 'edge bare \u00e9');
 fs.rmSync(bare, { recursive: true, force: true });
 fs.mkdirSync(path.join(bare, 'ui/pages'), { recursive: true });
-fs.writeFileSync(path.join(bare, 'ui/pages/index.lync'), INDEX.replaceAll('\n', '\r\n'));
+fs.writeFileSync(path.join(bare, 'ui/pages/Index.lyncpp'), INDEX.replaceAll('\n', '\r\n'));
 s = await serve(bare, PORT, { env: { ...OFFLINE, LYN_ADMIN_HOSTS: 'tunnel.test', LYN_STUDIO_HOSTS: 'tunnel.test' } });
 try {
   same((await ask(s, '/')).status, 200, 'a folder with a blank and an accent, a page with CRLF, no lyn.json and no .env');
@@ -330,7 +336,7 @@ try {
     for (const f of ['ui/pages', 'ui/components']) fs.chmodSync(path.join(bare, f), 0o555);
     const added = await post('ui/add', { name: 'Card' }), made = await post('ui/crud', { model: 'Thing', fields: 'a' });
     for (const f of ['ui/pages', 'ui/components']) fs.chmodSync(path.join(bare, f), 0o755);
-    same([added.status, made.status, typeof added.json?.error, fs.readdirSync(path.join(bare, 'ui/pages'))], [500, 500, 'string', ['index.lync']], 'folders that can\'t be written: an error that says so, and nothing half done');
+    same([added.status, made.status, typeof added.json?.error, fs.readdirSync(path.join(bare, 'ui/pages'))], [500, 500, 'string', ['Index.lyncpp']], 'folders that can\'t be written: an error that says so, and nothing half done');
   }
   const taken = await run(['serve', bare, '--port', String(PORT)], { timeout: 20000 });
   check(taken.code !== 0 && taken.out.includes(String(PORT)), 'a port in use is named', taken.out);
@@ -350,14 +356,14 @@ if (lan) {
 } else console.log('  this computer is in no network: LEFT OUT');
 
 for (const [what, text] of [['half of it', '{"name": '], ['a list', '[]'], ['text', '"x"'], ['nothing', ''], ['a comma too many', '{"name":"x",}'], ['a BOM', '\uFEFF{"name":"x"}']]) {
-  const d = app('edge-broken', { 'ui/pages/index.lync': INDEX });
+  const d = app('edge-broken', { 'ui/pages/Index.lyncpp': INDEX });
   fs.writeFileSync(path.join(d, 'lyn.json'), text);
   const r = await run(['check', d]);
   check(what === 'a BOM' ? r.code === 0 : r.code === 1 && /lyn\.json/.test(r.out), `lyn.json with ${what}: told, no crash`, `${r.code} ${r.out}`);
 }
 const WRONG = { name: 5, pages: 7, components: [], public: {}, cache: null, navigation: [], migrations: false, port: 'x', auth: 'users', admin: { title: 1 }, cc: 'x' };
 const KINDS = ['name', 'pages', 'components', 'public', 'navigation', 'migrations', 'port', 'auth', 'admin.title', 'cc'];
-const kinds = app('edge-kinds', { 'ui/pages/index.lync': INDEX }, { ...WRONG, somethingElse: { a: 1 }, db: 'old.sqlite' });
+const kinds = app('edge-kinds', { 'ui/pages/Index.lyncpp': INDEX }, { ...WRONG, somethingElse: { a: 1 }, db: 'old.sqlite' });
 s = await serve(kinds, PORT);
 try {
   const told = s.log.split('\n').filter(l => l.startsWith('[lyn] lyn.json: '));
@@ -366,14 +372,14 @@ try {
   same([(await ask(s, '/')).status, fs.existsSync(path.join(kinds, 'database/app.sqlite')), fs.existsSync(path.join(kinds, 'old.sqlite'))], [200, true, false], 'the other keys count');
 } finally { await s.stop(); }
 const wrong = await run(['check', kinds]);
-same([wrong.code, KINDS.filter(k => wrong.out.split(`"${k}" has to be `).length !== 2), wrong.out.includes('[lyn] lyn.json: "name"')], [1, [], false], `lync check takes them for errors, each once: ${wrong.out}`);
+same([wrong.code, KINDS.filter(k => wrong.out.split(`"${k}" has to be `).length !== 2), wrong.out.includes('[lyn] lyn.json: "name"')], [1, [], false], `lyncpp check takes them for errors, each once: ${wrong.out}`);
 /* An app without its bootstrap would run without its sign-in and access rules */
-for (const [k, v] of [['bootstrap', 1], ['bootstrap', ['app/boot.c']], ['sources', 5], ['sources', ['ui', 7]]]) {
-  const d = app('edge-stops', { 'ui/pages/index.lync': INDEX }, { [k]: v }), [checked, served] = [await run(['check', d]), await run(['serve', d, '--port', String(PORT)], { timeout: 4000 })];
+for (const [k, v] of [['bootstrap', 1], ['bootstrap', ['app/boot.cpp']], ['sources', 5], ['sources', ['ui', 7]]]) {
+  const d = app('edge-stops', { 'ui/pages/Index.lyncpp': INDEX }, { [k]: v }), [checked, served] = [await run(['check', d]), await run(['serve', d, '--port', String(PORT)], { timeout: 4000 })];
   same([checked.code, checked.out.split(`"${k}" has to be `).length, served.code !== 0, served.out.includes(`"${k}" has to be `), served.out.includes('Listening on')], [1, 2, true, true, false], `without a "${k}" that can be read (${JSON.stringify(v)}) nothing is served`);
 }
 
-/* lync new */
+/* lyncpp new */
 const into = path.join(TMP, 'edge-new'), fresh = async setup => { fs.rmSync(into, { recursive: true, force: true }); setup?.(); return run(['new', into]); };
 same((await fresh(() => fs.mkdirSync(into))).code, 0, 'new: into an empty folder');
 const listed = () => fs.readdirSync(into).sort().join();
@@ -381,8 +387,8 @@ const beside = await fresh(() => { fs.mkdirSync(into); fs.writeFileSync(path.joi
 same([beside.code, fs.readFileSync(path.join(into, 'README.md'), 'utf8')], [0, 'mine'], 'new: into a repository that has a README, which stays');
 const again = await run(['new', into]), key = fs.readFileSync(path.join(into, '.env'), 'utf8');
 check(again.code !== 0 && again.out.includes('is already there') && fs.readFileSync(path.join(into, '.env'), 'utf8') === key, 'new: not twice', again.out);
-const full = await fresh(() => { fs.mkdirSync(path.join(into, 'app'), { recursive: true }); fs.writeFileSync(path.join(into, 'app/boot.c'), 'mine'); });
-check(full.code !== 0 && listed() === 'app' && fs.readFileSync(path.join(into, 'app/boot.c'), 'utf8') === 'mine', 'new: when one of its files is there, nothing is written', full.out);
+const full = await fresh(() => { fs.mkdirSync(path.join(into, 'app'), { recursive: true }); fs.writeFileSync(path.join(into, 'app/boot.cpp'), 'mine'); });
+check(full.code !== 0 && listed() === 'app' && fs.readFileSync(path.join(into, 'app/boot.cpp'), 'utf8') === 'mine', 'new: when one of its files is there, nothing is written', full.out);
 const file = await fresh(() => fs.writeFileSync(into, 'mine'));
 check(file.code !== 0 && fs.readFileSync(into, 'utf8') === 'mine', 'new: not over a file', file.out);
 fs.rmSync(into, { force: true });
@@ -391,23 +397,23 @@ fs.rmSync(spaced, { recursive: true, force: true });
 const odd = await run(['new', spaced]);
 check(odd.code === 0 && (await run(['check', spaced])).code === 0, 'new: a name with blanks, quotes and a $', odd.out);
 
-/* ---------------- the samples the pages show are C that compiles ---------------- */
-s = await serve(app('edge-text', { 'ui/pages/index.lync': INDEX }), PORT);
+/* ---------------- the samples the pages show are C++ that compiles ---------------- */
+s = await serve(app('edge-text', { 'ui/pages/Index.lyncpp': INDEX }), PORT);
 const studioText = (await get('overview')).json.text, adminText = (await admin('schema')).json?.text;
 await s.stop();
 const plain = t => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 const snippet = adminText.groupSnippet.replaceAll('{name}', 'Users').replaceAll('{nameJson}', '"Users"').replaceAll('{iconJson}', '"users"').replaceAll('{order}', '10').replaceAll('{descriptionJson}', '"Who is there"').replaceAll('{nextOrder}', '20').replaceAll('{slugIdent}', 'users');
-const [boot, more] = snippet.split('// Another function on this tab, in any .lync file:\n');
+const [boot, more] = snippet.split('// Another function on this tab, in any .lyncpp file:\n');
+const CALLS = [...Object.values(studioText).join('\n').matchAll(/<code>((?:lyn::|job\.)[\w:]+\([^<]*\))<\/code>/g)].map(m => plain(m[1]));
 const samples = await run(['check', app('edge-samples', {
-  'ui/pages/index.lync': INDEX,
-  'app/boot.c': `${H}void lyn_app_bootstrap(LynApp *app) {\n    (void)app;\n${boot}}\nvoid *sample_calls(int64_t job_id, const char *lease, LynVal *payload, LynVal *value);\nvoid *sample_calls(int64_t job_id, const char *lease, LynVal *payload, LynVal *value) {\n${
-    [...Object.values(studioText).join('\n').matchAll(/<code>([a-z_]+\([^<]*\))<\/code>/g)].map(m => `    (void)${plain(m[1])};\n`).join('')}    return NULL;\n}\n`,
-  'ui/admin.lync': `${plain(adminText.emptyCode).replace('{ ... }', '{ db_exec("SELECT 1", NULL); }')}\n${more}\n`,
-  'ui/bundle.lync': JSON.parse(studioText.bundlePlaceholder.replace(' ...', '\\nLynNode MyCard(void) { return <p>x</p>; }\\n')).source,
+  'ui/pages/Index.lyncpp': INDEX,
+  'app/boot.cpp': `${H}void sample_calls(const lyn::Job& job, const lyn::Json& payload, const std::string& value);\nvoid lyn_app_bootstrap(lyn::App&) {\n${boot}}\nvoid sample_calls(const lyn::Job& job, const lyn::Json& payload, const std::string& value) {\n    (void)job; (void)payload; (void)value;\n${CALLS.map(c => `    (void)${c};\n`).join('')}}\n`,
+  'ui/Admin.lyncpp': `${adminText.emptyCode.replace('{ ... }', '{ lyn::Db::exec("SELECT ?", {row.str("name")}); }')}\n${more}\n`,
+  'ui/Bundle.lyncpp': JSON.parse(studioText.bundlePlaceholder.replace(' ... ', '\\nlyn::Node MyCard() { return <p>x</p>; }\\n')).source,
 })]);
 same(samples.code, 0, `the samples of Studio's and the console's texts compile: ${samples.out}`);
-check([...Object.values(studioText).join('\n').matchAll(/<code>([a-z_]+\([^<]*\))<\/code>/g)].length >= 3, 'and there were calls to look at');
+check(CALLS.length >= 3, 'and there were calls to look at', CALLS);
 const words = JSON.stringify([studioText, adminText]) + fs.readFileSync(path.join(ROOT, 'runtime/port/admin-docs.json'), 'utf8');
-check(!/php |composer|artisan|<\?php|mix |npm |src\/pages|bootstrap\.c|"migrations\/|data\/app/.test(words), 'texts speak of this port and its folders', words.match(/.{40}(php |composer|artisan|<\?php|src\/pages|bootstrap\.c|data\/app).{20}/)?.[0]);
+check(!/php |composer|artisan|<\?php|mix |npm |src\/pages|bootstrap\.c|"migrations\/|data\/app|LynVal|\.lync\b|lyn_obj_/.test(words), 'texts speak of this port and its folders', words.match(/.{40}(php |composer|artisan|<\?php|src\/pages|bootstrap\.c|data\/app|LynVal|\.lync\b|lyn_obj_).{20}/)?.[0]);
 
 done('Edge cases');
