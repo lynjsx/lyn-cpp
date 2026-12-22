@@ -44,6 +44,10 @@ const char *lyn_http_header(const LynVal *headers, const char *name);
 /* Was this sent on behalf of another site? (Sec-Fetch-Site, Origin against Host) */
 bool lyn_http_is_cross_site(const LynVal *req);
 
+/* The peer is this computer, and no header says that it only passes the request on. A connection from 127.0.0.1 alone
+ * proves nothing: a tunnel or a proxy on this computer connects from there for somebody anywhere. */
+bool lyn_http_is_this_computer(const LynVal *req);
+
 /* May this request use the development tools? *why says why not */
 bool lyn_http_dev_allowed(const LynApp *app, const LynVal *req, const char **why);
 
@@ -63,6 +67,7 @@ void       lyn_server_stop(LynServer *srv);
 
 /* Forward hooks implemented in lyn_admin.c and lyn_studio.c */
 bool lyn_admin_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp);
+void lyn_admin_slug(const char *group, char *out, size_t cap); /* "Billing Ops" -> "billing-ops": two groups with the same one are one */
 bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp);
 
 #ifdef __cplusplus

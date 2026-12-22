@@ -167,6 +167,13 @@ Node::Node(std::string_view text) : html_(escaped(text)) {}
 /* ================= The request ================= */
 
 RpcError::~RpcError() = default; /* here, so that the app and this program share one type */
+static std::string first_message(const Json &errors) {
+    if (errors.entries().empty()) return "The values are not valid";
+    const auto &[name, said] = errors.entries()[0];
+    return name + ": " + (said.isArray() ? said[0] : said).asStr();
+}
+Invalid::Invalid(const Json &errors) : RpcError(first_message(errors), 422), errors_(errors) {}
+Invalid::~Invalid() = default;
 
 static LynReqCtx *rc() { return lyn_cur_rc(); }
 static LynApp *app() { LynReqCtx *r = rc(); return r ? r->app : nullptr; }
@@ -342,6 +349,24 @@ namespace Mailer {
 bool send(const std::string &to, const std::string &subject, const std::string &text, bool html, const std::string &from) { LynApp *a = need(); return lyn_mailer_send(&a->mailer, from.empty() ? lyn_env_get(&a->env, "MAIL_FROM", "app@localhost") : from.c_str(), to.c_str(), subject.c_str(), text.c_str(), html); }
 Json sent() { return taken(lyn_mailer_sent(&need()->mailer)); }
 } // namespace Mailer
+namespace Admin {
+void group(const std::string &name, const std::string &icon, int order, const std::string &description) { need(); admin_group(name.c_str(), icon.c_str(), order, description.c_str()); }
+using Run = std::function<Json(const Json &)>;
+static LynVal *run(void *with, const LynVal *args) {
+    try { return JsonVal::to((*static_cast<Run *>(with))(JsonVal::from(args)), 0); } catch (...) { rt::failed(rc(), "a function of lyn::Admin::add"); return nullptr; }
+}
+void add(const AdminItem &i) {
+    need();
+    if (i.id.empty() || !i.run) throw std::invalid_argument("lyn::Admin::add: .id and .run are needed");
+    const std::string fields = i.fields.isObject() ? i.fields.stringify() : "", columns = lyn::join(i.columns, ",");
+    LynAdminItem c{};
+    c.id = i.id.c_str(); c.title = i.title.c_str(); c.description = i.description.c_str(); c.group = i.group.c_str(); c.type = i.type.c_str(); c.icon = i.icon.c_str();
+    c.params = i.params.c_str(); c.fields = fields.empty() ? nullptr : fields.c_str(); c.columns = columns.c_str(); c.ability = i.ability.c_str();
+    c.confirm = i.confirm.c_str(); c.submit_label = i.submitLabel.c_str(); c.order = i.order; c.danger = i.danger;
+    c.run_with = run; c.with = new Run(i.run); c.drop = [](void *with) { delete static_cast<Run *>(with); };
+    admin_register(c);
+}
+} // namespace Admin
 namespace Validator { Json check(const Json &d, const Json &r) { Val a(d), b(r); return taken(lyn_validate(a.v, b.v)).get("errors"); } }
 namespace Env {
 std::string get(const std::string &k, const std::string &def) { return lyn_env_get(&need()->env, k.c_str(), def.c_str()); }
@@ -533,6 +558,7 @@ void answer(LynReqCtx *rc, const Response &r) {
 void failed(LynReqCtx *, const char *what) {
     if (pending) pending = nullptr;
     try { throw; }
+    catch (const Invalid &e) { Val v(e.errors()); lyn_throw_invalid(v.v); }
     catch (const RpcError &e) { lyn_throw(e.status(), e.what()); }
     catch (const std::exception &e) { fprintf(stderr, "[lyn] %s threw: %s\n", what, e.what()); lyn_throw(500, "Server error"); }
     catch (...) { fprintf(stderr, "[lyn] %s threw something that is no std::exception\n", what); lyn_throw(500, "Server error"); }

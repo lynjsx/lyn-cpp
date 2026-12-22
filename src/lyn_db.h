@@ -44,6 +44,8 @@ bool    lyn_db_commit(LynDb *db);
 bool    lyn_db_rollback(LynDb *db);
 LynVal *lyn_db_tables(LynDb *db);
 LynVal *lyn_db_table_info(LynDb *db, const char *table);
+/* A table's or column's name as SQL takes it: users stays, order-items and order (a word of SQL) get quotes (free it) */
+char   *lyn_db_name(const char *name);
 
 /* Migrations */
 typedef struct {
@@ -58,6 +60,13 @@ bool    lyn_migrator_rollback(LynDb *db, const LynMigration *migs, size_t count)
 /* The files *.sql of a folder, in the order of their names. What stands after a line "-- down" undoes a file.
  * Runs what hasn't run yet, or undoes the last batch. Gives the names, or NULL (db->last_err): then nothing has changed. */
 LynVal *lyn_migrate_dir(LynDb *db, const char *dir, bool back);
+/* [{migration, status: "ran"|"pending", batch, ran_at}] */
+LynVal *lyn_migrate_dir_status(LynDb *db, const char *dir);
+/* One statement that only reads (SELECT, WITH, VALUES, EXPLAIN, a PRAGMA without =), or NULL with why. *refused: it
+ * isn't one, so nothing was run; otherwise it has a mistake or takes too long. The first keep rows; count: of all. */
+LynVal *lyn_db_query_readonly(LynDb *db, const char *sql, size_t keep, int64_t *count, char *why, size_t cap, bool *refused);
+/* Any SQL, one statement or more; *affected: the rows it changed */
+bool    lyn_db_run_sql(LynDb *db, const char *sql, int64_t *affected, char *why, size_t cap);
 LynVal *lyn_migrator_status(LynDb *db, const LynMigration *migs, size_t count);
 
 /* ActiveRecord Model with H-27 Fail-Closed guarded = ["*"] */

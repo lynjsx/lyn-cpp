@@ -92,7 +92,7 @@ lyn::Node Door() { return <button onClick={[&]{ enter(); }}>in</button>; }
 // @Init
 void roles() { lyn::Perms::defineRole("admin", "Admin"); lyn::Perms::grantRole("admin", "secrets.see"); lyn::Perms::assignRole("1", "admin"); }
 `,
-}, { database: 'data/app.sqlite' });
+}, { database: 'database/app.sqlite' });
 
 let s, browser;
 try {

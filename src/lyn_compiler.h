@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 typedef struct {
-    LynVal *ast;       /* { file, namespace, components[], functions[], endpoints[], inits[], jobs[], scheduled[], permissions[], admin[] } */
+    LynVal *ast;       /* { file, namespace, components[], functions[], endpoints[], inits[], jobs[], scheduled[], permissions[], permissionUses[], admin[] } */
     char   *c_src;     /* generated C++20 source */
     char   *js_src;    /* generated reactive JS (empty for static-only files) */
     bool    ok;
@@ -26,6 +26,10 @@ void              lyn_compile_free(LynCompileResult *res);
  * NULL (read from disk); helpers: the .cpp files of the app, for the permissions its roles get. */
 LynCompileResult **lyn_compile_files(const char *root, const char *const *paths, const char *const *sources, size_t n,
                                      const char *const *helpers, size_t nh);
+
+/* source with the namespace of its first component called ns ("app::components"); one without a namespace gets it. To
+ * free; NULL with why in err. */
+char *lyn_move_to_namespace(const char *source, const char *filename, const char *ns, char *err, size_t cap);
 
 /* Start the C++ compiler without a shell; captures stdout/stderr in out */
 const char *lyn_cc_bin(void);

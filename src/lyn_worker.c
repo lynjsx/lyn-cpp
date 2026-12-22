@@ -1,5 +1,5 @@
-/* What runs without a visitor: jobs from the queue (@Job) and programs by the clock (@Scheduled). In `lync serve`
- * one thread does both; `lync queue:work` does it in a process of its own. Worker runs jobs and scheduled tasks, so
+/* What runs without a visitor: jobs from the queue (@Job) and programs by the clock (@Scheduled). In `lyncpp serve`
+ * one thread does both; `lyncpp queue:work` does it in a process of its own. Worker runs jobs and scheduled tasks, so
  * while a job runs in the server, visitors wait for it: long work belongs in queue:work. */
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_worker.h"

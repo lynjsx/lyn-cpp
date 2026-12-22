@@ -92,16 +92,16 @@ for (const name of kit) { const r = await run(['ui:add', name, dir]); check(r.co
 const all = await run(['check', dir]);
 check(all.code === 0, 'the whole kit compiles', all.out);
 check((await run(['ui:add', kit[0] || 'x', dir])).code !== 0, 'ui:add leaves a file that exists alone');
-// ---- bootstrap.cpp: what it has runs, however it is written; without its function it is an error ----
-const boot = text => app('check-boot', { 'ui/pages/Index.lyncpp': right['ui/pages/Index.lyncpp'], 'bootstrap.cpp': `#include <lyn/lyn.hpp>\n#include <cstdio>\n${text}\n` });
+// ---- app/boot.cpp: what it has runs, however it is written; without its function it is an error ----
+const boot = text => app('check-boot', { 'ui/pages/Index.lyncpp': right['ui/pages/Index.lyncpp'], 'app/boot.cpp': `#include <lyn/lyn.hpp>\n#include <cstdio>\n${text}\n` });
 for (const [what, head] of Object.entries({ 'with lyn::App&': '(lyn::App& app)', 'without a name': '(lyn::App &)', 'without a parameter': '()', 'over lines': '(\n    lyn::App& app\n)\n' })) {
   const r = await run(['list', boot(`void lyn_app_bootstrap${head} { std::puts("STARTED"); }`)]);
   check(r.code === 0 && r.out.includes('STARTED'), `bootstrap ${what} runs`, r.out);
 }
 const none = await run(['check', boot('// void lyn_app_bootstrap(lyn::App& app) { }\nvoid start(lyn::App&) { }')]);
-check(none.code === 1 && /bootstrap\.cpp:1: This file has no void lyn_app_bootstrap/.test(none.out), 'bootstrap.cpp without its function is an error', none.out);
+check(none.code === 1 && /app\/boot\.cpp:1: This file has no void lyn_app_bootstrap/.test(none.out), 'app/boot.cpp without its function is an error', none.out);
 const shared = await run(['check', boot('int shared(int n) { return n + 1; }')]);
-check(shared.code === 0, 'bootstrap.cpp with functions for the pages only is fine', shared.out);
+check(shared.code === 0, 'app/boot.cpp with functions for the pages only is fine', shared.out);
 const typo = await run(['check', boot('void lyn_bootstrap() { }')]);
 check(typo.code === 1 && /has no void lyn_app_bootstrap/.test(typo.out), 'a name that is almost right is an error', typo.out);
 done('Check');

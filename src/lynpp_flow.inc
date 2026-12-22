@@ -292,7 +292,7 @@
                 Decl *de = find_decl(m, k->str, ns, k->s, D_FN, !m.pr->alone);
                 if (!de && !m.pr->alone) { failed = true; return; }
                 if (de && !de->guarded) { err(k->s, "CALL", k->str + " can't be called from the browser. Above it, say who may: // @Public (everybody), // @Auth (who is signed in) or // @Permission(\"...\")"); return; }
-                if (de) de->called = true;
+                if (de) called_from(de);
                 out("," + cq(de ? de->wire : k->str) + (n > 3 ? "," + arg(3) : ""));
             }
         }

@@ -252,7 +252,14 @@ await runWithDemo('kanban', PORT + 1, async (c, base) => {
     assert.match(ov.text, /routes/);
     const ad = await c.get('/_lyn/admin');
     assert.equal(ad.status, 200);
-    const sc = await c.get('/_lyn/admin/api/schema');
+    const mine = { headers: { 'X-Lyn-Admin': '1' } };
+    if ((await c.get('/_lyn/admin/api/schema', mine)).status !== 200) { // the demo's first visitor may be no administrator
+      const picker = JSON.parse((await c.get('/_lyn/admin/login')).text.match(/const LOGIN = (.*);/)[1]);
+      const res = await fetch(`${base}/_lyn/admin/api/dev-login`, { method: 'POST', headers: { ...mine.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: picker.devAccounts[0].id }) });
+      assert.equal(res.status, 200, 'one-click sign-in');
+      c.capture(res);
+    }
+    const sc = await c.get('/_lyn/admin/api/schema', mine);
     assert.equal(sc.status, 200);
     assert.match(sc.text, /Workspace Health/);
   });

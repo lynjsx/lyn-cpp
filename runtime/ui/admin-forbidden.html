@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Access Denied — __ADMIN_TITLE__</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%278%27 fill=%27%234f5b93%27/%3E%3Ctext x=%2716%27 y=%2722%27 font-family=%27system-ui,sans-serif%27 font-size=%2715%27 font-weight=%27800%27 font-style=%27italic%27 text-anchor=%27middle%27 fill=%27white%27%3Elyn%3C/text%3E%3C/svg%3E">
 <script>(()=>{try{const t=localStorage.getItem('lyn_studio_theme')||(matchMedia('(prefers-color-scheme:light)').matches?'light':'dark');document.documentElement.dataset.theme=t;}catch{}})();</script>
 <style>
   :root{--bg:#262626;--panel:#303030;--border:#444444;--text:#e6e6e6;--muted:#a6a6a6;--err:#f43f5e;--accent:#8892bf;color-scheme:dark}
@@ -32,8 +31,14 @@
   </div>
 <script>
 document.getElementById('switch-account').onclick = async () => {
-  await fetch(__BASE_JSON__ + '/api/logout', { method: 'POST', headers: { 'X-Lyn-Admin': '1' } });
-  window.location.href = __BASE_JSON__;
+  const button = document.getElementById('switch-account');
+  let problem = '';
+  try {
+    const res = await fetch(__BASE_JSON__ + '/api/logout', { method: 'POST', headers: { 'X-Lyn-Admin': '1' } });
+    if (!res.ok) problem = 'HTTP ' + res.status;
+  } catch (e) { problem = e.message; }
+  if (!problem) window.location.href = __BASE_JSON__;
+  else button.textContent = 'Not signed out (' + problem + '): try again';
 };
 </script>
 </body>

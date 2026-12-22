@@ -5,7 +5,7 @@ import { app, ask, check, done, rpc, same, serve, PORT } from './lib.mjs';
 const dir = app('api', {
   'lyn.json': '{"name":"api","database":"data/api.sqlite"}',
   '.env': 'MAIL_DRIVER=fake\n',
-  'bootstrap.cpp': `#include <lyn/lyn.hpp>
+  'app/boot.cpp': `#include <lyn/lyn.hpp>
 void lyn_app_bootstrap() {
     lyn::Db::execScript("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, name TEXT UNIQUE, price REAL, sold INTEGER DEFAULT 0)");
     lyn::Live::allow("news", "public");

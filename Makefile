@@ -1,4 +1,4 @@
-# Lyn C++: make, make test, make check-demos, make clean; with SAN=1 everything is built with sanitizers in build/asan
+# Lyn C++: make, make test, make coverage, make check-demos, make clean; with SAN=1 everything is built with sanitizers in build/asan
 CC        ?= cc
 CXX       ?= c++
 SDK_INC   := $(shell xcrun --show-sdk-path 2>/dev/null)/usr/include
@@ -9,10 +9,15 @@ OPT       := -O2
 LDFLAGS   := -lsqlite3 -lm -lpthread -ldl
 
 # make SAN=1 ...: the same in build/asan, with AddressSanitizer and UndefinedBehaviorSanitizer
-O         := $(if $(SAN),build/asan,build)
-BIN       := $(if $(SAN),build/asan,bin)
+# make coverage (clang): the same in build/cov, and every process notes which lines ran, also one that is stopped
+O         := $(if $(SAN),build/asan,$(if $(COV),build/cov,build))
+BIN       := $(if $(SAN)$(COV),$(O),bin)
 ifdef SAN
 SAN_FLAGS := -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
+OPT       := -O1 $(SAN_FLAGS)
+endif
+ifdef COV
+SAN_FLAGS := -g -fprofile-instr-generate=$(CURDIR)/build/cov/raw/%4m%c.profraw -fcoverage-mapping $(if $(filter Darwin,$(shell uname -s)),,-mllvm -runtime-counter-relocation=true)
 OPT       := -O1 $(SAN_FLAGS)
 endif
 CFLAGS    := $(OPT) -std=c11 $(WARN)
@@ -22,7 +27,7 @@ C_SRCS    := $(filter-out src/main.c,$(wildcard src/*.c))
 CXX_SRCS  := $(wildcard src/*.cpp)
 OBJS      := $(patsubst src/%.c,$(O)/obj/%.o,$(C_SRCS)) $(patsubst src/%.cpp,$(O)/obj/%.o,$(CXX_SRCS)) $(O)/obj/lyn_runtime_files.o
 HDRS      := $(wildcard src/*.h src/*.hpp src/*.inc include/lyn/*.hpp)
-RUNTIME   := $(sort $(shell find runtime/dist runtime/kit runtime/new runtime/studio runtime/admin -type f ! -name .DS_Store)) $(wildcard include/lyn/*.hpp src/*.h)
+RUNTIME   := $(sort $(shell find runtime/dist runtime/kit runtime/new runtime/ui runtime/port -type f ! -name .DS_Store)) $(wildcard include/lyn/*.hpp src/*.h)
 
 UNAME_S   := $(shell uname -s)
 COMMA     := ,
@@ -30,7 +35,7 @@ FORCE_LIB := $(if $(filter Darwin,$(UNAME_S)),-Wl$(COMMA)-force_load$(COMMA)$(O)
 EXPORT    := $(if $(filter Darwin,$(UNAME_S)),,-rdynamic)
 LINK       = $(CXX) $(OPT) $(EXPORT) $< $(FORCE_LIB) $(LDFLAGS) -o $@
 
-.PHONY: all clean test check-demos
+.PHONY: all clean test coverage check-demos
 
 all: $(BIN)/lyncpp
 
@@ -82,6 +87,12 @@ test: all $(O)/lyn_core_test $(O)/lyn_compiler_test $(O)/lyn_broken_test $(O)/ly
 	for t in $(O)/lyn_core_test $(O)/lyn_compiler_test $(O)/lyn_api_test "$(O)/lyn_broken_test 2000"; do ./$$t || failed="$$failed $$t"; done; \
 	for t in $(sort $(wildcard tests/test_*.mjs)); do LYNCPP="$(CURDIR)/$(BIN)/lyncpp" node $$t || failed="$$failed $$t"; done; \
 	if [ -n "$$failed" ]; then echo "FAILED:$$failed"; exit 1; fi; echo "All tests passed"
+
+# All tests with every process noting which lines ran; fails when fewer are reached than tools/coverage.mjs asks for
+coverage:
+	rm -rf build/cov/raw && mkdir -p build/cov/raw
+	$(MAKE) COV=1 test
+	node tools/coverage.mjs
 
 check-demos: bin/lyncpp
 	./bin/lyncpp check examples/site

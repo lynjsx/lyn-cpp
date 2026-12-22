@@ -299,7 +299,7 @@
                     size_t most = de->proto.params.size(), least = 0;
                     for (const Param &q : de->proto.params) if (q.def.empty()) least++;
                     if (n->v.size() < least || n->v.size() > most) throw Cant{n->s, "CALL", fmt("%s takes %zu value%s, and here %s %zu", f->str.c_str(), least, least == 1 ? "" : "s", n->v.size() == 1 ? "is" : "are", n->v.size())};
-                    de->called = true;
+                    called_from(de);
                     n->mode = M_SERVER; n->str = de->wire;
                     n->fl |= F_AWAIT | F_BROWSER;
                     for (size_t i = 0; i < n->v.size(); i++) n->v[i]->op = n->v[i]->k == N_ID || n->v[i]->k == N_BIN ? n->v[i]->op : n->v[i]->op;

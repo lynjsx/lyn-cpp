@@ -1,7 +1,7 @@
 /* The component graph of Lyn Studio: every component with its props, the component tags it renders (and the props
  * it gives them), the pages and the layout, and who reads or changes each lyn::context. It is read with the compiler
  * itself: its declarations and parameters, its markup, its name lookup (find_decl) and what the component compiler
- * found out about the contexts (a change in a handler is a write). The view is runtime/studio/studio-graph.js, the
+ * found out about the contexts (a change in a handler is a write). The view is runtime/ui/studio-graph.js, the
  * same file in every Lyn port. */
 #include "lynpp_module.hpp"
 #include "lyn_core.h"
@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -97,8 +98,10 @@ extern "C" LynVal *lyn_app_graph(const char *root, const LynVal *config) {
     std::string top = root ? root : ".";
     while (top.size() > 1 && top.back() == '/') top.pop_back();
     LynVal *files = lyn_arr(), *helpers = lyn_arr();
-    lyn_source_files(top.c_str(), files);
-    lyn_c_helper_files(top.c_str(), helpers);
+    auto where = std::make_unique<LynPaths>();
+    lyn_paths_resolve(top.c_str(), config, where.get(), false);
+    lyn_project_sources(where.get(), files);
+    lyn_c_helper_files(where.get(), helpers);
     size_t n = lyn_arr_len(files), nh = lyn_arr_len(helpers);
     std::vector<const char *> paths(n + 1), hp(nh + 1);
     for (size_t i = 0; i < n; i++) paths[i] = lyn_as_str(lyn_arr_get(files, i), "");
@@ -122,7 +125,7 @@ extern "C" LynVal *lyn_app_graph(const char *root, const LynVal *config) {
 
     LynVal *routes = lyn_arr();
     char *layout = nullptr, *notfound = nullptr;
-    lyn_app_pages(top.c_str(), config, res, paths.data(), n, routes, &layout, &notfound);
+    lyn_app_pages(where.get(), res, paths.data(), n, routes, &layout, &notfound);
     std::map<std::string, std::string> page;
     for (size_t i = 0; i < lyn_arr_len(routes); i++) {
         const LynVal *r = lyn_arr_get(routes, i);

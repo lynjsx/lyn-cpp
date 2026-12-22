@@ -2,6 +2,7 @@ build/
 bin/
 .lyn-cache/
 examples/*/data/
+examples/*/database/*.sqlite*
 examples/*/storage/
 *.o
 *.a

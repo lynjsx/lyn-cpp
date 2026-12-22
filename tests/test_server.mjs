@@ -50,7 +50,7 @@ lyn::Json addJobs() { for (int i = 0; i < 60; i++) lyn::Queue::push("note", "hel
 // @Job("note")
 std::string noteJob(const lyn::Job& job) { lyn::Db::exec("INSERT INTO runs (n) VALUES (?)", {job.id}); return "done"; }
 `,
-  'bootstrap.cpp': `#include <lyn/lyn.hpp>
+  'app/boot.cpp': `#include <lyn/lyn.hpp>
 void lyn_app_bootstrap(lyn::App&) {
     lyn::Db::execScript("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, n TEXT);");
     lyn::Live::allow("news", "public");
@@ -58,7 +58,7 @@ void lyn_app_bootstrap(lyn::App&) {
 `,
 };
 const dir = app('server', files);
-const sql = async q => (await run(['-batch', path.join(dir, 'data/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' })).out.trim();
+const sql = async q => (await run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' })).out.trim();
 
 let s = await serve(dir, PORT, { env: { LYN_JOBS: 'off' } });
 try {

@@ -8,6 +8,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_serve.h"
 #include "lyn_core.h"
+#include "lyn_project.h"
 #include "lyn_worker.h"
 
 #include <dirent.h>
@@ -76,13 +77,20 @@ static uint64_t stamp(uint64_t h, const char *path, int depth) {
 }
 
 static uint64_t sources(const char *root) {
-    static const char *const W[] = {"ui", "src", "lib", "lyn.json", ".env", NULL};
+    static const char *const W[] = {"ui", "app", "src", "lib", "lyn.json", ".env", NULL};
     uint64_t h = 1469598103934665603ULL;
     for (int i = 0; W[i]; i++) {
         char p[PATH_MAX];
         if (snprintf(p, sizeof(p), "%s/%s", root, W[i]) < (int)sizeof(p)) h = stamp(h, p, 0);
     }
-    DIR *dp = opendir(root); /* bootstrap.cpp and headers stand beside lyn.json */
+    /* what lyn.json names besides these */
+    LynPaths *pp = malloc(sizeof(LynPaths));
+    lyn_paths_resolve(root, NULL, pp, false);
+    for (size_t i = 0; i < pp->nsources; i++) h = stamp(h, pp->sources[i], 0);
+    if (pp->pages[0]) h = stamp(h, pp->pages, 0);
+    if (pp->bootstrap[0]) h = stamp(h, pp->bootstrap, 0);
+    free(pp);
+    DIR *dp = opendir(root); /* bootstrap.cpp and headers beside lyn.json */
     struct dirent *de;
     uint64_t sum = 0;
     while (dp && (de = readdir(dp)) != NULL) {
@@ -161,7 +169,10 @@ int lyn_serve(const char *root_dir, const char *host, int port) {
     fcntl(alive[0], F_SETFD, FD_CLOEXEC);
 
     LynEnv env;
-    lyn_env_init(&env, dir);
+    LynPaths *pp = malloc(sizeof(LynPaths));
+    lyn_paths_resolve(dir, NULL, pp, false);
+    lyn_env_init_in(&env, dir, pp->cache);
+    free(pp);
     bool dev = !lyn_env_is_prod(&env);
     lyn_env_free(&env);
     bool first = true;
@@ -177,6 +188,7 @@ int lyn_serve(const char *root_dir, const char *host, int port) {
             signal(SIGCHLD, SIG_DFL);
             close(alive[1]);
             close(ready[0]);
+            if (!first) lyn_paths_quiet(); /* the first worker has said which names are old */
             int code = worker(dir, fd, ready[1], alive[0], dev && !first);
             fflush(NULL);
             _exit(code); /* worker exits cleanly */
@@ -223,7 +235,7 @@ int lyn_queue_work(const char *dir, bool once) {
     LynApp *app = lyn_app_load(dir, &errors);
     if (!app) { lyn_print_errors(errors); lyn_free(errors); return 1; }
     lyn_free(errors);
-    if (!strcmp(lyn_obj_get_str(app->config, "database", ":memory:"), ":memory:")) {
+    if (!app->paths->database[0]) {
         fprintf(stderr, "This app keeps its database in memory, so no other process can see its jobs: " LYN_TOOL " serve runs them\n");
         lyn_app_free(app);
         return 1;

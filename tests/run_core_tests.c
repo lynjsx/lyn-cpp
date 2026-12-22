@@ -133,6 +133,22 @@ int main(void) {
     CHECK(lyn_queue_complete(&q, jid, lyn_obj_get_str(job, "lease", ""), NULL), "Queue complete");
     lyn_free(job);
     lyn_queue_free(&q);
+
+    /* The queue without a database: a job that failed for good runs again, or is forgotten */
+    LynQueue mem; lyn_queue_init(&mem, NULL, NULL);
+    int64_t one = lyn_queue_push(&mem, "one", NULL, 0, 0, NULL, NULL, 1), two = lyn_queue_push(&mem, "two", NULL, 0, 0, NULL, NULL, 1);
+    for (int i = 0; i < 2; i++) {
+        LynVal *next = lyn_queue_pop(&mem, 60);
+        CHECK(next && lyn_queue_fail(&mem, lyn_obj_get_int(next, "id", 0), lyn_obj_get_str(next, "lease", ""), "no ink"), "Queue in memory: a job fails");
+        lyn_free(next);
+    }
+    CHECK(lyn_queue_pop(&mem, 60) == NULL, "Queue in memory: failed for good");
+    CHECK(lyn_queue_retry(&mem, one) == 1 && lyn_queue_retry(&mem, one) == 0 && lyn_queue_retry(&mem, 99) == 0, "Queue in memory: runs again, once");
+    LynVal *back = lyn_queue_pop(&mem, 60);
+    CHECK(back && lyn_obj_get_int(back, "id", 0) == one, "Queue in memory: that one");
+    lyn_free(back);
+    CHECK(lyn_queue_forget(&mem, one) == 0 && lyn_queue_forget(&mem, two) == 1 && lyn_queue_forget(&mem, 0) == 0, "Queue in memory: only what failed is forgotten");
+    lyn_queue_free(&mem);
     lyn_live_free(&live);
 
     CHECK(!lyn_outbound_url_allowed("http://169.254.169.254/latest/meta-data", false, eb, sizeof(eb)), "SSRF metadata IP blocked");

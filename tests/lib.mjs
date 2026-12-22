@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -17,7 +18,7 @@ fs.mkdirSync(TMP, { recursive: true });
 export function app(name, files, config = {}) {
   const dir = path.join(TMP, name);
   fs.rmSync(dir, { recursive: true, force: true });
-  for (const [file, text] of Object.entries({ 'lyn.json': JSON.stringify({ name, database: 'data/app.sqlite', ...config }), ...files })) {
+  for (const [file, text] of Object.entries({ 'lyn.json': JSON.stringify({ name, database: 'database/app.sqlite', ...config }), ...files })) {
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.writeFileSync(path.join(dir, file), text);
   }
@@ -65,6 +66,30 @@ export async function serve(dir, port, options = {}) {
   }
   await s.stop();
   throw new Error(`the server of ${dir} doesn't answer:\n${s.log}`);
+}
+
+/** GitHub as a test says it: a program named curl, in front of the real one, gives the answers of tell({ url: [status, text] });
+ *  every other URL is a 404, and status 0 is no answer. env is for the server */
+export function hub(name) {
+  const bin = path.join(TMP, `${name}-bin`), answers = `${bin}.json`;
+  const tell = world => fs.writeFileSync(answers, JSON.stringify(world));
+  fs.mkdirSync(bin, { recursive: true });
+  tell({});
+  fs.writeFileSync(path.join(bin, 'curl'), `#!${process.execPath}
+const url = process.argv[process.argv.length - 1], world = JSON.parse(require('fs').readFileSync(${JSON.stringify(answers)}));
+const [status, text] = world[url] ?? [404, '{"message":"Not Found"}'];
+if (status === 0) process.exit(7);
+process.stdout.write(text + '\\n' + status);
+`, { mode: 0o755 });
+  return { tell, env: { PATH: `${bin}:${process.env.PATH}` } };
+}
+
+/** What is wrong with the scripts of a page, or '' (as node --check says it) */
+export function scripts(html) {
+  const all = [...html.matchAll(/<script(?![^>]*(?:src=|application\/json))[^>]*>([^]*?)<\/script>/g)].map(m => m[1]);
+  if (!all.length) return 'there is no script';
+  for (const text of all) try { new vm.Script(text); } catch (e) { return String(e.stack).slice(0, 600); }
+  return '';
 }
 
 /** A request with any header, also Host, which fetch() doesn't let through */
@@ -170,7 +195,7 @@ export async function chrome(port) {
 export function example(name) {
   const from = path.join(ROOT, 'examples', name), dir = path.join(TMP, `demo-${name}`);
   fs.rmSync(dir, { recursive: true, force: true });
-  fs.cpSync(from, dir, { recursive: true, filter: f => !/\/(data|storage|\.lyn-cache)$/.test(f) });
+  fs.cpSync(from, dir, { recursive: true, filter: f => !/\/(data|storage|\.lyn-cache)$|\.sqlite(-wal|-shm)?$/.test(f) });
   return dir;
 }
 
@@ -183,6 +208,19 @@ export function check(ok, what, detail = '') {
   return false;
 }
 export const same = (got, want, what) => check(JSON.stringify(got) === JSON.stringify(want), what, `got  ${JSON.stringify(got)}\n       want ${JSON.stringify(want)}`);
+/** Has the value this shape? 'string', 'number', 'boolean', 'object' (also a list), 'any'; [x]: a list of x with at least one in it; {k: x}: an object with at least these */
+export function shape(value, want, what) {
+  const wrong = [];
+  const look = (v, w, at) => {
+    if (w === 'any') { if (v === undefined) wrong.push(`${at} is missing`); return; }
+    if (typeof w === 'string') { if (typeof v !== w || v === null) wrong.push(`${at} is ${v === null ? 'null' : typeof v}, not ${w}`); return; }
+    if (Array.isArray(w)) { if (!Array.isArray(v) || !v.length) wrong.push(`${at} is no list with something in it`); else v.forEach((x, i) => look(x, w[0], `${at}[${i}]`)); return; }
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) { wrong.push(`${at} is no object`); return; }
+    for (const k of Object.keys(w)) look(v[k], w[k], `${at}.${k}`);
+  };
+  look(value, want, what);
+  return check(!wrong.length, `the shape of ${what}`, wrong.slice(0, 8).join('; '));
+}
 export function done(title) {
   console.log(`${title}: ${passed} passed, ${failures.length} failed`);
   process.exitCode = failures.length ? 1 : 0;

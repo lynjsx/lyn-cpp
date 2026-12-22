@@ -43,11 +43,13 @@ static void parse_dotenv(LynVal *vars, const char *path) {
     free(txt);
 }
 
-void lyn_env_init(LynEnv *e, const char *project_dir) {
+void lyn_env_init(LynEnv *e, const char *project_dir) { lyn_env_init_in(e, project_dir, NULL); }
+
+void lyn_env_init_in(LynEnv *e, const char *project_dir, const char *cache_dir) {
     memset(e, 0, sizeof(*e));
     e->vars = lyn_obj();
     if (project_dir && *project_dir) {
-        char p[1024];
+        char p[4200];
         snprintf(p, sizeof(p), "%s/.env", project_dir);
         parse_dotenv(e->vars, p);
     }
@@ -59,9 +61,10 @@ void lyn_env_init(LynEnv *e, const char *project_dir) {
     } else if (!e->is_prod) {
         /* Development without a key: a random one, kept in the project's cache folder so that a
          * restart doesn't sign everybody out. Only this account can read it. */
-        char kp[1200] = "";
+        char kp[4200] = "";
         if (project_dir && *project_dir) {
-            snprintf(kp, sizeof(kp), "%s/.lyn-cache/dev-key", project_dir);
+            if (cache_dir) snprintf(kp, sizeof(kp), "%s/dev-key", cache_dir);
+            else snprintf(kp, sizeof(kp), "%s/.lyn-cache/dev-key", project_dir);
             char *k = lyn_read_file_alloc(kp, NULL);
             if (k && strlen(k) == 64) e->app_key = k; else free(k);
         }
@@ -551,9 +554,27 @@ void lyn_perms_free(LynPermissions *p) {
     free(p);
 }
 
+/* A column that came with a later version, for a table that is there already */
+static void add_column(LynDb *db, const char *table, const char *column, const char *type) {
+    char sql[200];
+    snprintf(sql, sizeof(sql), "SELECT name FROM pragma_table_info('%s') WHERE name = '%s'", table, column);
+    LynVal *there = lyn_db_query_one(db, sql, NULL);
+    if (!there) {
+        snprintf(sql, sizeof(sql), "ALTER TABLE %s ADD COLUMN %s %s", table, column, type);
+        lyn_db_exec(db, sql, NULL);
+    }
+    lyn_free(there);
+}
+
 bool lyn_perms_ensure_schema(LynPermissions *p) {
     if (!p || !p->db) return true;
-    return lyn_db_exec_script(p->db, RBAC_SCHEMA_SQL);
+    bool ok = lyn_db_exec_script(p->db, RBAC_SCHEMA_SQL);
+    if (ok) { /* what the Access Control tab calls a role or permission, and which ones it made */
+        add_column(p->db, "lyn_roles", "label", "TEXT DEFAULT ''");
+        add_column(p->db, "lyn_permissions", "label", "TEXT DEFAULT ''");
+        add_column(p->db, "lyn_permissions", "custom", "INTEGER DEFAULT 0");
+    }
+    return ok;
 }
 
 static void rbac_audit(LynPermissions *p, const char *action, const char *target, const char *detail) {
@@ -598,7 +619,8 @@ bool lyn_perms_define_role(LynPermissions *p, const char *role, const char *desc
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_str(role));
         lyn_arr_push(a, lyn_str(desc ? desc : ""));
-        lyn_db_exec(p->db, "INSERT OR REPLACE INTO lyn_roles (name, description) VALUES (?, ?)", a);
+        /* (not INSERT OR REPLACE: the row, and with it the role's number, stays) */
+        lyn_db_exec(p->db, "INSERT INTO lyn_roles (name, description) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET description = excluded.description", a);
         lyn_free(a);
     } else {
         LynVal *r = lyn_obj_get(p->roles, role);
@@ -623,7 +645,8 @@ bool lyn_perms_define_perm(LynPermissions *p, const char *perm, const char *grou
         lyn_free(ga);
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_str(perm)); lyn_arr_push(a, lyn_str(g)); lyn_arr_push(a, lyn_str(desc ? desc : ""));
-        lyn_db_exec(p->db, "INSERT OR REPLACE INTO lyn_permissions (name, group_name, description) VALUES (?, ?, ?)", a);
+        lyn_db_exec(p->db, "INSERT INTO lyn_permissions (name, group_name, description) VALUES (?, ?, ?) "
+                           "ON CONFLICT(name) DO UPDATE SET group_name = excluded.group_name, description = excluded.description", a);
         lyn_free(a);
     } else {
         LynVal *o = lyn_obj();

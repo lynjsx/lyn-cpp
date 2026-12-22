@@ -141,7 +141,7 @@ int main(void) {
     req = mk_req("GET", "/_lyn/admin");
     lyn_http_resp_init(&resp);
     lyn_http_handle(app, req, &resp);
-    CHECK(resp.status == 200 && strstr(resp.body, "Lyn Admin Console") != NULL, "Admin Console HTML loads");
+    CHECK(resp.status == 200 && strstr(resp.body, "Application Admin Console</title>") != NULL, "Admin Console HTML loads");
     lyn_http_resp_free(&resp); lyn_free(req);
 
     lyn_app_free(app);

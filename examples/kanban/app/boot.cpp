@@ -326,7 +326,7 @@ void lyn_app_bootstrap(lyn::App& app) {
     defineRoles();
     for (const char* channel : {"projects", "columns", "sprints", "tasks", "users", "task_comments", "task_attachments", "activities", "job:*"})
         lyn::Live::allow(channel, "auth");
-    mailLog = app.folder() + "/data/mail.log";
+    mailLog = app.folder() + "/.lyn-cache/mail.log";
 }
 
 /* ================= Small things ================= */

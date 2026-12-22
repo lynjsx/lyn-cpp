@@ -5,8 +5,10 @@
 #include "lyn_crypto.h"
 #include "lyn_runtime.h"
 #include "lyn_runtime_files.h"
+#include "lyn_devtools.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,7 +99,11 @@ void lyn_req_init(LynReqCtx *rc, LynApp *app, LynVal *req_obj) {
         rc->user = lyn_clone(su);
         refresh_user(rc);
     }
+    /* One click in the Admin Console signed it in, without a password: only here, and until there is a password */
+    if (lyn_session_get(&rc->session, "_lyn_admin_quick") && !lyn_quick_sign_in(app, rc->req)) lyn_req_logout(rc);
 }
+
+static void password_mark(const LynVal *row, char out[17]);
 
 static LynVal *user_row(LynReqCtx *rc, const LynVal *id) {
     LynVal *cfg = rc->app && rc->app->config ? lyn_obj_get(rc->app->config, "auth") : NULL;
@@ -116,6 +122,20 @@ static LynVal *user_row(LynReqCtx *rc, const LynVal *id) {
 static bool has_user_table(const LynReqCtx *rc) {
     LynVal *cfg = rc->app && rc->app->config ? lyn_obj_get(rc->app->config, "auth") : NULL;
     return *lyn_obj_get_str(cfg, "table", "") != '\0';
+}
+
+LynVal *lyn_account_row(LynApp *app, const LynVal *id, char mark[17]) {
+    char table[97], sql[256];
+    if (mark) mark[0] = '\0';
+    if (!id || !lyn_app_accounts_table(app, table)) return NULL;
+    const char *col = lyn_obj_get_str(lyn_obj_get(app->config, "auth"), "id", "id");
+    snprintf(sql, sizeof(sql), "SELECT * FROM \"%s\" WHERE \"%s\" = ?", table, col);
+    LynVal *p = lyn_arr();
+    lyn_arr_push(p, lyn_clone(id));
+    LynVal *row = lyn_db_query_one(app->db, sql, p);
+    lyn_free(p);
+    if (row && mark) password_mark(row, mark);
+    return row;
 }
 
 static void password_mark(const LynVal *row, char out[17]) {
@@ -154,6 +174,8 @@ bool lyn_req_login(LynReqCtx *rc, const LynVal *user) {
     LynVal *u = lyn_clone(user);
     lyn_db_drop_secrets(u);
     lyn_session_regenerate(&rc->session);
+    lyn_session_del(&rc->session, "_lyn_admin_pwm"); /* the Admin Console asks again */
+    lyn_session_del(&rc->session, "_lyn_admin_quick");
     if (has_user_table(rc)) {
         LynVal *row = user_row(rc, id);
         if (!row) { lyn_free(u); return false; }
@@ -171,6 +193,8 @@ bool lyn_req_login(LynReqCtx *rc, const LynVal *user) {
 void lyn_req_logout(LynReqCtx *rc) {
     lyn_session_del(&rc->session, "_user");
     lyn_session_del(&rc->session, "_pwm");
+    lyn_session_del(&rc->session, "_lyn_admin_pwm");
+    lyn_session_del(&rc->session, "_lyn_admin_quick");
     lyn_session_regenerate(&rc->session);
     lyn_free(rc->user);
     rc->user = NULL;
@@ -252,6 +276,8 @@ void lyn_req_free(LynReqCtx *rc) {
     lyn_ctx_free(&rc->ctx);
     lyn_free(rc->user);
     lyn_free(rc->used_comps);
+    lyn_free(rc->route_info);
+    lyn_free(rc->err_fields);
     memset(rc, 0, sizeof(*rc));
 }
 
@@ -259,10 +285,18 @@ void lyn_req_free(LynReqCtx *rc) {
  * Functions, Endpoints, Jobs, Components & HTML Document
  * ========================================================================= */
 
+static void no_error(LynReqCtx *rc) {
+    rc->err_status = 0;
+    rc->err_msg[0] = '\0';
+    lyn_free(rc->err_fields);
+    rc->err_fields = NULL;
+}
+
 static bool check_param_type(const LynVal *p, const LynVal *v) {
     const char *t = lyn_obj_get_str(p, "type", "any");
     if (strcmp(t, "any") == 0) return true;
     if (!v) return lyn_obj_get_bool(p, "optional", false); /* it has a default */
+    if (v->type == LYN_NULL && lyn_obj_get_bool(p, "nullable", false)) return true; /* std::optional */
     if (strcmp(t, "float") == 0)  return v->type == LYN_INT || v->type == LYN_DOUBLE;
     if (strcmp(t, "string") == 0) return v->type == LYN_STR;
     if (strcmp(t, "bool") == 0)   return v->type == LYN_BOOL;
@@ -276,8 +310,10 @@ static bool check_param_type(const LynVal *p, const LynVal *v) {
 static LynVal *lyn_call_args(const LynVal *params, const LynVal *named) {
     LynVal *out = lyn_arr();
     for (size_t i = 0; i < lyn_arr_len(params); i++) {
-        const LynVal *v = lyn_obj_get(named, lyn_obj_get_str(lyn_arr_get(params, i), "name", ""));
+        const LynVal *p = lyn_arr_get(params, i), *v = lyn_obj_get(named, lyn_obj_get_str(p, "name", ""));
+        /* NULL in the list: not sent, and the function has a value of its own for it (int days = 30) */
         lyn_arr_push(out, v ? lyn_clone(v) : lyn_null());
+        if (!v && lyn_obj_get_bool(p, "optional", false)) { lyn_free(out->u.a.items[i]); out->u.a.items[i] = NULL; }
     }
     return out;
 }
@@ -303,18 +339,6 @@ LynVal *lyn_call_function(LynReqCtx *rc, const char *fn_name, const LynVal *args
     }
 
     LynVal *meta = lyn_obj_get(rc->app->functions, real_name);
-    if (!meta && from == LYN_CALL_ADMIN) {
-        /* Admin may also invoke an endpoint by name */
-        for (size_t i = 0; i < lyn_arr_len(rc->app->endpoints); i++) {
-            LynVal *ep = lyn_arr_get(rc->app->endpoints, i);
-            const char *path = lyn_obj_get_str(ep, "path", "");
-            bool shown = lyn_obj_has(lyn_obj_get(ep, "annotations"), "Admin") ||
-                         strncmp(path, "/api/admin/", 11) == 0 || strncmp(path, "/admin/", 7) == 0;
-            if (shown && strcmp(lyn_obj_get_str(ep, "fn", ""), real_name) == 0) {
-                return lyn_eval_endpoint(rc, ep, http_status_out, err_buf, err_cap);
-            }
-        }
-    }
     if (!meta) {
         if (http_status_out) *http_status_out = 404;
         snprintf(err_buf, err_cap, "Unknown function");
@@ -325,24 +349,12 @@ LynVal *lyn_call_function(LynReqCtx *rc, const char *fn_name, const LynVal *args
     if (from == LYN_CALL_BROWSER) {
         int st = lyn_guard(rc, anns, real_name, err_buf, err_cap);
         if (st) { if (http_status_out) *http_status_out = st; return NULL; }
-    } else if (from == LYN_CALL_ADMIN) {
-        if (!lyn_obj_has(anns, "Admin")) {
-            if (http_status_out) *http_status_out = 404;
-            snprintf(err_buf, err_cap, "Unknown function");
-            return NULL;
-        }
-        /* An administrator may call them all. Who is in the console with the permission admin.access needs what is asked for. */
-        const char *role = lyn_obj_get_str(rc->user, "role", "");
-        if (rc->user && strcmp(role, "admin") != 0 && strcmp(role, "superadmin") != 0) {
-            int st = lyn_guard(rc, anns, real_name, err_buf, err_cap);
-            if (st) { if (http_status_out) *http_status_out = st; return NULL; }
-        }
     }
 
     /* H-24: the browser sends what the parameters of the C function take */
     LynVal *params = lyn_obj_get(meta, "params");
     LynVal *by_name = NULL;
-    if (from == LYN_CALL_ADMIN && args && args->type == LYN_OBJ) { /* the form of the console: {"name": value} */
+    if (from != LYN_CALL_SERVER && args && args->type == LYN_OBJ && !lyn_obj_get_bool(meta, "takesAll", false)) { /* a form of the console: {"name": value} */
         args = by_name = lyn_call_args(params, args);
         LynReqCtx *now = lyn_cur_rc();
         lyn_set_cur_rc(rc);
@@ -376,8 +388,7 @@ LynVal *lyn_call_function(LynReqCtx *rc, const char *fn_name, const LynVal *args
     }
 
     LynReqCtx *prev = lyn_cur_rc();
-    rc->err_status = 0;
-    rc->err_msg[0] = '\0';
+    no_error(rc);
     lyn_set_cur_rc(rc);
     LynVal *empty_args = args ? NULL : lyn_arr();
     LynVal *res = fn(rc, args ? args : empty_args);
@@ -419,7 +430,7 @@ LynVal *lyn_eval_endpoint(LynReqCtx *rc, const LynVal *ep_ast, int *status, char
             return NULL;
         }
         LynReqCtx *prev = lyn_cur_rc();
-        rc->err_status = 0; rc->err_msg[0] = '\0';
+        no_error(rc);
         lyn_set_cur_rc(rc);
         LynVal *a = lyn_arr();
         LynVal *res = rfn(rc, a);
@@ -430,7 +441,7 @@ LynVal *lyn_eval_endpoint(LynReqCtx *rc, const LynVal *ep_ast, int *status, char
     }
 
     LynReqCtx *prev = lyn_cur_rc();
-    rc->err_status = 0; rc->err_msg[0] = '\0';
+    no_error(rc);
     lyn_set_cur_rc(rc);
     LynVal *res = fn(rc);
     lyn_set_cur_rc(prev);
@@ -452,7 +463,7 @@ LynVal *lyn_run_job(LynReqCtx *rc, const LynVal *job, char *err, size_t cap) {
         return NULL;
     }
     LynReqCtx *prev = lyn_cur_rc();
-    rc->err_status = 0; rc->err_msg[0] = '\0';
+    no_error(rc);
     lyn_set_cur_rc(rc);
     LynVal *res = fn(rc, lyn_obj_get(job, "payload"), lyn_obj_get_int(job, "id", 0), lyn_obj_get_str(job, "lease", ""));
     lyn_set_cur_rc(prev);
@@ -500,9 +511,8 @@ char *lyn_render_page(LynReqCtx *rc, const char *comp_name, const LynVal *props,
 
 char *lyn_app_css_version(const LynApp *app) {
     if (!app || !app->root_dir) return lyn_strdup("0");
-    char pub[512];
-    const char *pdir = app->config ? lyn_obj_get_str(app->config, "public", "public") : "public";
-    snprintf(pub, sizeof(pub), "%s/%s/style.css", app->root_dir, pdir);
+    char pub[PATH_MAX + 16];
+    snprintf(pub, sizeof(pub), "%s/style.css", app->paths ? app->paths->public_dir : app->root_dir);
     struct stat st;
     if (stat(pub, &st) == 0) {
         char buf[64];
@@ -513,10 +523,19 @@ char *lyn_app_css_version(const LynApp *app) {
 }
 
 bool lyn_app_is_spa(const LynApp *app) {
-    return app && app->config && strcmp(lyn_obj_get_str(app->config, "navigation", ""), "spa") == 0;
+    return app && app->paths && strcmp(app->paths->navigation, "spa") == 0;
 }
 
-static void script_tag(LynBuf *b, const char *file) {
+static void script_tag(const LynReqCtx *rc, LynBuf *b, const char *file) {
+    const LynRuntimeFile *f = rc->inline_js ? lyn_runtime_file(file) : NULL;
+    if (f) {
+        lynbuf_puts(b, "\n<script data-lyn-runtime>\n");
+        const char *p = (const char *)f->data, *end = p + f->len, *hit;
+        while (p < end && (hit = strstr(p, "</script"))) { lynbuf_append(b, p, (size_t)(hit - p)); lynbuf_puts(b, "<\\/script"); p = hit + 8; }
+        if (p < end) lynbuf_append(b, p, (size_t)(end - p));
+        lynbuf_puts(b, "\n</script>");
+        return;
+    }
     lynbuf_appendf(b, "\n<script src=\"/_lyn/assets/%s?v=%s\" data-lyn-runtime></script>", file, lyn_runtime_version());
 }
 
@@ -555,15 +574,15 @@ char *lyn_render_document(LynReqCtx *rc, const char *body_html) {
     lynbuf_puts(&b, body);
 
     /* A page without interactive parts gets no JavaScript; others get the files they use */
-    if (rc->needs_lyn || rc->dev || spa) script_tag(&b, "lyn.js");
+    if (rc->needs_lyn || rc->dev || spa) script_tag(rc, &b, "lyn.js");
     /* with "spa" the next page comes without its files, so here are all of them */
-    if (rc->needs_blocks || spa)  script_tag(&b, "blocks.js");
-    if (rc->needs_context || spa) script_tag(&b, "context.js");
-    if (rc->needs_server || spa)  script_tag(&b, "server.js");
-    if (rc->needs_live || spa)    script_tag(&b, "live.js");
-    if (rc->dev || spa) script_tag(&b, "nav.js");
-    if (rc->dev) script_tag(&b, "hmr.js");
-    if (rc->needs_lyn || spa) script_tag(&b, "c.js");
+    if (rc->needs_blocks || spa)  script_tag(rc, &b, "blocks.js");
+    if (rc->needs_context || spa) script_tag(rc, &b, "context.js");
+    if (rc->needs_server || spa)  script_tag(rc, &b, "server.js");
+    if (rc->needs_live || spa)    script_tag(rc, &b, "live.js");
+    if (rc->dev || spa) script_tag(rc, &b, "nav.js");
+    if (rc->dev) script_tag(rc, &b, "hmr.js");
+    if (rc->needs_lyn || spa) script_tag(rc, &b, "c.js");
     if (rc->needs_lyn) {
         lynbuf_puts(&b, "\n<script data-lyn-components>\n");
         for (size_t i = 0; i < rc->used_comps->u.o.len; i++) lynbuf_puts(&b, lyn_as_str(rc->used_comps->u.o.entries[i].val, ""));

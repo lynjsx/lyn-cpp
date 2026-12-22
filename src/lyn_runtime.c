@@ -139,6 +139,90 @@ void        lyn_throw(int status, const char *msg) {
     snprintf(g_cur_rc->err_msg, sizeof(g_cur_rc->err_msg), "%s", msg ? msg : "Error");
 }
 
+/* checked: what lyn_validate gave, or {field: "message"} or {field: ["message"]} */
+void        lyn_throw_invalid(const LynVal *checked) {
+    if (!g_cur_rc) return;
+    const LynVal *e = lyn_obj_get(checked, "errors");
+    if (!e || e->type != LYN_OBJ) e = checked;
+    LynVal *fields = lyn_obj();
+    const char *first = NULL;
+    for (size_t i = 0; e && e->type == LYN_OBJ && i < e->u.o.len; i++) {
+        const LynVal *v = e->u.o.entries[i].val;
+        LynVal *list = v->type == LYN_ARR ? lyn_clone(v) : lyn_arr();
+        if (v->type != LYN_ARR) lyn_arr_push(list, lyn_clone(v));
+        lyn_obj_set(fields, e->u.o.entries[i].key, list);
+    }
+    if (fields->u.o.len) first = lyn_as_str(lyn_arr_get(fields->u.o.entries[0].val, 0), NULL);
+    char msg[300];
+    snprintf(msg, sizeof(msg), "%s%s%s", first ? fields->u.o.entries[0].key : "", first ? ": " : "", first ? first : "The values are not valid");
+    lyn_throw(422, msg);
+    lyn_free(g_cur_rc->err_fields);
+    g_cur_rc->err_fields = fields;
+}
+
+/* The tabs of the Admin Console: their order, icon and the line below the name */
+void        admin_group(const char *name, const char *icon, int order, const char *description) {
+    if (!g_cur_rc || !g_cur_rc->app || !name || !*name) return;
+    LynVal *g = lyn_obj();
+    lyn_obj_set_str(g, "name", name);
+    lyn_obj_set_str(g, "icon", icon ? icon : "");
+    lyn_obj_set_int(g, "order", order);
+    lyn_obj_set_str(g, "description", description ? description : "");
+    char slug[128];
+    lyn_admin_slug(name, slug, sizeof(slug));
+    lyn_obj_set(g_cur_rc->app->admin_groups, slug, g);
+}
+
+/* "tag, limit:int, dry_run:bool" -> [{name, type}] */
+static LynVal *own_params(const char *text) {
+    LynVal *out = lyn_arr();
+    for (const char *p = text ? text : ""; *p;) {
+        size_t n = strcspn(p, ",");
+        char one[128], name[80] = "", type[24] = "string";
+        snprintf(one, sizeof(one), "%.*s", (int)(n < 127 ? n : 127), p);
+        if (sscanf(one, " %79[A-Za-z0-9_] : %23[a-z0-9_]", name, type) >= 1) {
+            LynVal *o = lyn_obj();
+            bool i = strcmp(type, "int") == 0 || strcmp(type, "int64_t") == 0, d = strcmp(type, "float") == 0 || strcmp(type, "double") == 0;
+            lyn_obj_set_str(o, "name", name);
+            lyn_obj_set_str(o, "type", i ? "int" : d ? "float" : strcmp(type, "bool") == 0 ? "bool" : strcmp(type, "list") == 0 || strcmp(type, "json") == 0 ? "any" : "string");
+            if (i) lyn_obj_set_int(o, "bits", 64);
+            lyn_arr_push(out, o);
+        }
+        p += p[n] ? n + 1 : n;
+    }
+    return out;
+}
+
+/* A function of plain C++ in the Admin Console, for app/boot.cpp. The browser never reaches it any other way. */
+void        admin_register(LynAdminItem item) {
+    LynApp *app = g_cur_rc ? g_cur_rc->app : NULL;
+    if (!app || !item.id || !*item.id || (!item.run && !item.run_with)) { if (item.drop) item.drop(item.with); return; }
+    LynVal *o = lyn_obj(), *fields = item.fields ? lyn_json_parse(item.fields, NULL, 0) : NULL;
+    if (item.fields && (!fields || fields->type != LYN_OBJ)) {
+        fprintf(stderr, "[lyn] admin_register(\"%s\"): .fields isn't a JSON object, so it is left out\n", item.id);
+        lyn_free(fields);
+        fields = NULL;
+    }
+    const char *const T[][2] = {{"id", item.id}, {"title", item.title}, {"description", item.description}, {"group", item.group}, {"type", item.type},
+                                {"icon", item.icon}, {"columns", item.columns}, {"ability", item.ability}, {"confirm", item.confirm}, {"submitLabel", item.submit_label}};
+    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) if (T[i][1] && *T[i][1]) lyn_obj_set_str(o, T[i][0], T[i][1]);
+    if (item.order) lyn_obj_set_int(o, "order", item.order);
+    if (item.danger) lyn_obj_set_bool(o, "danger", true);
+    if (fields) lyn_obj_set(o, "fields", fields);
+    lyn_obj_set(o, "params", own_params(item.params));
+    size_t n = lyn_arr_len(app->admin_own);
+    for (size_t i = 0; i < n; i++) if (strcmp(lyn_obj_get_str(lyn_arr_get(app->admin_own, i), "id", ""), item.id) == 0) { /* the last one wins */
+        lyn_free(app->admin_own->u.a.items[i]);
+        app->admin_own->u.a.items[i] = o;
+        if (app->admin_runs[i].drop) app->admin_runs[i].drop(app->admin_runs[i].with);
+        app->admin_runs[i] = (LynAdminCall){item.run, item.run_with, item.with, item.drop};
+        return;
+    }
+    app->admin_runs = (LynAdminCall *)realloc(app->admin_runs, (n + 1) * sizeof(LynAdminCall));
+    app->admin_runs[n] = (LynAdminCall){item.run, item.run_with, item.with, item.drop};
+    lyn_arr_push(app->admin_own, o);
+}
+
 LynVal *db_query(const char *sql, const LynVal *params) {
     if (!g_cur_rc || !g_cur_rc->app || !g_cur_rc->app->db) return lyn_p(lyn_arr());
     return lyn_p(lyn_db_query(g_cur_rc->app->db, sql, params));

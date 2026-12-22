@@ -208,6 +208,7 @@ struct Cx {
     void err(size_t pos, const char *code, const std::string &msg) { src.error(pos, code, "%s", msg.c_str()); failed = true; }
     void err(const Cant &x) { err(x.at, x.code.c_str(), x.msg); }
     void out(const std::string &s) { *c += s; }
+    void called_from(Decl *f) { f->called = true; if (decl) f->callers.insert(decl->qname); }   /* browser code of this component calls f */
     std::string newtmp() { return "__t" + std::to_string(++tmp); }
     std::string line(size_t pos) { return "\n#line " + std::to_string(src.line(pos)) + "\n"; }
 

@@ -1,0 +1,413 @@
+// What Lyn Studio, the Admin Console and lyn.json do with what nobody expects: requests that come through a tunnel, bodies
+// of the wrong kind, tables with odd names, an app without anything, GitHub answering junk.   node tests/test_edge_cases.mjs
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import { networkInterfaces } from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { LYNC, PORT, ROOT, TMP, app, ask, check, done, hub, page, rpc, run, same, serve, shape, sleep } from './lib.mjs';
+
+const H = '#include "lyn.h"\n';
+const INDEX = H + page('Index', '    return <main><h1>Home</h1></main>;');
+const S = '/_lyn/studio/api/', A = '/_lyn/admin/api/';
+const XS = { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' }, XA = { 'X-Lyn-Admin': '1', 'Content-Type': 'application/json' };
+let s;
+const get = (action, headers = {}) => ask(s, S + action, { headers });
+const raw = (action, body, headers = {}) => ask(s, S + action, { method: 'POST', headers: { ...XS, ...headers }, body });
+const post = (action, body = {}, headers) => raw(action, JSON.stringify(body), headers);
+const admin = (action, body, headers = {}) => ask(s, A + action, { method: body === undefined ? 'GET' : 'POST', headers: { ...XA, ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+const cookie = c => ({ Cookie: c });
+const settle = async (url, status = 200) => { for (let i = 0; i < 400; i++) { try { if ((await ask(s, url)).status === status) return true; } catch { /* starting again */ } await sleep(100); } return false; };
+const sql = (dir, q) => run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// An app with accounts, and tables whose names SQL needs in quotes
+// ---------------------------------------------------------------------------------------------------------------------
+const files = {
+  'app/boot.c': `${H}
+void lyn_app_bootstrap(LynApp *app) {
+    (void)app;
+    db_exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT, password_hash TEXT)", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS \\"order-items\\" (id INTEGER PRIMARY KEY, name TEXT, \\"unit price\\" REAL)", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS \\"we\\"\\"ird tab\\" (a TEXT)", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS \\"\\xc3\\xbcn\\xc3\\xaf\\xf0\\x9f\\x8d\\xb5\\" (a TEXT)", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS \\"order\\" (id INTEGER PRIMARY KEY, \\"group\\" TEXT, count INTEGER)", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS \\"</script><b>\\" (a TEXT)", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS product (id INTEGER PRIMARY KEY, title TEXT)", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS Categories (id INTEGER PRIMARY KEY, title TEXT)", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS codes (id TEXT, label TEXT)", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS countries (code TEXT PRIMARY KEY, name TEXT) WITHOUT ROWID", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS seats (hall TEXT, seat INTEGER, PRIMARY KEY (hall, seat)) WITHOUT ROWID", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS odd (big INTEGER, bytes BLOB, text TEXT, api_token TEXT, blank TEXT)", NULL);
+    db_exec("CREATE TABLE IF NOT EXISTS empty_one (a TEXT)", NULL);
+    if (db_query_one("SELECT 1 AS n FROM users", NULL)) return;
+    db_exec("INSERT INTO users VALUES (1,'Ada','ada@example.com','admin',?), (2,'Mia','mia@example.com','member','')", lyn_arr1(lyn_str(auth_hash("the right one"))));
+    db_exec("INSERT INTO users VALUES (3,'Zoe','zoe@example.com','member',?)", lyn_arr1(lyn_str(auth_hash("the right one"))));
+    db_exec("INSERT INTO \\"order-items\\" VALUES (1,'Mug',2.5)", NULL);
+    db_exec("INSERT INTO \\"we\\"\\"ird tab\\" VALUES ('</script><script>alert(1)</script>')", NULL);
+    db_exec("INSERT INTO \\"order\\" VALUES (1,'one',5)", NULL);
+    db_exec("INSERT INTO codes VALUES ('x1','First'), ('x1','Second')", NULL);
+    db_exec("INSERT INTO countries VALUES ('NL','Netherlands'), ('PH','Philippines')", NULL);
+    db_exec("INSERT INTO odd VALUES (9007199254740993, x'ff00fe', CAST(x'c328' AS TEXT), 'sk-token', NULL)", NULL);
+    db_exec("INSERT INTO odd VALUES (-9007199254740991, x'" "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00ff" "', 'line one\\nline two \\xe2\\x98\\x95', NULL, NULL)", NULL);
+    queue_push("fail", lyn_json("{\\"to\\": \\"Ben\\"}"), 0, NULL);
+    queue_push("fail", lyn_json("{\\"to\\": \\"Ann\\"}"), 0, NULL);
+}
+`,
+  'ui/pages/index.lync': INDEX,
+  'ui/jobs.lync': `${H}// @Job("fail")\nLynVal *fail(void) { lyn_throw(500, "No ink"); return NULL; }\n// @Admin(title="Rows", type="form")\nLynVal *rows(const char *name) { return lyn_str(name); }\n`,
+  '.env': 'APP_KEY=' + 'k'.repeat(40) + '\r\nCRLF_VALUE=windows\r\nAPI_TOKEN="a \'quoted\' </script> \u2615 value"\r\nEMPTY=\r\n',
+};
+const github = hub('edge'), OFFLINE = { ...github.env, LYN_JOBS: 'off' }; // no test asks GitHub
+
+const dir = app('edge', files, { auth: { table: 'users' } });
+fs.writeFileSync(path.join(dir, 'lyn.json'), fs.readFileSync(path.join(dir, 'lyn.json'), 'utf8').replaceAll(',', ',\r\n'));
+s = await serve(dir, PORT, { env: { ...OFFLINE, LYN_ADMIN_HOSTS: 'tunnel.test', LYN_STUDIO_HOSTS: 'tunnel.test', ONLY_IN_THE_SHELL: 'yes' } });
+try {
+  // Whatever a proxy or a tunnel adds, the request comes from somewhere else
+  const FORWARDED = ['X-Forwarded-For', 'X-Forwarded-Host', 'Forwarded', 'Via', 'X-Real-IP', 'CF-Connecting-IP', 'True-Client-IP', 'X-Client-IP', 'X-Cluster-Client-IP', 'Fly-Client-IP', 'X-Forwarded-Proto', 'X_Forwarded_For', 'x.forwarded.for', 'x_real_ip'];
+  for (const h of FORWARDED) {
+    const from = { [h]: '9.9.9.9' };
+    same([(await ask(s, '/_lyn/studio', { headers: from })).status, (await get('overview', from)).status, (await post('env/reveal', { key: 'API_TOKEN' }, from)).status, (await ask(s, '/_lyn/admin/login', { headers: from })).status, (await admin('dev-login', { id: 1 }, from)).status],
+      [403, 403, 403, 403, 403], `${h}: neither Studio nor the console`);
+  }
+
+  /* The one click without a password: only asked for by a name of this computer */
+  const accounts = async headers => { const t = (await ask(s, '/_lyn/admin/login', { headers })).text; return t.includes('ada@example.com'); };
+  for (const Host of ['localhost', 'app.localhost:80', '127.0.0.1', '127.8.8.8', '[::1]:80']) same([await accounts({ Host }), (await admin('dev-login', { id: 1 }, { Host })).status], [true, 200], `one click at ${Host}`);
+  for (const Host of ['tunnel.test', '192.168.1.9', '[fe80::1]', '[::ffff:10.0.0.1]']) same([await accounts({ Host }), (await admin('dev-login', { id: 1 }, { Host })).status], [false, 403], `no one click at ${Host}, an allowed name or not`);
+  const tunnel = { Host: 'tunnel.test', Origin: 'https://tunnel.test', 'X-Forwarded-For': '9.9.9.9', 'X-Forwarded-Proto': 'https' };
+  same([(await admin('dev-login', { id: 1 }, tunnel)).status, (await admin('login', { email: 'ada@example.com', password: 'the right one' }, tunnel)).status, (await ask(s, '/_lyn/admin/login', { headers: tunnel })).status], [403, 403, 403], 'an attacker behind a tunnel whose name is allowed');
+  same((await admin('dev-login', { id: 1 }, { Host: 'evil.test', Origin: 'http://evil.test' })).status, 403, 'nor by DNS rebinding');
+  const bare = lines => new Promise(r => { let text = ''; const c = net.connect(PORT, '127.0.0.1', () => c.end(lines.join('\r\n') + '\r\n\r\n{"id":1}')); c.on('data', d => text += d); c.on('close', () => r(Number(text.split(' ')[1]))); c.on('error', () => r(0)); });
+  const LOGIN = ['POST /_lyn/admin/api/dev-login HTTP/1.0', 'X-Lyn-Admin: 1', 'Content-Type: application/json', 'Content-Length: 8'];
+  same([await bare(LOGIN), await bare([...LOGIN, 'Host:']), await bare([...LOGIN, 'Host: localhost'])], [403, 403, 200], 'nor for a request that names no host');
+  const OVERVIEW = ['GET /_lyn/studio/api/overview HTTP/1.1', 'Host: localhost', 'X-Lyn-Studio: 1', 'Connection: close'];
+  same([await bare(OVERVIEW), await bare([...OVERVIEW, ...Array.from({ length: 90 }, (_, i) => `A${i}: 1`), 'X-Forwarded-For: 9.9.9.9'])], [200, 403], 'one header of a proxy behind many others is enough');
+  for (const [what, more] of [['300 headers', [...Array.from({ length: 300 }, (_, i) => `A${i}: 1`), 'X-Forwarded-For: 9.9.9.9']], ['a blank after the name', ['X-Real-IP : 9.9.9.9']], ['a NUL in the name', ['X-Real\0-IP: 9.9.9.9']], ['a folded line', ['A: 1', ' X-Real-IP: 9.9.9.9']], ['a bare line feed', ['A: 1\nX-Real-IP: 9.9.9.9']], ['two hosts', ['Host: evil.test']]]) {
+    const code = await bare([...OVERVIEW, ...more]);
+    check(code >= 400, `a header can't be hidden by ${what}`, code);
+  }
+
+  /* ... and its session is good for nothing else than this computer */
+  const quick = (await admin('dev-login', { id: 1 })).cookie;
+  same([(await admin('schema', undefined, cookie(quick))).status, (await admin('schema', undefined, { ...cookie(quick), Host: 'tunnel.test' })).status], [200, 401], 'the session of one click ends when it comes by another name');
+  same((await admin('schema', undefined, cookie(quick))).status, 401, 'for good');
+  const signed = (await admin('login', { email: 'ada@example.com', password: 'the right one' })).cookie;
+  same((await admin('schema', undefined, { ...cookie(signed), Host: 'tunnel.test' })).status, 200, 'one with a password goes on');
+  for (const [what, c] of [['another signature', signed.replace(/.$/, x => (x === 'A' ? 'B' : 'A'))], ['nothing in it', signed.split('=')[0] + '='], ['junk', signed.split('=')[0] + '=%00%ff{}']]) same((await admin('schema', undefined, cookie(c))).status, 401, `a session with ${what}`);
+
+  /* ---------------- bodies ---------------- */
+  for (const [what, b] of [['a list', '[1]'], ['text', '"x"'], ['a number', '5'], ['null', 'null'], ['half of it', '{"key": '], ['no JSON', 'key=API_TOKEN'], ['NUL characters', '\0\0'], ['a second value', '{} {}'], ['100 levels', '['.repeat(100) + ']'.repeat(100)]])
+    for (const a of ['env/reveal', 'queue/work', 'cache/flush', 'ui/crud']) same([(await raw(a, b)).status, (await raw(a, b)).json], [400, { error: 'Send a JSON object' }], `${a} with ${what}`);
+  same([(await raw('env/reveal', 'key=API_TOKEN', { 'Content-Type': 'application/x-www-form-urlencoded' })).status, (await raw('env/reveal', '{"key":"API_TOKEN"}', { 'Content-Type': 'text/plain' })).status], [400, 200], 'JSON it is, whatever its type says');
+  same([(await raw('queue/work', '')).status, (await raw('cache/flush', '  ')).status], [200, 200], 'without a body it is {}');
+  same((await ask(s, A + 'invoke', { method: 'POST', headers: { ...XA, ...cookie(signed) }, body: '[]' })).json, { ok: false, error: 'Send a JSON object' }, 'the console too');
+  for (const [a, b, field] of [['env/reveal', { key: ['API_TOKEN'] }, 'key'], ['db/query', { sql: 5.5, allowWrite: 'yes' }, 'allowWrite'], ['db/query', { sql: 'DELETE FROM empty_one', allowWrite: 'yes' }, 'allowWrite'], ['db/query', { sql: 'DELETE FROM empty_one', allowWrite: 2 }, 'allowWrite'],
+    ['db/query', { sql: 'DELETE FROM empty_one', allowWrite: [1] }, 'allowWrite'], ['db/query', { sql: { a: 1 } }, 'sql'], ['db/query', { sql: 'SELECT 1\0; DELETE FROM users' }, 'sql'], ['queue/work', { maxJobs: 'all' }, 'maxJobs'], ['queue/work', { maxJobs: 0 }, 'maxJobs'], ['queue/work', { queue: 3.5, maxJobs: 1.5 }, 'maxJobs'],
+    ['queue/retry', { id: 1.5 }, 'id'], ['queue/retry', { id: 'one' }, 'id'], ['queue/retry', { id: -1 }, 'id'], ['queue/forget', { id: '1x' }, 'id'], ['queue/forget', { all: 'yes' }, 'all'], ['queue/forget', { id: '99999999999999999999' }, 'id'], ['cache/forget', { key: 7.5 }, 'key'],
+    ['impersonation/start', { id: { $gt: 0 } }, 'id'], ['impersonation/start', { id: true }, 'id'], ['ui/add', { name: 'Card', force: 'maybe' }, 'force'], ['ui/add', { name: [] }, 'name'], ['ui/crud', { model: {} }, 'model'], ['ui/crud', { model: 'X', auth: 'on' }, 'auth'], ['ui/export', { file: 'ui/pages/index.lync', author: {} }, 'author'],
+    ['ui/install', { bundle: { schema: 'lyn-ui/v1' } }, 'bundle'], ['ui/remote/install', { file: 'a.lync', commit: 7.5 }, 'commit'], ['ui/remote/install', { file: 'a.lync', commit: 'main' }, 'commit'], ['ui/remote/install', { file: 'a.lync', repo: ['x/y'] }, 'repo']]) {
+    const r = await post(a, b);
+    check(r.status === 422 && r.json?.error?.includes(`"${field}"`), `${a}: ${JSON.stringify(b)} names ${field}`, `${r.status} ${r.text}`);
+  }
+  same((await sql(dir, 'SELECT count(*) FROM users')).out.trim(), '3', 'and nothing of it ran');
+  for (const allowWrite of [true, 1, '1']) same((await post('db/query', { sql: 'DELETE FROM empty_one', allowWrite })).status, 200, `allowWrite: ${JSON.stringify(allowWrite)}`);
+  for (const allowWrite of [false, 0, '0', '', null]) same((await post('db/query', { sql: 'DELETE FROM empty_one', allowWrite })).status, 403, `allowWrite: ${JSON.stringify(allowWrite)}`);
+  const huge = await raw('db/query', JSON.stringify({ sql: 'SELECT 1', filler: 'x'.repeat(40 * 1024 * 1024) })).catch(e => ({ status: 413, why: e.code }));
+  same([huge.status, (await get('overview')).status], [413, 200], 'a body that is too large, and the server goes on');
+
+  /* ---------------- .env ---------------- */
+  same([(await post('env/reveal', { key: 'API_TOKEN' })).json, (await post('env/reveal', { key: 'CRLF_VALUE' })).json?.value], [{ key: 'API_TOKEN', value: 'a \'quoted\' </script> \u2615 value' }, 'windows'], 'a value with anything in it, from a file with CRLF');
+  for (const key of ['ONLY_IN_THE_SHELL', 'PATH', 'HOME', '', '__proto__', 'nope', 'API_TOKEN=']) same((await post('env/reveal', { key })).status, 404, `env/reveal: ${key || 'nothing'} isn't in .env`);
+
+  /* ---------------- tables of any name, values of any kind ---------------- */
+  const tables = (await get('db/tables')).json.tables, by = Object.fromEntries(tables.map(t => [t.name, t]));
+  for (const [t, rows, columns] of [['order-items', 1, ['id', 'name', 'unit price']], ['we"ird tab', 1, ['a']], ['\u00fcn\u00ef\u{1f375}', 0, ['a']], ['order', 1, ['id', 'group', 'count']], ['</script><b>', 0, ['a']]]) {
+    same([by[t]?.rows, by[t]?.columns.map(c => c.name)], [rows, columns], `db/tables: ${t}`);
+    const r = await get(`db/rows?table=${encodeURIComponent(t)}`);
+    same([r.status, r.json.total, r.json.items.length, r.json.columns?.map(c => c.name)], [200, rows, rows, columns], `db/rows: ${t}`);
+  }
+  for (const t of ['order-items"; DROP TABLE users; --', 'order-item', 'sqlite_master', 'main.users', 'users ', '\0', '']) same((await get(`db/rows?table=${encodeURIComponent(t)}`)).status, 404, `db/rows: no table ${JSON.stringify(t)}`);
+  const odd = (await get('db/rows?table=odd')).json;
+
+  same(odd.items[0], { big: '9007199254740993', bytes: 'binary, 3 bytes: 0xff00fe', text: 'binary, 2 bytes: 0xc328', api_token: '[hidden]', blank: null }, 'a number JavaScript would round, bytes, text that is no UTF-8, a token, NULL');
+  same([odd.items[1].big, odd.items[1].bytes, odd.items[1].text, odd.items[1].api_token], [-9007199254740991, 'binary, 34 bytes: 0x00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff...', 'line one\nline two \u2615', null], 'and what can be shown is');
+  same((await post('db/query', { sql: 'SELECT * FROM odd' })).json.rows, odd.items, 'the SQL Runner shows the same');
+  for (const [q, want] of [['page=0', 1], ['page=-3', 1], ['page=x', 1], ['page=9223372036854775807&perPage=100', 'large'], ['page=99999999999999999999', 1], ['page=1.5', 1], ['perPage=0', 1]]) {
+    const r = await get(`db/rows?table=users&${q}`);
+    check(r.status === 200 && (want === 'large' ? r.json.items.length === 0 && r.json.page > 1e6 : r.json.page === want && r.json.items.length === 3), `db/rows: ${q}`, r.text);
+  }
+  for (const [q, status] of [['SELECT 1; -- a comment', 200], ['SELECT 1 /* a */ ; /* b */ -- c', 200], ['/* a */ SELECT 1', 200], ['SELECT 1; /* a */ DELETE FROM users', 403], ['SELECT 1; -- a\nDELETE FROM users', 403], [';;', 403], ['\t\n DELETE FROM users', 403], ['WITH d AS (SELECT 1) INSERT INTO users (name) SELECT 1', 403],
+    ["SELECT load_extension('x')", 400], ["SELECT writefile('x', 'y')", 400], ['PRAGMA query_only = OFF', 403], ['SELECT * FROM pragma_table_info(\'users\')', 200], ["ATTACH DATABASE '/tmp/x' AS y", 403], ['DETACH main', 403], ['REINDEX', 403], ['ANALYZE', 403], ['SAVEPOINT a', 403], ['EXPLAIN DELETE FROM users', 403], ['EXPLAIN QUERY PLAN SELECT * FROM users', 200]])
+    same((await post('db/query', { sql: q })).status, status, `SQL Runner: ${q}`);
+  same((await sql(dir, 'SELECT count(*) FROM users')).out.trim(), '3', 'nothing was written');
+  same([(await post('db/query', { sql: 'SELECT * FROM nowhere' })).status, (await post('db/query', { sql: 'DELETE FROM empty_one', allowWrite: true })).status, (await rpc(s, 'nothing')).status !== 500], [400, 200, true], 'after a failed read the connection still writes');
+
+  /* ---------------- jobs ---------------- */
+  await post('db/query', { sql: 'UPDATE lyn_jobs SET max_attempts = 1, available_at = 0; UPDATE lyn_jobs SET id = 9007199254740993 WHERE id = 2', allowWrite: true });
+  same((await post('queue/work')).json?.stats?.failed, 2, 'two jobs fail');
+  const failed = (await get('queue')).json.failed;
+  same(failed.map(f => [f.id, f.payload]).sort(), [['9007199254740993', '{"to":"Ann"}'], [1, '{"to":"Ben"}']].sort(), 'an id JavaScript would round is text, and what the job got is text');
+  same([(await post('queue/retry', { id: 9007199254740992 })).status, (await post('queue/retry', { id: 77 })).json, (await post('queue/forget', { id: 77 })).status], [404, { error: 'There is no failed job 77: it was retried or removed already' }, 404], 'one that isn\'t there');
+  same([(await post('queue/retry', { id: '9007199254740993' })).json?.jobId, (await post('queue/retry', { id: '9007199254740993' })).status], ['9007199254740993', 404], 'the exact one, once');
+  const twice = await Promise.all([post('queue/forget', { id: 1 }), post('queue/forget', { id: 1 })]);
+  same(twice.map(r => r.status).sort(), [200, 404], 'the same again at the same time');
+
+  /* ---------------- impersonation, Access Control ---------------- */
+  const before = (await post('impersonation/start', { id: 2 })).cookie;
+  same([(await post('impersonation/start', { id: 99 }, cookie(before))).status, (await get('impersonation', cookie(before))).json.currentUser?.name], [404, 'Mia'], 'an unknown account changes nothing about who is signed in');
+  const click = (await admin('dev-login', { id: 1 })).cookie, as = (await post('impersonation/start', { email: 'MIA@example.com' }, cookie(click))).cookie;
+  same([(await get('impersonation', cookie(as))).json.currentUser?.name, (await get('impersonation', { ...cookie(as), Host: '192.168.1.9' })).json.currentUser], ['Mia', null], 'a session of one click stays one when it becomes another account');
+  const inspect = async id => { const r = await admin(`rbac/inspect?userId=${encodeURIComponent(id)}`, undefined, cookie(signed)); return [r.status, r.json?.ok]; };
+  same([await inspect(1), await inspect(999), await inspect('x\' OR 1=1 --')], [[200, true], [404, false], [404, false]], 'rbac/inspect: only an account that is there');
+  for (const [a, b, field] of [['rbac/roles', { name: ['x'] }, 'name'], ['rbac/roles', { name: 'A', permissions: 'teas.view' }, 'permissions'], ['rbac/roles', { name: 'A', permissions: [{}] }, 'permissions'], ['rbac/roles', { id: 'x', name: 'A' }, 'id'], ['rbac/roles', { id: 1.5, name: 'A' }, 'id'], ['rbac/groups', { name: 'A', roleIds: '1' }, 'roleIds'],
+    ['rbac/groups', { name: 'A', memberIds: {} }, 'memberIds'], ['rbac/permissions', { key: { a: 1 } }, 'key'], ['login', { email: ['ada@example.com'], password: 'x' }, 'email'], ['dev-login', { id: [1] }, 'id'], ['invoke', { id: ['x'] }, 'id'], ['invoke', { id: 'admin_rpc:rows', args: 'x' }, 'args']]) {
+    const r = await admin(a, b, a === 'login' || a === 'dev-login' ? {} : cookie(signed));
+    check(r.status === 422 && r.json?.ok === false && r.json.error.includes(`"${field}"`), `${a}: ${JSON.stringify(b)} names ${field}`, `${r.status} ${r.text}`);
+  }
+  await sql(dir, 'DELETE FROM users WHERE id = 1');
+  same((await admin('schema', undefined, cookie(signed))).status, 401, 'a deleted account is out at once');
+  await sql(dir, "INSERT INTO users VALUES (1, CAST(x'41c3' AS TEXT), 'ada@example.com', 'admin', '')");
+  const login = (await ask(s, '/_lyn/admin/login')).text, data = login.match(/const LOGIN = (.*);/)?.[1];
+  same(JSON.parse(data).devAccounts[0].name, 'A\ufffd', 'a name that is no UTF-8 doesn\'t empty the page\'s data');
+
+  /* ---------------- the profiler keeps no secret ---------------- */
+  await post('profiler/clear');
+  const SECRET = 'hush-hush-7';
+  await ask(s, `/?token=${SECRET}&q=tea`, { headers: { 'X-Api-Key': SECRET, 'X_Auth_Token': SECRET, 'Proxy-Authorization': `Basic ${SECRET}`, Referer: `http://localhost/login?password=${SECRET}`, Cookie: `a=${SECRET}` } });
+  for (const [body, type] of [[`{"fn":"unknown.fn","args":["${SECRET}"]}`, 'application/json'], [`[{"fn":"a","args":["${SECRET}"]},{"fn":"b","args":[{"password":"${SECRET}"}]}]`, 'application/json'], [`{"fn":"a","args":["${SECRET}"`, 'application/json'], [`password=${SECRET}`, 'text/plain'], [`<password>${SECRET}</password>`, 'application/xml']])
+    await ask(s, '/_lyn/rpc', { method: 'POST', body, headers: { 'Content-Type': type, 'X-Lyn-Rpc': '1' } });
+  const seen = await get('profiler');
+  same([seen.json.entries.length > 1, seen.text.includes(SECRET), seen.json.entries.some(e => e.uri.includes('q=tea'))], [true, false, true], 'in addresses, headers, arguments and bodies, whole or not');
+} finally { await s.stop(); }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// With a password in development: another site's name still doesn't reach the console, and no one gets in with one click
+// ---------------------------------------------------------------------------------------------------------------------
+s = await serve(dir, PORT, { env: { ...OFFLINE, LYN_ADMIN_HOSTS: 'tunnel.test' } });
+const oneClick = (await admin('dev-login', { id: 1 })).cookie;
+same((await admin('schema', undefined, cookie(oneClick))).status, 200, 'signed in with one click');
+await s.stop();
+s = await serve(dir, PORT, { env: { ...OFFLINE, LYN_ADMIN_HOSTS: 'tunnel.test', LYN_ADMIN_PASSWORD: 'the operator', LYN_ADMIN_EMAIL: 'boss@example.com', LYN_ADMIN_TOKEN: 't'.repeat(40) } });
+try {
+  same((await admin('schema', undefined, cookie(oneClick))).status, 401, 'that session ends when there is a password');
+  same([(await ask(s, '/_lyn/admin/login', { headers: { Host: 'evil.test' } })).status, (await admin('login', { email: 'boss@example.com', password: 'the operator' }, { Host: 'evil.test', Origin: 'http://evil.test' })).status], [403, 403], 'another name is refused, with the right password too');
+  same([(await admin('dev-login', { id: 1 })).status, (await admin('dev-login', { id: 1 }, { Host: 'tunnel.test', Origin: 'https://tunnel.test', 'X-Forwarded-For': '9.9.9.9' })).status, (await ask(s, '/_lyn/admin/login')).text.includes('ada@example.com')], [403, 403, false], 'no one click');
+  const tunnel = { Host: 'tunnel.test', Origin: 'https://tunnel.test', 'X-Forwarded-For': '9.9.9.9' }, r = await admin('login', { email: 'boss@example.com', password: 'the operator' }, tunnel);
+  same([r.status, (await admin('schema', undefined, { ...cookie(r.cookie), ...tunnel })).json?.mode?.startsWith('dev')], [200, false], 'at an allowed name the password works, and it isn\'t the developer\'s computer');
+  same([(await admin('schema', undefined, { Host: 'tunnel.test', 'X-Lyn-Admin-Token': 't'.repeat(40) })).status, (await admin('schema', undefined, { Host: 'evil.test', 'X-Lyn-Admin-Token': 't'.repeat(40) })).status], [200, 403], 'a script with the token, at the names that are allowed');
+  same((await ask(s, '/_lyn/studio', { headers: tunnel })).status, 403, 'Studio stays closed');
+} finally { await s.stop(); }
+
+/* The hash as docs/admin.md says to make it, in .env as it is */
+const HASH = (await sql(dir, 'SELECT password_hash FROM users WHERE id = 3')).out.trim();
+fs.appendFileSync(path.join(dir, '.env'), `LYN_ADMIN_PASSWORD_HASH=${HASH}\nLYN_ADMIN_USER=root\n`);
+s = await serve(dir, PORT, { env: OFFLINE });
+same([HASH.length > 40, (await admin('login', { username: 'root', password: 'the right one' })).status, (await admin('login', { username: 'root', password: HASH })).status], [true, 200, 401], 'LYN_ADMIN_PASSWORD_HASH in .env is what auth_hash gives');
+await s.stop();
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The generator: the table that is there, its own name, and an app that still builds
+// ---------------------------------------------------------------------------------------------------------------------
+const gen = app('edge-crud', { ...files, 'lib/taken.lync': `${H}// @Endpoint("GET", "/api/taken")\nLynVal *box_delete(void) { return NULL; }\n// @Public\nLynVal *boxes_delete(void) { return NULL; }\n`,
+  'web/index.lync': INDEX }, { auth: { table: 'users' }, sources: ['web', 'lib'], pages: 'web', migrations: 'changes', components: 'web/parts' });
+s = await serve(gen, PORT, { env: OFFLINE });
+try {
+  const crud = async (model, more = {}) => { const r = await post('ui/crud', { model, ...more }); return r.status === 200 ? [r.json.table, r.json.path, r.json.component, r.json.migration ?? null] : [r.status, r.json?.error]; };
+  same(await crud('Product'), ['product', 'web/product.lync', 'Product', null], 'the table of a model, named in the singular');
+  same(await crud('Category'), ['Categories', 'web/categories.lync', 'Categories', null], 'or with its plural, in any case');
+  same(await crud('order-items'), ['order-items', 'web/order_items.lync', 'OrderItems', null], 'a name with a dash');
+  same(await crud('ORDER'), ['order', 'web/order.lync', 'Order', null], 'a word of SQL');
+  same(await crud('codes'), ['codes', 'web/codes.lync', 'Codes', null], 'an id that is text and there twice');
+  same(await crud('countries', { virtual: true }), ['countries', 'web/countries.lync', 'Countries', null], 'a table without a rowid');
+  same((await crud('seats'))[0], 422, 'a key of two columns: told, not guessed');
+  same(await crud('we"ird tab'), ['we"ird tab', 'web/we_ird_tab.lync', 'WeIrdTab', null], 'quotes and blanks');
+  same(await crud('</script><b>'), ['</script><b>', 'web/script_b.lync', 'ScriptB', null], 'what would be code in a page');
+  same((await crud('\u00fcn\u00ef\u{1f375}')).slice(0, 2), ['\u00fcn\u00ef\u{1f375}', 'web/n.lync'], 'letters of another alphabet');
+  same(fs.existsSync(path.join(gen, 'changes')), false, 'no migration for a table that is there');
+  same((await crud('Box', { fields: 'label' }))[0], 409, 'a function of that name is somewhere else already');
+  const made = await crud('Entry', { fields: 'created_at:string, name:string, count:int' });
+  check(made[0] === 'entries' && /^changes\/\d{4}_\d\d_\d\d_\d{6}_create_entries\.sql$/.test(made[3]), 'a new table: its plural, in the project\'s own folders', made);
+  const again = await crud('Entry', { fields: 'name:string', force: true });
+  check(again[0] === 409 && again[1].includes('_create_entries') && fs.readdirSync(path.join(gen, 'changes')).length === 1, 'no second migration while the first one waits', again);
+  same([(await crud('Bad Name', { fields: 'a' }))[0], (await crud('X', { fields: 'Name, name' }))[0], (await crud('_lyn_migrations'))[0], (await crud('LYN_JOBS'))[0], (await crud('../x', { fields: 'a' }))[0]], [422, 422, 422, 422, 422], 'mistakes');
+  for (const f of fs.readdirSync(path.join(gen, 'web'))) check(/^[a-z_]+(\.lync)?$/.test(f), `a plain file name: ${f}`);
+  const built = await run(['check', gen]);
+  same([built.code, (await run(['build', gen])).code === 0 || built.code === 0], [0, true], `the app has no mistakes: ${built.out.slice(-600)}`);
+  check(await settle('/codes'), 'and it builds', s.log.slice(-2000));
+  same((await post('database/migrations/run')).json?.applied?.length, 1, 'the migration runs');
+  for (const url of ['/product', '/categories', '/order_items', '/order', '/codes', '/countries', '/we_ird_tab', '/script_b', '/n', '/entries']) same((await ask(s, url)).status, 200, `${url} works`);
+  same((await rpc(s, 'app.pages.order_create', ['</b>', 7])).json?.result?.rows?.map(r => [r.group, r.count]), [['</b>', 7], ['one', 5]], 'it adds to a table and column that are words of SQL');
+  const codes = (await rpc(s, 'app.pages.codes_create', ['x2', 'Third'])).json.result.rows;
+  same([codes.map(r => [r.row_id, r.id]), (await rpc(s, 'app.pages.codes_delete', [2, 1])).json.result.rows.map(r => r.label)], [[[3, 'x2'], [2, 'x1'], [1, 'x1']], ['Third', 'First']], 'Delete takes one row, also when two have the same id');
+  same((await rpc(s, 'app.pages.countries_delete', ['NL'])).json?.result?.rows?.map(r => r.code), ['PH'], 'a key that is text');
+  same((await ask(s, '/_lyn/studio/api/ui/export', { method: 'POST', headers: XS, body: '{"file":"web/order.lync"}' })).status, 200, 'its file can be exported');
+} finally { await s.stop(); }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Demos from a repository, and GitHub on a bad day
+// ---------------------------------------------------------------------------------------------------------------------
+const site = app('edge-hub', { 'ui/pages/index.lync': INDEX });
+const SHA = 'c'.repeat(40);
+const RAW = f => `https://raw.githubusercontent.com/a/b/${SHA}/${f}`, TIP = 'https://api.github.com/repos/a/b/commits/main';
+const DEMO = body => `${H}// @Use("x")\n${body}`;
+const world = {
+  [TIP]: [200, JSON.stringify({ sha: SHA })],
+  [RAW('Tag.lync')]: [200, `${H}LynNode Tag(LynVal *props) { LynVal *n = state(0); return <button onClick={() => { n = n + 1; }}>{props.label}{n}</button>; }\n`],
+  [RAW('Demo.lync')]: [200, DEMO('LynNode Demo(void) { return <div><Tag label="x" /></div>; }\n')],
+  [RAW('Files.lync')]: [200, DEMO(`LynNode Demo(void) {\n    const char *home = getenv("HOME"), *tmp = getenv("TMPDIR"), *key = getenv("AWS_SECRET");\n    FILE *f = fopen(lyn_fmt("%s/left", home), "w");\n    bool wrote = f != NULL;\n    if (f) { fputs("x", f); fclose(f); }\n    return <p data-home={home} data-tmp={tmp} data-key={key ? key : "none"} data-wrote={wrote ? "yes" : "no"}></p>;\n}\n`)],
+  [RAW('Endless.lync')]: [200, DEMO('LynNode Demo(void) {\n    volatile int go = 1;\n    while (go) { }\n    return <p></p>;\n}\n')],
+  [RAW('Big.lync')]: [200, DEMO('LynNode Demo(void) {\n    char *b = calloc(1, 6000001);\n    if (b) memset(b, 65, 6000000);\n    LynVal *t = lyn_str(b);\n    free(b);\n    return <p>{t}</p>;\n}\n')],
+};
+const tell = more => github.tell({ ...world, ...more });
+tell({});
+s = await serve(site, PORT, { env: { ...OFFLINE, AWS_SECRET: 'aws-hush' } });
+try {
+  const frame = { 'Sec-Fetch-Site': 'same-origin' }, demo = f => get(`ui/remote/demo?repo=a/b&file=Tag.lync&demo=${f}.lync`, frame);
+  const SAFE = { 'content-security-policy': "sandbox allow-scripts; frame-ancestors 'self'; form-action 'none'; base-uri 'none'", 'x-frame-options': 'SAMEORIGIN', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' };
+  const headers = r => Object.fromEntries(Object.keys(SAFE).map(k => [k, r.headers[k]]));
+  const good = await demo('Demo');
+  same([good.status, headers(good)], [200, SAFE], 'a demo gets an origin of its own');
+  const inline = [...good.text.matchAll(/<script(?![^>]*json)[^>]*>([^]*?)<\/script>/g)].map(m => m[1]);
+  check(!/<script[^>]* src=/.test(good.text) && !good.text.includes('/_lyn/hmr') && inline.length >= 2, 'which gets no files from this server: its scripts are in the page', good.text.slice(-300));
+  for (const t of inline) { let why = ''; try { new vm.Script(t); } catch (e) { why = String(e); } same(why, '', 'each of them whole'); }
+  for (const [what, r] of [['a missing file', await demo('Nope')], ['no parameters', await get('ui/remote/demo', frame)], ['no repository', await get('ui/remote/demo?repo=../x&file=a.lync&demo=b.lync', frame)]]) same([r.status >= 400, headers(r), r.headers['content-type']], [true, SAFE, 'text/plain; charset=utf-8'], `${what}: the frame shows why`);
+  const own = await demo('Files'), attr = k => own.text.match(new RegExp(`data-${k}="([^"]*)"`))?.[1];
+  check(own.status === 200 && attr('home').startsWith(path.join(site, '.lyn-cache/studio-demos/')) && attr('tmp') === attr('home'), 'a home and a temporary folder of its own', own.text.slice(0, 400));
+  same([attr('key'), attr('wrote'), fs.existsSync(attr('home'))], ['none', 'yes', false], 'nothing of the shell, and nothing left behind');
+  const t0 = Date.now(), slow = await demo('Endless');
+  same([slow.status, slow.text.split('\n')[0]], [422, 'The demo took too long: it was stopped.'], 'one without an end is stopped');
+  check(Date.now() - t0 < 38000, 'in time', `${Date.now() - t0} ms`);
+  const big = await demo('Big');
+  same([big.status, big.text.split('\n')[0]], [422, 'The demo printed more than 4 MB: it was stopped.'], 'one that prints without measure too');
+  const two = await Promise.all([demo('Demo'), demo('Demo')]);
+  same(two.map(r => r.status), [200, 200], 'the same demo twice at once');
+  check(!fs.readdirSync(path.join(site, 'ui'), { recursive: true }).some(f => String(f).includes('demo')) && (await get('overview')).json.pagesCount === 1, 'and none of it is a part of the app');
+
+  /* GitHub: out of reach, refusing, or answering something else */
+  const remote = q => get(`ui/remote?repo=a/b&refresh=1${q}`, XS), sha2 = 'd'.repeat(40), TREE = `https://api.github.com/repos/a/b/git/trees/${sha2}?recursive=1`, REG = `https://raw.githubusercontent.com/a/b/${sha2}/registry.json`;
+  for (const [what, more, status] of [['no network', { 'https://api.github.com/repos/a/b/commits/off': [0, ''] }, 502], ['the limit of requests', { 'https://api.github.com/repos/a/b/commits/off': [403, '{"message":"API rate limit exceeded"}'] }, 502], ['junk', { 'https://api.github.com/repos/a/b/commits/off': [200, '<html>'] }, 502],
+    ['a commit that is none', { 'https://api.github.com/repos/a/b/commits/off': [200, '{"sha":"../../x"}'] }, 502], ['a repository that has moved', { 'https://api.github.com/repos/a/b/commits/off': [301, '{}'] }, 502]]) {
+    tell(more);
+    const r = await remote('&branch=off');
+    same([r.status, typeof r.json?.error, (await get('overview')).status], [status, 'string', 200], `GitHub: ${what}`);
+  }
+  for (const [what, more, want] of [['a registry that is no JSON, and no tree', { [REG]: [200, 'junk'], [TREE]: [500, ''] }, null], ['a registry with values of the wrong kind', { [REG]: [200, JSON.stringify({ components: [5, null, 'x', { file: 7 }, { file: 'A.lync', name: ['x'], tags: 'x', contributor: 'me', website: 'https://x.test' }, { name: 'B', file: '/B.lync', tags: [1, null, { a: 1 }], contributor: { website: 'java\nscript:x' } }] })] }, ['A.lync', 'B.lync']],
+    ['a tree with values of the wrong kind', { [REG]: [404, ''], [TREE]: [200, JSON.stringify({ tree: [1, null, { type: 'blob' }, { type: 'blob', path: 5 }, { type: 'blob', path: 'components//x/component/a.lync' }, { type: 'blob', path: 'Ok.lync' }] })] }, ['components//x/component/a.lync', 'Ok.lync']],
+    ['no list at all', { [REG]: [200, '{"components":{"a":1}}'] }, []]]) {
+    tell(more);
+    const r = await remote(`&branch=${sha2}`);
+    if (want === null) same([r.status, typeof r.json?.error], [502, 'string'], what);
+    else { same([r.status, r.json?.items?.map(i => i.file)], [200, want], what); for (const i of r.json?.items ?? []) shape(i, { name: 'string', version: 'string', author: 'string', tags: 'object', website: 'any', kind: 'string' }, what); }
+  }
+  tell({});
+  same((await post('ui/remote/install', { repo: 'a/b', file: 'Tag.lync', commit: SHA })).status, 200, 'then it works again');
+} finally { await s.stop(); }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// An app without anything, one with a broken lyn.json, folders that can't be written, a port in use
+// ---------------------------------------------------------------------------------------------------------------------
+const bare = path.join(TMP, 'edge bare \u00e9');
+fs.rmSync(bare, { recursive: true, force: true });
+fs.mkdirSync(path.join(bare, 'ui/pages'), { recursive: true });
+fs.writeFileSync(path.join(bare, 'ui/pages/index.lync'), INDEX.replaceAll('\n', '\r\n'));
+s = await serve(bare, PORT, { env: { ...OFFLINE, LYN_ADMIN_HOSTS: 'tunnel.test', LYN_STUDIO_HOSTS: 'tunnel.test' } });
+try {
+  same((await ask(s, '/')).status, 200, 'a folder with a blank and an accent, a page with CRLF, no lyn.json and no .env');
+  const READS = ['overview', 'routes', 'graph', 'services', 'middlewares', 'impersonation', 'db/tables', 'migrations', 'queue', 'cache', 'profiler', 'ui/catalog', 'diagnostics'];
+  for (const a of READS) same((await get(a)).status, 200, `${a} of an app without anything`);
+  same((await get('overview')).json.env, [], 'no .env, no variables');
+  same([(await get('impersonation')).json.accounts, (await get('queue')).json.jobs, (await get('migrations')).json.migrations], [[], [], []], 'empty lists');
+  for (const [a, b] of [['impersonation/start', { id: 1 }], ['impersonation/stop', {}], ['queue/work', {}], ['queue/retry', { id: 1 }], ['queue/forget', { all: true }], ['database/migrations/run', {}], ['database/migrations/rollback', {}], ['env/reveal', { key: 'X' }]]) { const r = await post(a, b); check(r.status < 500, `${a} of an app without anything`, `${r.status} ${r.text}`); }
+  same((await admin('schema')).status, 200, 'the console too, which asks nobody who it is');
+  for (const [what, h] of [['another name', { Host: 'tunnel.test' }], ['an address of the network', { Host: '192.168.1.9' }], ['a tunnel that says localhost', { Host: 'localhost', 'X-Forwarded-For': '9.9.9.9' }], ['one that names no visitor', { Host: 'localhost', 'X-Forwarded-Host': 'tunnel.test' }]])
+    same([(await admin('schema', undefined, h)).status, (await admin('invoke', { id: 'x' }, h)).status, (await ask(s, '/_lyn/admin', { headers: h })).status], [403, 403, 403], `so it stays closed for ${what}`);
+  if (process.getuid?.() !== 0) {
+    fs.mkdirSync(path.join(bare, 'ui/components'), { recursive: true });
+    for (const f of ['ui/pages', 'ui/components']) fs.chmodSync(path.join(bare, f), 0o555);
+    const added = await post('ui/add', { name: 'Card' }), made = await post('ui/crud', { model: 'Thing', fields: 'a' });
+    for (const f of ['ui/pages', 'ui/components']) fs.chmodSync(path.join(bare, f), 0o755);
+    same([added.status, made.status, typeof added.json?.error, fs.readdirSync(path.join(bare, 'ui/pages'))], [500, 500, 'string', ['index.lync']], 'folders that can\'t be written: an error that says so, and nothing half done');
+  }
+  const taken = await run(['serve', bare, '--port', String(PORT)], { timeout: 20000 });
+  check(taken.code !== 0 && taken.out.includes(String(PORT)), 'a port in use is named', taken.out);
+} finally { await s.stop(); }
+
+/* The same through the network: --host 0.0.0.0 opens the app, not its tools */
+const lan = Object.values(networkInterfaces()).flat().find(i => i.family === 'IPv4' && !i.internal)?.address;
+if (lan) {
+  const p = spawn(LYNC, ['serve', bare, '--port', String(PORT), '--host', '0.0.0.0'], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...OFFLINE } });
+  let said = '';
+  for (const o of [p.stdout, p.stderr]) o.on('data', d => said += d);
+  try {
+    for (let i = 0; i < 400 && !said.includes('Listening on'); i++) await sleep(50);
+    const from = (url, headers = {}) => new Promise(ok => http.get({ host: lan, port: PORT, path: url, headers, agent: false }, r => { r.resume(); ok(r.statusCode); }).on('error', e => ok(e.code)));
+    same([await from('/'), await from('/_lyn/studio'), await from('/_lyn/admin'), await from(S + 'overview', { Host: 'localhost', 'X-Forwarded-For': '127.0.0.1' }), await from('/_lyn/admin/login', { Host: 'localhost' })], [200, 403, 403, 403, 403], 'from another address of the network only the app answers');
+  } finally { p.kill('SIGTERM'); await new Promise(r => p.on('close', r)); }
+} else console.log('  this computer is in no network: LEFT OUT');
+
+for (const [what, text] of [['half of it', '{"name": '], ['a list', '[]'], ['text', '"x"'], ['nothing', ''], ['a comma too many', '{"name":"x",}'], ['a BOM', '\uFEFF{"name":"x"}']]) {
+  const d = app('edge-broken', { 'ui/pages/index.lync': INDEX });
+  fs.writeFileSync(path.join(d, 'lyn.json'), text);
+  const r = await run(['check', d]);
+  check(what === 'a BOM' ? r.code === 0 : r.code === 1 && /lyn\.json/.test(r.out), `lyn.json with ${what}: told, no crash`, `${r.code} ${r.out}`);
+}
+const WRONG = { name: 5, pages: 7, components: [], public: {}, cache: null, navigation: [], migrations: false, port: 'x', auth: 'users', admin: { title: 1 }, cc: 'x' };
+const KINDS = ['name', 'pages', 'components', 'public', 'navigation', 'migrations', 'port', 'auth', 'admin.title', 'cc'];
+const kinds = app('edge-kinds', { 'ui/pages/index.lync': INDEX }, { ...WRONG, somethingElse: { a: 1 }, db: 'old.sqlite' });
+s = await serve(kinds, PORT);
+try {
+  const told = s.log.split('\n').filter(l => l.startsWith('[lyn] lyn.json: '));
+  for (const k of KINDS) same(told.filter(l => l.includes(`"${k}" has to be `)).length, 1, `lyn.json: a wrong ${k} is named once`);
+  check(!s.log.includes('"cache"') && !s.log.includes('somethingElse') && s.log.includes('"db" is ignored'), 'null is as if it weren\'t there, an unknown key says nothing, and of an old and a new name the new one counts', s.log);
+  same([(await ask(s, '/')).status, fs.existsSync(path.join(kinds, 'database/app.sqlite')), fs.existsSync(path.join(kinds, 'old.sqlite'))], [200, true, false], 'the other keys count');
+} finally { await s.stop(); }
+const wrong = await run(['check', kinds]);
+same([wrong.code, KINDS.filter(k => wrong.out.split(`"${k}" has to be `).length !== 2), wrong.out.includes('[lyn] lyn.json: "name"')], [1, [], false], `lync check takes them for errors, each once: ${wrong.out}`);
+/* An app without its bootstrap would run without its sign-in and access rules */
+for (const [k, v] of [['bootstrap', 1], ['bootstrap', ['app/boot.c']], ['sources', 5], ['sources', ['ui', 7]]]) {
+  const d = app('edge-stops', { 'ui/pages/index.lync': INDEX }, { [k]: v }), [checked, served] = [await run(['check', d]), await run(['serve', d, '--port', String(PORT)], { timeout: 4000 })];
+  same([checked.code, checked.out.split(`"${k}" has to be `).length, served.code !== 0, served.out.includes(`"${k}" has to be `), served.out.includes('Listening on')], [1, 2, true, true, false], `without a "${k}" that can be read (${JSON.stringify(v)}) nothing is served`);
+}
+
+/* lync new */
+const into = path.join(TMP, 'edge-new'), fresh = async setup => { fs.rmSync(into, { recursive: true, force: true }); setup?.(); return run(['new', into]); };
+same((await fresh(() => fs.mkdirSync(into))).code, 0, 'new: into an empty folder');
+const listed = () => fs.readdirSync(into).sort().join();
+const beside = await fresh(() => { fs.mkdirSync(into); fs.writeFileSync(path.join(into, 'README.md'), 'mine'); });
+same([beside.code, fs.readFileSync(path.join(into, 'README.md'), 'utf8')], [0, 'mine'], 'new: into a repository that has a README, which stays');
+const again = await run(['new', into]), key = fs.readFileSync(path.join(into, '.env'), 'utf8');
+check(again.code !== 0 && again.out.includes('is already there') && fs.readFileSync(path.join(into, '.env'), 'utf8') === key, 'new: not twice', again.out);
+const full = await fresh(() => { fs.mkdirSync(path.join(into, 'app'), { recursive: true }); fs.writeFileSync(path.join(into, 'app/boot.c'), 'mine'); });
+check(full.code !== 0 && listed() === 'app' && fs.readFileSync(path.join(into, 'app/boot.c'), 'utf8') === 'mine', 'new: when one of its files is there, nothing is written', full.out);
+const file = await fresh(() => fs.writeFileSync(into, 'mine'));
+check(file.code !== 0 && fs.readFileSync(into, 'utf8') === 'mine', 'new: not over a file', file.out);
+fs.rmSync(into, { force: true });
+const spaced = path.join(TMP, 'edge new "\u00e9" $x');
+fs.rmSync(spaced, { recursive: true, force: true });
+const odd = await run(['new', spaced]);
+check(odd.code === 0 && (await run(['check', spaced])).code === 0, 'new: a name with blanks, quotes and a $', odd.out);
+
+/* ---------------- the samples the pages show are C that compiles ---------------- */
+s = await serve(app('edge-text', { 'ui/pages/index.lync': INDEX }), PORT);
+const studioText = (await get('overview')).json.text, adminText = (await admin('schema')).json?.text;
+await s.stop();
+const plain = t => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+const snippet = adminText.groupSnippet.replaceAll('{name}', 'Users').replaceAll('{nameJson}', '"Users"').replaceAll('{iconJson}', '"users"').replaceAll('{order}', '10').replaceAll('{descriptionJson}', '"Who is there"').replaceAll('{nextOrder}', '20').replaceAll('{slugIdent}', 'users');
+const [boot, more] = snippet.split('// Another function on this tab, in any .lync file:\n');
+const samples = await run(['check', app('edge-samples', {
+  'ui/pages/index.lync': INDEX,
+  'app/boot.c': `${H}void lyn_app_bootstrap(LynApp *app) {\n    (void)app;\n${boot}}\nvoid *sample_calls(int64_t job_id, const char *lease, LynVal *payload, LynVal *value);\nvoid *sample_calls(int64_t job_id, const char *lease, LynVal *payload, LynVal *value) {\n${
+    [...Object.values(studioText).join('\n').matchAll(/<code>([a-z_]+\([^<]*\))<\/code>/g)].map(m => `    (void)${plain(m[1])};\n`).join('')}    return NULL;\n}\n`,
+  'ui/admin.lync': `${plain(adminText.emptyCode).replace('{ ... }', '{ db_exec("SELECT 1", NULL); }')}\n${more}\n`,
+  'ui/bundle.lync': JSON.parse(studioText.bundlePlaceholder.replace(' ...', '\\nLynNode MyCard(void) { return <p>x</p>; }\\n')).source,
+})]);
+same(samples.code, 0, `the samples of Studio's and the console's texts compile: ${samples.out}`);
+check([...Object.values(studioText).join('\n').matchAll(/<code>([a-z_]+\([^<]*\))<\/code>/g)].length >= 3, 'and there were calls to look at');
+const words = JSON.stringify([studioText, adminText]) + fs.readFileSync(path.join(ROOT, 'runtime/port/admin-docs.json'), 'utf8');
+check(!/php |composer|artisan|<\?php|mix |npm |src\/pages|bootstrap\.c|"migrations\/|data\/app/.test(words), 'texts speak of this port and its folders', words.match(/.{40}(php |composer|artisan|<\?php|src\/pages|bootstrap\.c|data\/app).{20}/)?.[0]);
+
+done('Edge cases');

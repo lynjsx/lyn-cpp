@@ -408,6 +408,17 @@ private:
     int status_;
 };
 
+/* What a form was filled in wrong: the visitor gets 422 and the first message, a form of the Admin Console shows each
+ * one beside its field. errors: what lyn::Validator::check gave. */
+class __attribute__((visibility("default"))) Invalid : public RpcError {
+public:
+    explicit Invalid(const Json &errors);
+    ~Invalid() override;
+    const Json &errors() const { return errors_; }
+private:
+    Json errors_;
+};
+
 struct Job { int64_t id = 0; Json payload; std::string lease; void progress(int percent, const std::string &message = "") const; };
 struct App { LynApp *raw = nullptr; std::string folder() const; Json config() const; };
 
@@ -527,6 +538,25 @@ bool userCan(const std::string &userId, const std::string &permission);
 Json roles(const std::string &userId);
 Json inspect(const std::string &userId, const std::string &permission);
 } // namespace Perms
+
+/* ================= The Admin Console ================= */
+
+/* What the console runs without a function of a .lyncpp file. The browser never reaches it any other way. */
+struct AdminItem {
+    std::string id, title, description, group, type, icon;
+    std::string params;                                  /* what a form asks for: "tag, limit:int, dry_run:bool" */
+    Json fields;                                         /* {"tag": {"options": ["all", "routes"]}}, as in @Admin(fields='...') */
+    std::vector<std::string> columns;
+    std::string ability, confirm, submitLabel;           /* ability: the permission it needs */
+    int order = 100;
+    bool danger = false;
+    std::function<Json(const Json &args)> run;           /* args: {"tag": "all", "limit": 5, "dry_run": true} */
+};
+/* Both work while the app starts: in lyn_app_bootstrap and in // @Init functions */
+namespace Admin {
+void group(const std::string &name, const std::string &icon = "", int order = 100, const std::string &description = "");
+void add(const AdminItem &item);
+} // namespace Admin
 
 /* ================= Live, queue, files, mail ================= */
 
