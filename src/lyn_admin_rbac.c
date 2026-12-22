@@ -401,15 +401,19 @@ static LynVal *ok_with(const char *key, LynVal *v) {
 
 static bool is_method(LynReqCtx *rc, const char *m) { return strcmp(lyn_obj_get_str(rc->req, "method", "GET"), m) == 0; }
 
-/* The number in the body or, for DELETE, the address; 0 = none */
-static int64_t id_of(LynReqCtx *rc) {
-    const LynVal *v = lyn_obj_get(lyn_obj_get(rc->req, "body"), "id");
-    if (!v || v->type == LYN_NULL) v = lyn_obj_get(lyn_obj_get(rc->req, "query"), "id");
+/* 7 or "7"; 0 for what is no id: "7x", "abc", -1 */
+static int64_t as_id(const LynVal *v) {
     if (v && v->type == LYN_INT) return v->u.i > 0 ? v->u.i : 0;
     const char *s = lyn_as_str(v, "");
     char *end;
     long long n = strtoll(s, &end, 10);
-    return *s && !*end && n > 0 ? (int64_t)n : 0;
+    return isdigit((unsigned char)*s) && !*end && n > 0 && n < INT64_MAX ? (int64_t)n : 0;
+}
+
+/* The number in the body or, for DELETE, the address; 0 = none */
+static int64_t id_of(LynReqCtx *rc) {
+    const LynVal *v = lyn_obj_get(lyn_obj_get(rc->req, "body"), "id");
+    return as_id(v && v->type != LYN_NULL ? v : lyn_obj_get(lyn_obj_get(rc->req, "query"), "id"));
 }
 
 static char *body_text(LynReqCtx *rc, const char *key) { return lyn_trim_alloc(lyn_obj_get_str(lyn_obj_get(rc->req, "body"), key, "")); }
@@ -614,9 +618,15 @@ static void api_groups(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
     }
     for (size_t i = 0; set && i < lyn_arr_len(role_ids); i++) {
         const LynVal *v = lyn_arr_get(role_ids, i);
-        int64_t rid = v->type == LYN_INT ? v->u.i : (int64_t)strtoll(lyn_as_str(v, "0"), NULL, 10);
-        const LynVal *role = with_id(all, rid);
-        if (!role) { not_found(resp, 422, "Role", rid); goto done; }
+        int64_t rid = as_id(v);
+        const LynVal *role = rid ? with_id(all, rid) : NULL;
+        if (!role) {
+            char *said = lyn_to_cstr_alloc(v);
+            snprintf(msg, sizeof(msg), "Role #%.60s not found.", said);
+            free(said);
+            lyn_admin_fail(resp, 422, msg);
+            goto done;
+        }
         lyn_arr_push(want, lyn_int(rid));
         role_keys(role, keys);
     }

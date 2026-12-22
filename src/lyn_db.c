@@ -362,6 +362,41 @@ LynVal *lyn_db_table_info(LynDb *db, const char *table) {
     return cols;
 }
 
+static bool has_secret_column(LynDb *db, const char *table) {
+    sqlite3_stmt *st = NULL;
+    bool yes = false;
+    if (sqlite3_prepare_v2((sqlite3 *)db->sqlite_handle, "SELECT name FROM pragma_table_info(?)", -1, &st, NULL) != SQLITE_OK) return true;
+    sqlite3_bind_text(st, 1, table, -1, SQLITE_TRANSIENT);
+    while (!yes && sqlite3_step(st) == SQLITE_ROW) yes = lyn_db_is_secret_column((const char *)sqlite3_column_text(st, 0));
+    sqlite3_finalize(st);
+    return yes;
+}
+
+bool lyn_db_fills_a_secret(LynDb *db, const char *sql) {
+    if (!db || !db->sqlite_handle) return false;
+    for (const char *p = sql; *p; p++) {
+        if (lyn_strncasecmp(p, "INTO", 4) != 0 || is_ident_char(p[4]) || (p > sql && is_ident_char(p[-1]))) continue;
+        const char *s = p + 4;
+        LynBuf name;
+        lynbuf_init(&name);
+        for (;;) { /* main.accounts, "accounts", [accounts] or `accounts` */
+            while (isspace((unsigned char)*s)) s++;
+            char end = *s == '"' || *s == '`' ? *s : *s == '[' ? ']' : '\0';
+            lynbuf_clear(&name);
+            if (end) for (s++; *s && (*s != end || (end != ']' && s[1] == end)); s++) { if (*s == end) s++; lynbuf_putc(&name, *s); }
+            else while (is_ident_char(*s) || (unsigned char)*s >= 0x80) lynbuf_putc(&name, *s++);
+            if (end && *s) s++;
+            while (isspace((unsigned char)*s)) s++;
+            if (*s != '.') break;
+            s++;
+        }
+        bool secret = *s != '(' && (!name.len || has_secret_column(db, name.data)); /* no name: something in between, such as a comment */
+        lynbuf_free(&name);
+        if (secret) return true;
+    }
+    return false;
+}
+
 char *lyn_db_name(const char *name) {
     if (!name) name = "";
     size_t n = 0;

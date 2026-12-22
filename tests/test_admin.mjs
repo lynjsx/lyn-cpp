@@ -321,6 +321,13 @@ try {
   await group({ id: g1.json.group.id, name: 'Night Shift', roleIds: [big.id], memberIds: ['2'] });
   same([(await inspect(2, 'teas.pour')).check.allowed, (await inspect(2, 'teas.burn')).check.allowed], [true, false], 'what code denies to a role stays denied after it is saved here');
   same([(await group({ id: g1.json.group.id, name: 'N', roleIds: [12345] })).status, (await group({ name: 'night shift' })).status, (await group({ id: 77, name: 'x' })).status], [422, 422, 422], 'what can\'t be a group');
+  const before = (await get('rbac', ada)).json.groups;
+  for (const bad of [12345, 0, -1, String(rid) + 'x', ` ${rid}`, `+${rid}`, 'abc', '', '99999999999999999999', 9007199254740993, '__proto__']) {
+    const r = await group({ id: g1.json.group.id, name: 'Changed', roleIds: [rid, bad], memberIds: [] }), made = await group({ name: `With ${bad}`, roleIds: [bad] });
+    check(r.status === 422 && made.status === 422 && r.json.ok === false && /^Role #.* not found\.$/.test(r.json.error), `a role that isn't there: ${JSON.stringify(bad)}`, `${r.status} ${r.text} ${made.status} ${made.text}`);
+  }
+  same((await get('rbac', ada)).json.groups, before, 'and no group was changed or made');
+  same((await group({ id: g1.json.group.id, name: 'Night Shift', roleIds: [String(big.id)], memberIds: ['2'] })).json?.group?.roleIds, [big.id], 'an id as text is one');
   const custom = await post('rbac/permissions', { key: ' Billing.Export_Invoices ', category: 'Money' }, ada);
   same([custom.json.permission.key, custom.json.permission.label, custom.json.permission.category, custom.json.permission.isCustom, custom.json.permission.sources[0].kind], ['billing.export_invoices', 'Billing — Export Invoices', 'Money', true, 'custom'], 'a permission of its own');
   for (const key of ['', 'has space', '*', '.x', 'a|b', '<b>', 'x'.repeat(200)]) same((await post('rbac/permissions', { key }, ada)).status, 422, `no permission: ${key.slice(0, 12) || 'nothing'}`);

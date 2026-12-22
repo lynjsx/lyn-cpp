@@ -57,7 +57,7 @@ Studio, reloading, the Admin Console without a sign-in and `lyn::isDev()` are on
 anywhere, so Lyn reads what it says about them:
 
 - Every address in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`,
-  `Fly-Client-IP` and `Forwarded` has to be this computer's, and so has the name in `X-Forwarded-Host`.
+  `Fly-Client-IP` and `Forwarded` has to be this computer's, and so has the name in `X-Forwarded-Host` and in the `host=` of `Forwarded`.
 - A proxy that sends `Via` or `X-Forwarded-...` but no address is refused.
 - `TRUSTED_PROXIES` changes nothing about it.
 

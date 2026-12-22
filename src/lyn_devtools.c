@@ -449,8 +449,6 @@ bool lyn_body_flag(const LynVal *body, const char *key, char *err, size_t cap) {
     const LynVal *v = lyn_obj_get(body, key);
     if (!v || v->type == LYN_NULL) return false;
     if (v->type == LYN_BOOL) return v->u.b;
-    if (v->type == LYN_INT && (v->u.i == 0 || v->u.i == 1)) return v->u.i == 1;
-    if (v->type == LYN_STR && (!v->u.s.len || strcmp(v->u.s.ptr, "0") == 0 || strcmp(v->u.s.ptr, "1") == 0)) return v->u.s.len && *v->u.s.ptr == '1';
     if (!*err) snprintf(err, cap, "\"%s\" has to be true or false", key);
     return false;
 }

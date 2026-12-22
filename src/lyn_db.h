@@ -38,6 +38,8 @@ int64_t lyn_db_last_insert_id(LynDb *db);
 int64_t lyn_db_changes(LynDb *db);
 bool    lyn_db_end_request(LynDb *db);
 bool    lyn_db_is_secret_column(const char *name);
+/* INSERT INTO accounts VALUES (?, ?): it names no column, and one of the table's is a secret. Not in the query log. */
+bool    lyn_db_fills_a_secret(LynDb *db, const char *sql);
 void    lyn_db_drop_secrets(LynVal *row_or_rows);
 bool    lyn_db_begin(LynDb *db);
 bool    lyn_db_commit(LynDb *db);

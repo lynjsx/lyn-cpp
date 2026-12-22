@@ -197,17 +197,19 @@ static const char *sent_from_elsewhere(const LynVal *hdrs, const LynApp *app, co
         for (const char *p = v.p, *q; list && p < end; p = q + 1) {
             for (q = p; q < end && *q != ',' && !(rfc && *q == ';'); q++) {}
             Text part = trimmed(p, (size_t)(q - p));
-            if (rfc) { /* for=192.0.2.1;proto=https;by=... : up to the next separator, so text after an address belongs to it */
-                if (part.n < 3 || lyn_strncasecmp(part.p, "for", 3) != 0) continue;
-                part = trimmed(part.p + 3, part.n - 3);
+            bool named = host;
+            if (rfc) { /* for=192.0.2.1;host=shop.test;by=... : up to the next separator, so text after an address belongs to it */
+                named = part.n >= 4 && lyn_strncasecmp(part.p, "host", 4) == 0;
+                if (!named && (part.n < 3 || lyn_strncasecmp(part.p, "for", 3) != 0)) continue;
+                part = trimmed(part.p + (named ? 4 : 3), part.n - (named ? 4 : 3));
                 if (!part.n || *part.p != '=') continue;
                 part = trimmed(part.p + 1, part.n - 1);
             }
             size_t said = 0;
             for (size_t k = 0; k < part.n; k++) if (!strchr("\" \t", part.p[k]) || !part.p[k]) said++;
             if (!said) continue;
-            if (host ? !names_us(part, app, key) : !is_loopback(bare(part))) return name;
-            if (!host) told = true;
+            if (named ? !names_us(part, app, key) : !is_loopback(bare(part))) return name;
+            if (!named) told = true;
         }
     }
     *silent = !told && passed != NULL;
@@ -1242,7 +1244,7 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
             LynVal *o = lyn_obj(), *b = lyn_clone(lyn_obj_get(q, "bindings"));
             const char *sql = lyn_obj_get_str(q, "sql", "");
             /* which value goes where isn't known: a statement about a secret shows none */
-            if (sql_is_secret(sql)) for (size_t k = 0; k < lyn_arr_len(b); k++) { lyn_free(b->u.a.items[k]); b->u.a.items[k] = lyn_str(HIDDEN); }
+            if (sql_is_secret(sql) || lyn_db_fills_a_secret(app->db, sql)) for (size_t k = 0; k < lyn_arr_len(b); k++) { lyn_free(b->u.a.items[k]); b->u.a.items[k] = lyn_str(HIDDEN); }
             double ms = lyn_obj_get_double(q, "ms", 0.0);
             lyn_obj_set_str(o, "connection", "default");
             lyn_obj_set_str(o, "sql", sql);

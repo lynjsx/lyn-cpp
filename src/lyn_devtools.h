@@ -45,7 +45,7 @@ bool lyn_origin_mismatch(const LynVal *req);
 bool lyn_body_is_object(LynVal *req);
 const LynVal *lyn_body(const LynVal *req);                                             /* never NULL */
 char *lyn_body_text(const LynVal *body, const char *key, char *err, size_t cap);       /* trimmed; "" when missing */
-bool lyn_body_flag(const LynVal *body, const char *key, char *err, size_t cap);        /* true only for true, 1 and "1" */
+bool lyn_body_flag(const LynVal *body, const char *key, char *err, size_t cap);        /* true itself, and nothing that only looks like it */
 /* A whole number of min or more, also one written as text; fallback when it is missing */
 int64_t lyn_body_int(const LynVal *body, const char *key, int64_t fallback, int64_t min, char *err, size_t cap);
 

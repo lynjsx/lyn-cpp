@@ -530,9 +530,7 @@ static void api_db_rows(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
 static void api_db_query(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     if (!app->db) { fail(resp, 400, "Database is not connected"); return; }
     char wrong[160] = "", *sql = lyn_body_text(lyn_body(rc->req), "sql", wrong, sizeof(wrong));
-    const LynVal *write = lyn_obj_get(lyn_body(rc->req), "allowWrite");
-    bool allow_write = write && write->type == LYN_BOOL && write->u.b; /* true itself, and nothing that only looks like it */
-    if (write && write->type != LYN_BOOL && write->type != LYN_NULL && !*wrong) snprintf(wrong, sizeof(wrong), "\"allowWrite\" has to be true or false");
+    bool allow_write = lyn_body_flag(lyn_body(rc->req), "allowWrite", wrong, sizeof(wrong));
     if (*wrong) { free(sql); fail(resp, 422, wrong); return; }
     if (!*sql) { free(sql); fail(resp, 400, "SQL query is required"); return; }
     /* Every visitor's session is in this table: not to be read or changed here, also not as a "write query" */

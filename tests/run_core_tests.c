@@ -209,6 +209,9 @@ int main(void) {
         {"localhost:80", "", "", true, true}, {"shop.test", "", "", false, true}, {"SHOP.test:8080", "", "", false, true}, {"other.test", "", "", false, true}, {"evil.test", "", "", false, false},
         {"shop.test.evil.test", "", "", false, false}, {"a.shop.test", "", "", false, false}, {"", "", "", false, false}, {"192.168.1.9", "", "", false, false},
         {"shop.test", "X-Forwarded-For", "9.9.9.9", false, false}, {"shop.test", "X-Forwarded-For", "127.0.0.1", false, true}, {"shop.test", "X-Forwarded-Host", "shop.test", false, false}, {"shop.test", "Via", "1.1 edge", false, false},
+        {"localhost", "Forwarded", "for=127.0.0.1;host=localhost:80", true, true}, {"localhost", "Forwarded", "for=127.0.0.1;host=evil.test", false, false}, {"localhost", "Forwarded", "Host = \"evil.test\", for=127.0.0.1", false, false},
+        {"localhost", "Forwarded", "host=localhost", false, false}, {"localhost", "Forwarded", "for=127.0.0.1;host=\"[::1]:80\"", true, true}, {"shop.test", "Forwarded", "for=127.0.0.1;host=shop.test", false, true},
+        {"localhost", "Forwarded", "for=127.0.0.1;host", true, true}, {"localhost", "Forwarded", "for=127.0.0.1;hostess=evil.test", true, true}, {"localhost:80@evil.test", "", "", false, false}, {"[::1].evil.test", "", "", false, false},
         {"localhost", "X Forwarded For", "127.0.0.1", false, false}, {"localhost", " cX-Forwarded-For", "127.0.0.1", false, false}, {"localhost", "X-AX-Forwarded-For", "127.0.0.1", true, true}};
     for (size_t i = 0; i < sizeof ASKS / sizeof *ASKS; i++) {
         LynVal *req = lyn_obj(), *headers = lyn_obj();
@@ -250,6 +253,33 @@ int main(void) {
     }
     free(longer);
     lyn_free(named.env.vars);
+
+    /* 9. Statements that name no column: which value is a secret isn't known, so the profiler hides them all */
+    CHECK(lyn_db_exec_script(db, "CREATE TABLE vault (id INTEGER, note TEXT, api_token TEXT); CREATE TABLE \"my \"\"vault\" (salt TEXT); CREATE TABLE plain_one (a TEXT)"), "tables");
+    static const struct { const char *sql; bool secret; } FILLS[] = {
+        {"INSERT INTO vault VALUES (1, ?, ?)", true}, {"insert or replace into\n\tVault values (?, ?, ?)", true}, {"REPLACE INTO main.vault SELECT ?, ?, ?", true}, {"INSERT INTO \"main\" . \"vault\" VALUES (?)", true},
+        {"INSERT INTO [vault] VALUES (?)", true}, {"INSERT INTO `vault` DEFAULT VALUES", true}, {"INSERT INTO \"my \"\"vault\" VALUES (?)", true}, {"INSERT INTO vault AS v VALUES (?)", true}, {"INSERT INTO /* there */ vault VALUES (?)", true},
+        {"WITH x AS (SELECT 1) INSERT INTO vault SELECT ?, ?, ?", true}, {"INSERT INTO", true}, {"INSERT INTO \"vault", true}, {"INSERT INTO vault.", true},
+        {"INSERT INTO vault (id, note) VALUES (?, ?)", false}, {"INSERT INTO plain_one VALUES (?)", false}, {"INSERT INTO nowhere VALUES (?)", false}, {"SELECT * FROM vault WHERE id = ?", false}, {"UPDATE vault SET note = ?", false}, {"SELECT into_vault, INTOX FROM y", false}, {"", false}};
+    size_t asked = db->query_count;
+    for (size_t i = 0; i < sizeof FILLS / sizeof *FILLS; i++) {
+        if (lyn_db_fills_a_secret(db, FILLS[i].sql) != FILLS[i].secret) fprintf(stderr, "%s\n", FILLS[i].sql);
+        CHECK(lyn_db_fills_a_secret(db, FILLS[i].sql) == FILLS[i].secret, "A statement that fills a secret");
+    }
+    CHECK(db->query_count == asked && !lyn_db_fills_a_secret(NULL, FILLS[0].sql), "Asking about it is no query of the app");
+
+    /* 10. A job's payload is JSON in a table: every byte of a text comes back */
+    char bytes[256];
+    for (int i = 0; i < 256; i++) bytes[i] = (char)i;
+    LynVal *sent = lyn_obj();
+    lyn_obj_set(sent, "file", lyn_strn(bytes, 256));
+    char *stored = lyn_json_stringify(sent);
+    LynVal *row_in = lyn_arr();
+    lyn_arr_push(row_in, lyn_str(stored));
+    LynVal *kept = lyn_db_query_one(db, "SELECT ? AS payload", row_in), *parsed = lyn_json_parse(lyn_obj_get_str(kept, "payload", ""), NULL, 0);
+    const LynVal *file = lyn_obj_get(parsed, "file");
+    CHECK(file && file->type == LYN_STR && file->u.s.len == 256 && memcmp(file->u.s.ptr, bytes, 256) == 0, "Bytes in a payload");
+    lyn_free(sent); lyn_free(row_in); lyn_free(kept); lyn_free(parsed); free(stored);
 
     lyn_db_close(db);
     printf("PASS: %d/%d core & security checks passed!\n", g_pass, g_pass);
