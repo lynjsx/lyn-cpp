@@ -58,7 +58,8 @@ void lyn_app_bootstrap(lyn::App&) {
 `,
   'ui/pages/Index.lyncpp': INDEX,
   'ui/pages/Dev.lyncpp': page('Dev', '    return <b>{lyn::isDev() ? "here" : "away"}</b>;'),
-  'ui/Jobs.lyncpp': `${H}// @Job("fail")\nvoid fail() { throw lyn::RpcError("No ink", 500); }\n// @Admin(title="Rows", type="form")\nstd::string rows(const std::string& name) { return name; }\n`,
+  'ui/pages/Secrets.lyncpp': page('Secrets', `    return <form><input name="password" value="typed-9" /><input name="city" value="Lisbon" /><meta name="api_token" content="meta-9" /><p>{std::string("eyJ") + std::string(30, 'q')}, {std::string("$2y$10$") + std::string(30, 'w')}, eyJust so</p></form>;`),
+  'ui/Jobs.lyncpp': `${H}// @Endpoint("GET", "/api/code")\nlyn::Json code() { return lyn::Json::object({{"token", 987654321}, {"note", "987654321 it is"}, {"secrets", lyn::Json::array({4444, "deep-9"})}, {"year", 2026}}); }\n// @Job("fail")\nvoid fail() { throw lyn::RpcError("No ink", 500); }\n// @Admin(title="Rows", type="form")\nstd::string rows(const std::string& name) { return name; }\n`,
   '.env': 'APP_KEY=' + 'k'.repeat(40) + '\r\nCRLF_VALUE=windows\r\nAPI_TOKEN="a \'quoted\' </script> \u2615 value"\r\nEMPTY=\r\n',
 };
 const github = hub('edge'), OFFLINE = { ...github.env, LYN_JOBS: 'off' }; // no test asks GitHub
@@ -199,6 +200,10 @@ try {
     await ask(s, '/_lyn/rpc', { method: 'POST', body, headers: { 'Content-Type': type, 'X-Lyn-Rpc': '1' } });
   const seen = await get('profiler');
   same([seen.json.entries.length > 1, seen.text.includes(SECRET), seen.json.entries.some(e => e.uri.includes('q=tea'))], [true, false, true], 'in addresses, headers, arguments and bodies, whole or not');
+  await post('profiler/clear');
+  const sent = [(await ask(s, '/secrets')).text, (await ask(s, '/api/code')).text].join(), kept = (await get('profiler')).text;
+  for (const t of ['typed-9', 'meta-9', 'q'.repeat(30), 'w'.repeat(30), '987654321', '4444', 'deep-9']) same([sent.includes(t), kept.includes(t)], [true, false], `an answer with ${t}: the browser gets it, the profiler doesn't keep it`);
+  for (const t of ['Lisbon', 'eyJust so', '2026']) check(kept.includes(t), `${t} is no secret`, kept.slice(0, 1500));
 } finally { await s.stop(); }
 
 // ---------------------------------------------------------------------------------------------------------------------
