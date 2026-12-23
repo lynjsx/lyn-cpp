@@ -442,14 +442,15 @@ static void send_error(int fd, int status) {
     write_all(fd, out, (size_t)n, now_ms() + 2000);
 }
 
-/* Closing a socket with unread bytes in it makes the system drop the answer on its way out: say
- * "that was all", then read for a moment before closing. */
+/* Closing a socket with unread bytes in it makes the system drop the answer on its way out: say "that was all", then
+ * read on before closing: an upload that is refused, for 5 seconds at most and 1 second without a byte. */
 static void close_gently(int fd) {
-    char sink[8192];
+    char sink[16384];
     shutdown(fd, SHUT_WR);
-    int64_t deadline = now_ms() + 1000;
-    for (size_t total = 0; total < 4 * 1024 * 1024;) {
-        ssize_t n = read_some(fd, sink, sizeof(sink), deadline);
+    int64_t end = now_ms() + 5000;
+    for (size_t total = 0; total < 2 * (size_t)MAX_UPLOAD;) {
+        int64_t next = now_ms() + 1000;
+        ssize_t n = read_some(fd, sink, sizeof(sink), next < end ? next : end);
         if (n <= 0) break;
         total += (size_t)n;
     }
@@ -532,6 +533,17 @@ static void *connection_thread(void *arg) {
     return NULL;
 }
 
+/* One connection too many: also this answer has to arrive, and nobody else waits for it */
+#define MAX_REFUSING 64
+static _Atomic int refusing = 0;
+static void *refuse(void *arg) {
+    int fd = (int)(intptr_t)arg;
+    send_error(fd, 503);
+    close_gently(fd);
+    atomic_fetch_sub(&refusing, 1);
+    return NULL;
+}
+
 static void *accept_loop(void *arg) {
     LynServer *srv = (LynServer *)arg;
     pthread_attr_t at;
@@ -552,10 +564,11 @@ static void *accept_loop(void *arg) {
         fcntl(fd, F_SETFD, FD_CLOEXEC);
         fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
         if (atomic_fetch_add(&srv->connections, 1) >= MAX_CONNECTIONS) {
-            static const char busy[] = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n";
-            ssize_t ignored = send(fd, busy, sizeof(busy) - 1, 0);
-            (void)ignored;
-            close(fd);
+            pthread_t one;
+            if (atomic_fetch_add(&refusing, 1) >= MAX_REFUSING || pthread_create(&one, &at, refuse, (void *)(intptr_t)fd) != 0) {
+                atomic_fetch_sub(&refusing, 1);
+                close(fd);
+            }
             atomic_fetch_sub(&srv->connections, 1);
             continue;
         }
