@@ -4,6 +4,7 @@
 #include "lyn_project.h"
 #include "lyn_serve.h"
 #include "lyn_lsp.h"
+#include "lyn_cron.h"
 #include "lyn_crypto.h"
 #include "lyn_compiler.h"
 #include "lyn_devtools.h"
@@ -190,7 +191,7 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < lyn_arr_len(l); i++) {
                 const LynVal *t = lyn_arr_get(l, i);
                 if (*cmd == 's' && cmd[1] == 'p') printf("  %-12s %-32s %s\n", lyn_obj_get_str(t, "service", ""), lyn_obj_get_str(t, "fn", ""), lyn_obj_get_str(t, "file", ""));
-                else printf("  %-32s %s\n", lyn_obj_get_str(t, "name", ""), lyn_obj_get_str(t, "cron", ""));
+                else printf("  %-32s %s%s\n", lyn_obj_get_str(t, "name", ""), lyn_obj_get_str(t, "cron", ""), lyn_cron_valid(lyn_obj_get_str(t, "cron", "")) ? "" : "   (isn't a time: it doesn't run)");
             }
             lyn_free(l);
         }

@@ -474,13 +474,15 @@ try {
 // ---------------------------------------------------------------------------------------------------------------------
 // The scheduler itself: once a minute, and Run now doesn't take its turn
 // ---------------------------------------------------------------------------------------------------------------------
-dir = app('activity-minute', { ...FILES, '.env': `APP_KEY=0123456789abcdef0123456789abcdef\nAPI_TOKEN=${TOKEN}\n` });
+dir = app('activity-minute', { ...FILES, 'ui/Unreadable.lyncpp': '#include <lyn/lyn.hpp>\n// @Scheduled("61 * * * *")\nvoid unreadable() {}\n', '.env': `APP_KEY=0123456789abcdef0123456789abcdef\nAPI_TOKEN=${TOKEN}\n` });
 s = await serve(dir, PORT);
 try {
   const minute = async () => (await get('schedules')).json.tasks.find(t => t.name === 'app.tasks.minute');
   const first = await until('the scheduler runs the task', async () => { const t = await minute(); return t.lastRun && !t.running && t; });
   same([first.lastRun.status, first.running], ['ran', false], 'a run of the scheduler is in the list');
   same((await post('schedules/run', { id: first.id })).json.status, 'ran', 'Run now in the minute it ran in');
+  const wrong = (await get('schedules')).json.tasks.find(t => t.name.endsWith('unreadable'));
+  same([wrong.problem, wrong.nextRun ?? null, /ui\/Unreadable\.lyncpp:2: @Scheduled\("61 \* \* \* \*"\) isn't a time/.test(s.log)], ['"61 * * * *" isn\'t a time: minute hour day month weekday', null, true], 'a task whose time can\'t be read shows it in Studio and in the terminal; the app runs, and the other tasks', s.log);
   check(Number(await sql(dir, "SELECT COUNT(*) FROM effects WHERE what = 'minute'")) >= 2, 'both had their effect');
   check((await minute()).lastRun.startedAt >= first.lastRun.startedAt, 'the last one is shown');
   await call('/api/mail', { to: 'ann@example.com', subject: 'Logged', text: 'x' });

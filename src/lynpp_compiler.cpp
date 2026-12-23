@@ -185,7 +185,6 @@ static LynVal *ann_args(Cur *c, const AnnSpec *a, char *why, size_t cap) {
         if (!ok || lyn_as_str(lyn_arr_get(args, 1), "")[0] != '/') { snprintf(why, cap, "it takes a method and a path that starts with /"); { lyn_free(val); return NULL; } }
     }
     if (strcmp(a->name, "Route") == 0 && *a0 != '/') { snprintf(why, cap, "the path starts with /"); { lyn_free(val); return NULL; } }
-    if (strcmp(a->name, "Scheduled") == 0 && !lyn_cron_valid(a0)) { snprintf(why, cap, "\"%s\" isn't a time: minute hour day month weekday", a0); { lyn_free(val); return NULL; } }
     return val;
 }
 
@@ -975,7 +974,13 @@ static void describe_fn(Module &m, const Decl &d, LynVal *ast) {
     }
     if (lyn_obj_has(an, "Scheduled")) {
         LynVal *o = base_of(m, d);
-        lyn_obj_set_str(o, "cron", lyn_as_str(lyn_arr_get(lyn_obj_get(lyn_obj_get(an, "Scheduled"), "_args"), 0), ""));
+        const LynVal *when = lyn_obj_get(an, "Scheduled");
+        const char *cron = lyn_as_str(lyn_arr_get(lyn_obj_get(when, "_args"), 0), "");
+        lyn_obj_set_str(o, "cron", cron);
+        if (!lyn_cron_valid(cron)) { /* no error: the app starts, and the other tasks run */
+            lyn_obj_set_int(o, "line", m.src.line(static_cast<size_t>(lyn_obj_get_int(when, "_pos", static_cast<int64_t>(d.name_at)))));
+            lyn_obj_set_str(o, "problem", ("@Scheduled(\"" + std::string(cron).substr(0, 100) + "\") isn't a time: minute hour day month weekday. " + d.name + " doesn't run").c_str());
+        }
         lyn_obj_set_str(o, "fn", d.qname.c_str());
         lyn_arr_push(lyn_obj_get(ast, "scheduled"), o);
     }

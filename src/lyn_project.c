@@ -827,7 +827,11 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
             lynbuf_appendf(&reg, "    lyn_app_register_job(app, \"%s\", __lyn_job_%s);\n", S(x, "fn"), S(x, "sym"));
         }
         l = lyn_obj_get(cr->ast, "scheduled");
-        EACH(l) lyn_schedule_add(&app->schedule, S(lyn_arr_get(l, k), "fn"), S(lyn_arr_get(l, k), "cron"));
+        EACH(l) {
+            const LynVal *x = lyn_arr_get(l, k);
+            lyn_schedule_add(&app->schedule, S(x, "fn"), S(x, "cron"));
+            if (lyn_obj_has(x, "problem")) fprintf(stderr, "[lyn] %s:%lld: %s\n", lyn_paths_rel(app->paths, S(x, "file")), (long long)lyn_obj_get_int(x, "line", 1), S(x, "problem"));
+        }
         l = lyn_obj_get(cr->ast, "admin");
         EACH(l) lyn_arr_push(app->admin_items, lyn_clone(lyn_arr_get(l, k)));
         l = lyn_obj_get(cr->ast, "permissionUses");
