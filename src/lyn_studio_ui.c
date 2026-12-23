@@ -566,23 +566,23 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
           comp, part, fn, make, table, comp, cols.data, table, order);
     }
 
-    /* create */
+    /* create (a whole number comes as the text that was typed: the browser would round a large one) */
     P("%s// @RateLimit(60, 60)\n%s%s %s_create(", guard, comp, part, fn);
     for (int i = 0; i < nf; i++)
-        P("%s%s%s", i ? ", " : "", strcmp(f[i].type, "int") == 0 ? "int64_t " : strcmp(f[i].type, "float") == 0 ? "double " : strcmp(f[i].type, "bool") == 0 ? "bool " : "const std::string& ", var[i]);
+        P("%s%s%s", i ? ", " : "", strcmp(f[i].type, "float") == 0 ? "double " : strcmp(f[i].type, "bool") == 0 ? "bool " : "const std::string& ", var[i]);
     P(") {\n");
     if (strcmp(f[0].type, "string") == 0) { char label[96]; label_of(f[0].name, label, sizeof(label)); P("    if (%s.empty()) throw lyn::RpcError(\"%s is required\", 422);\n", var[0], label); }
-    P("    try {\n        lyn::Db::exec(\"INSERT INTO %s (", table);
+    P("    int64_t added = 0;\n    try {\n        added = lyn::Db::exec(\"INSERT INTO %s (", table);
     for (int i = 0; i < nf; i++) { char *c = sql_in_cpp(f[i].name); P("%s%s", i ? ", " : "", c); free(c); }
     P(") VALUES (");
     for (int i = 0; i < nf; i++) P("%s", i ? ", ?" : "?");
     P(")\", {");
-    for (int i = 0; i < nf; i++) P("%s%s", i ? ", " : "", var[i]);
-    P("});\n    } catch (const std::exception&) {\n        throw lyn::RpcError(\"The row wasn't added\", 422);\n    }\n    return %s_%s(%s);\n}\n\n", fn, make, virt ? "" : "1");
+    for (int i = 0; i < nf; i++) P(strcmp(f[i].type, "int") == 0 ? "%slyn::toInt(%s)" : "%s%s", i ? ", " : "", var[i]);
+    P("});\n    } catch (const std::exception&) {\n        // (the table refused it: nothing was added)\n    }\n    if (added == 0) throw lyn::RpcError(\"The row wasn't added\", 422);\n    return %s_%s(%s);\n}\n\n", fn, make, virt ? "" : "1");
 
     /* delete */
     P("%s// @RateLimit(60, 60)\n%s%s %s_delete(const std::string& id%s) {\n"
-      "    lyn::Db::exec(\"DELETE FROM %s WHERE %s = ?\", {id});\n    return %s_%s(%s);\n}\n\n",
+      "    if (lyn::Db::exec(\"DELETE FROM %s WHERE %s = ?\", {id}) == 0) throw lyn::RpcError(\"The row wasn't deleted: it isn't there any more, or the table keeps it\", 404);\n    return %s_%s(%s);\n}\n\n",
       guard, comp, part, fn, virt ? "" : ", int64_t page", table, idcol, fn, make, virt ? "" : "page");
 
     /* the page */
@@ -591,7 +591,7 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
     for (int i = 0; i < nf; i++) P("    auto %s = lyn::state(%s);\n", var[i], strcmp(f[i].type, "bool") == 0 ? "false" : "\"\"");
     P("    auto error = lyn::state(\"\");\n    auto add = [&](const lyn::Event& e) {\n        e.preventDefault();\n        try {\n            list = %s_create(", fn);
     for (int i = 0; i < nf; i++)
-        P(strcmp(f[i].type, "int") == 0 ? "%slyn::toInt(%s)" : strcmp(f[i].type, "float") == 0 ? "%slyn::toDouble(%s)" : "%s%s", i ? ", " : "", var[i]);
+        P(strcmp(f[i].type, "float") == 0 ? "%slyn::toDouble(%s)" : "%s%s", i ? ", " : "", var[i]);
     P(");\n");
     for (int i = 0; i < nf; i++) P("            %s = %s;\n", var[i], strcmp(f[i].type, "bool") == 0 ? "false" : "\"\"");
     P("            error = \"\";\n        } catch (const std::exception& problem) {\n            error = problem.what();\n        }\n    };\n"

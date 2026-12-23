@@ -77,6 +77,9 @@ Columns that hold secrets by their names (`password_hash`, `remember_token`, `ap
 saves and what it asks the database for. A comment at its top names them. Name columns in **Fields** and the page has just those,
 whatever they are called.
 
+Whole numbers are text in the page, as a browser rounds those beyond 9007199254740991. A row that wasn't added or deleted, because
+it is gone or a trigger keeps the table as it is, is an error on the page.
+
 A table without a primary key works, too: its rows go by the number SQLite gives them. One that is `WITHOUT ROWID` needs a primary
 key of one column.
 

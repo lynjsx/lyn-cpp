@@ -61,7 +61,8 @@ What is stricter, or answers differently:
 - **A page that Studio made from a table** until 0.3.1 (`ui/pages/<table>_table.lyncpp`) shows every column but those with `password`,
   `secret`, `token`, `api_key` and the like in their names, to every visitor unless you ticked that they sign in. So look at yours when
   the table has columns such as `role`, `is_admin`, `apiKey`, `pwd` or `ssn`: take them out of its `SELECT`, or make the page anew.
-  A new page leaves them out.
+  A new page leaves them out. It also says when a row wasn't added or deleted, and keeps a whole number beyond 9007199254740991 as it
+  was typed; the browser rounded it.
 - **A redirect's address** is percent-encoded where it has letters outside ASCII or blanks: `/café` goes out as `/caf%C3%A9`.
 - **Live values:** the number of an event is a time now, so that pages that stay open over a restart miss nothing. It isn't 1, 2, 3
   any more; code that reads `/_lyn/live` itself should only compare numbers.

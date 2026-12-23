@@ -322,7 +322,7 @@ same([crud.ok, crud.path, crud.component, crud.table, crud.route, typeof crud.mo
 check(await settle('/teas'), 'and the page works', s.log.slice(-1500));
 let list = await ask(s, '/teas');
 check(list.text.includes('Sencha') && list.text.includes('Assam'), 'with its rows');
-let r = await rpc(s, 'app.pages.teas_create', ['mug', 'Mug', 12.5, 3]);
+let r = await rpc(s, 'app.pages.teas_create', ['mug', 'Mug', 12.5, '3']);
 check(r.status === 200 && JSON.stringify(r.json).includes('Mug'), 'it adds one', r.text);
 r = await rpc(s, 'app.pages.teas_delete', ['1', 1]);
 check(r.status === 200 && !JSON.stringify(r.json).includes('Assam'), 'and deletes one', r.text);
@@ -335,7 +335,7 @@ for (let i = 0; i < 100 && (await ask(s, '/order-items').catch(() => ({ status: 
 same([(await post('migrations/run')).json.applied.length, (await ask(s, '/order-items')).status], [2, 401], 'for who is signed in');
 const ben = await post('impersonation/start', { id: 2 });
 same((await ask(s, '/order-items', { headers: { Cookie: ben.cookie } })).status, 200, 'and it works');
-r = await rpc(s, 'app.pages.order_items_create', ['A box', 2, 'x', true, 'y'], ben.cookie);
+r = await rpc(s, 'app.pages.order_items_create', ['A box', '2', 'x', true, 'y'], ben.cookie);
 check(r.status === 200 && JSON.stringify(r.json).includes('A box'), 'with a field that is a word of C++', r.text);
 same((await rpc(s, 'app.pages.order_items_create', ['A box', 2, 'x', true, 'y'])).status, 401, 'nobody else adds one');
 same([(await post('ui/crud', {})).status, (await post('ui/crud', { model: 'a b' })).status, (await post('ui/crud', { model: 'Thing' })).status, (await post('ui/crud', { model: 'Thing', fields: 'x y' })).status, (await post('ui/crud', { model: 'lyn_jobs' })).status], [400, 422, 422, 422, 422], 'mistakes');

@@ -10,8 +10,12 @@ void lyn_app_bootstrap(lyn::App&) {
     lyn::Db::execScript("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT NOT NULL, password_hash TEXT NOT NULL DEFAULT 'none', remember_token TEXT, apiKey TEXT, pwd TEXT, user_ssn TEXT, joined_by TEXT, role TEXT NOT NULL DEFAULT 'member', isAdmin INTEGER, is_staff INTEGER, permissions TEXT, administrator TEXT, role_since TEXT);"
         "CREATE TABLE IF NOT EXISTS admins (id INTEGER PRIMARY KEY, name TEXT, password TEXT NOT NULL, roles TEXT NOT NULL DEFAULT '', is_superuser INTEGER NOT NULL);"
         "CREATE TABLE IF NOT EXISTS keys (id INTEGER PRIMARY KEY, api_key TEXT, client_secret TEXT);"
+        "CREATE TABLE IF NOT EXISTS \\"order\\" (id INTEGER PRIMARY KEY, name TEXT, seen INTEGER);"
+        "CREATE TRIGGER IF NOT EXISTS keep BEFORE DELETE ON \\"order\\" WHEN OLD.name = 'kept' BEGIN SELECT RAISE(IGNORE); END;"
+        "CREATE TRIGGER IF NOT EXISTS refuse BEFORE INSERT ON \\"order\\" WHEN NEW.name = 'refused' BEGIN SELECT RAISE(IGNORE); END;"
         "CREATE TABLE IF NOT EXISTS invites (token TEXT PRIMARY KEY, email TEXT) WITHOUT ROWID");
     lyn::Db::exec("INSERT OR IGNORE INTO users VALUES (1,'Ada','ada@example.com','THEHASH','THETOKEN','THEKEY','THEPWD','THESSN','Olga','THEROLE',1,0,'THEPERMISSION','no','2026')");
+    lyn::Db::exec("INSERT OR IGNORE INTO \\"order\\" VALUES (9007199254740992,'even',1), (9007199254740993,'odd',9223372036854775807), (7,'kept',-9007199254740993)");
     lyn::Db::exec("INSERT OR IGNORE INTO invites VALUES ('THEINVITE','ben@example.com')");
 }
 `,
@@ -32,7 +36,8 @@ try {
     const list = await page('/users', t => t.includes('ada@example.com') && t.includes('"rows"') && t.includes('LIMIT') === false && (virtual ? t.includes('crud-rows') : t.includes('pager')));
     same([list.status, list.text.includes('ada@example.com'), shown(list)], [200, true, []], 'the page has the row, and no secret or right anywhere in it');
     const more = await rpc(s, 'app.pages.users_create', ['Ben', 'ben@example.com', 'Ada', '', '', 'mine', 'admin', 1]);
-    const after = await rpc(s, 'app.pages.users_delete', virtual ? ['9'] : ['9', 1]);
+    await rpc(s, 'app.pages.users_create', ['Cy', 'cy@example.com', 'Ada', '', '']);
+    const after = await rpc(s, 'app.pages.users_delete', [await sql("SELECT MAX(id) FROM users WHERE name = 'Cy'"), ...(virtual ? [] : [1])]);
     same([after.status, after.text.includes('ada@example.com'), shown(more), shown(after)], [200, true, [], []], 'nor has an answer of its functions');
     same(await sql("SELECT DISTINCT password_hash, role, isAdmin, is_staff FROM users WHERE name = 'Ben'"), more.status === 200 ? 'none|member||' : '', 'nobody sets one from there');
     same(await sql('SELECT password_hash, role FROM users WHERE id = 1'), 'THEHASH|THEROLE', 'and those of the old row stay');
@@ -50,6 +55,19 @@ try {
   same([invites.status, /found by token only/.test(invites.error)], [422, true], 'nor is a secret what a row is found by');
   same((await crud('invites', { fields: 'token, email' })).status, 200, 'unless it is named');
   same([(await crud('users', { fields: 'nothing', force: true })).status, (await crud('users', { fields: 'id', force: true })).status], [422, 422], 'a column that isn\'t there, and no column');
+  // Numbers that a browser would round are text, by which it is that row and not the one beside it
+  same((await crud('order')).status, 200, 'a table whose name is a word of SQL');
+  const orders = await page('/order', t => t.includes('odd'));
+  check(['"9007199254740993"', '"9007199254740992"', '"9223372036854775807"', '"-9007199254740993"'].every(n => orders.text.replaceAll('&quot;', '"').includes(n)), 'large numbers reach the page as text', orders.text.slice(-3000));
+  const gone = await rpc(s, 'app.pages.order_delete', ['9007199254740993', 1]);
+  same([gone.status, await sql('SELECT group_concat(name) FROM (SELECT name FROM "order" ORDER BY id)')], [200, 'kept,even'], 'Delete takes the row that was chosen, not its neighbour');
+  const again = await rpc(s, 'app.pages.order_delete', ['9007199254740993', 1]);
+  same((await rpc(s, 'app.pages.order_create', ['typed', '9007199254740993'])).status, 200, 'a large number that was typed');
+  same(await sql(`SELECT seen, typeof(seen) FROM "order" WHERE name = 'typed'`), '9007199254740993|integer', 'is kept as it was typed');
+  const kept = await rpc(s, 'app.pages.order_delete', ['7', 1]), refused = await rpc(s, 'app.pages.order_create', ['refused', '1']);
+  same([again.status, kept.status, refused.status], [404, 404, 422], 'a row that is gone, one that the table keeps and one that it doesn\'t take: an error each');
+  check(/wasn't deleted/.test(kept.text) && /wasn't added/.test(refused.text), 'that says so', kept.text + refused.text);
+  same((await crud('order', { force: true })).status, 200, 'and it is written again while the app has it loaded');
   check((await page('/admins', () => true)).status === 200, 'all of them compile', s.log.slice(-1500));
 } finally { await s.stop(); }
 same((await run(['check', dir])).code, 0, 'and lyncpp check finds nothing');

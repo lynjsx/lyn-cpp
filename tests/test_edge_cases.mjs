@@ -353,7 +353,7 @@ try {
   check(await settle('/codes'), 'and it builds', s.log.slice(-2000));
   same((await post('migrations/run')).json?.applied?.length, 2, 'the migrations run');
   for (const url of ['/product', '/categories', '/order-items', '/order', '/codes', '/countries', '/we-ird-tab', '/script-b', '/n', '/entries', '/wides']) same((await ask(s, url)).status, 200, `${url} works`);
-  same((await rpc(s, 'app.pages.order_create', ['</b>', 7])).json?.result?.rows?.map(r => [r.group, r.count]), [['</b>', '7'], ['one', '5']], 'it adds to a table and column that are words of SQL');
+  same((await rpc(s, 'app.pages.order_create', ['</b>', '7'])).json?.result?.rows?.map(r => [r.group, r.count]), [['</b>', '7'], ['one', '5']], 'it adds to a table and column that are words of SQL');
   const codes = (await rpc(s, 'app.pages.codes_create', ['x2', 'Third'])).json.result.rows;
   same([codes.map(r => [r.row_id, r.f_id]), (await rpc(s, 'app.pages.codes_delete', ['2', 1])).json.result.rows.map(r => r.label)], [[['3', 'x2'], ['2', 'x1'], ['1', 'x1']], ['Third', 'First']], 'Delete takes one row, also when two have the same id');
   same((await rpc(s, 'app.pages.countries_delete', ['NL'])).json?.result?.rows?.map(r => r.code), ['PH'], 'a key that is text');
