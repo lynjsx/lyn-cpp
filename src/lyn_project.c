@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_project.h"
+#include "lyn_activity.h"
 #include "lyn_core.h"
 #include "lyn_crypto.h"
 #include "lyn_runtime.h"
@@ -1069,21 +1070,21 @@ LynApp *lyn_app_broken(const char *root_dir, const LynVal *errors) {
     LynVal *known = lyn_arr();
     LynApp *app = new_app(root_dir, true, known);
     lyn_free(known);
-    LynBuf b;
+    LynBuf b, text;
     lynbuf_init(&b);
+    lynbuf_init(&text);
     lynbuf_puts(&b, "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\" /><title>This app doesn't compile</title>"
                     "<meta name=\"lyn-hmr\" content=\"/_lyn/hmr\" /></head><body style=\"font-family:system-ui;margin:40px\">"
                     "<h1>This app doesn't compile</h1><pre style=\"white-space:pre-wrap\">");
     for (size_t i = 0; i < lyn_arr_len(errors); i++) {
         const LynVal *e = lyn_arr_get(errors, i);
         const char *file = lyn_obj_get_str(e, "file", "");
-        LynBuf line;
-        lynbuf_init(&line);
-        if (*file) lynbuf_appendf(&line, "%s:%lld: ", file, (long long)lyn_obj_get_int(e, "line", 1));
-        lynbuf_appendf(&line, "%s\n", lyn_obj_get_str(e, "message", ""));
-        lyn_html_escape_into(line.data, line.len, &b);
-        lynbuf_free(&line);
+        if (*file) lynbuf_appendf(&text, "%s:%lld: ", file, (long long)lyn_obj_get_int(e, "line", 1));
+        lynbuf_appendf(&text, "%s\n", lyn_obj_get_str(e, "message", ""));
     }
+    app->error_text = lyn_mask_secrets(&app->env, text.data ? text.data : ""); /* (a source file can hold a password) */
+    lynbuf_free(&text);
+    lyn_html_escape_into(app->error_text, strlen(app->error_text), &b);
     lynbuf_puts(&b, "</pre>");
     static const char *const JS[] = {"lyn.js", "nav.js", "hmr.js", NULL};
     for (int i = 0; JS[i]; i++) lynbuf_appendf(&b, "<script src=\"/_lyn/assets/%s?v=%s\" data-lyn-runtime></script>", JS[i], lyn_runtime_version());
@@ -1145,6 +1146,7 @@ void lyn_app_free(LynApp *app) {
     free(app->layout_comp);
     free(app->notfound_comp);
     free(app->error_page);
+    free(app->error_text);
     free(app->root_dir);
     free(app);
 }

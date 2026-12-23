@@ -117,9 +117,10 @@ export const rpc = (s, fn, args = [], cookie = '', headers = {}) => ask(s, '/_ly
   headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1', ...(cookie ? { Cookie: cookie } : {}), ...headers },
 });
 
-const CHROME = [process.env.CHROME, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(f => f && fs.existsSync(f));
+// LYN_TEST_NO_BROWSER=1 leaves out what needs a browser, for a computer where none may be started
+const CHROME = process.env.LYN_TEST_NO_BROWSER ? '' : [process.env.CHROME, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(f => f && fs.existsSync(f));
 
-/** A headless Chrome, or null when there is none on this computer; in CI that is an error, so nothing is left out unseen */
+/** A headless Chrome, or null when there is none on this computer or none may be started; in CI that is an error, so nothing is left out unseen */
 export async function chrome(port) {
   if (!CHROME) {
     if (process.env.CI) throw new Error('There is no Chrome: set CHROME to its path');

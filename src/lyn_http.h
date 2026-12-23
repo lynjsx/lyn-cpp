@@ -51,6 +51,9 @@ bool lyn_http_is_this_computer(const LynVal *req, const char **why);
 bool lyn_http_is_this_computer_as(const LynApp *app, const char *key, const LynVal *req, const char **why);
 #define LYN_WHY_NAME "only as localhost" /* why, when nothing but the name is wrong */
 
+/* May this visitor see what an error tells: its message, paths, source code? Only while developing, at this computer */
+bool lyn_http_sees_errors(const LynApp *app, const LynVal *req);
+
 /* May it sign in to the Admin Console with one click, without a password? */
 bool lyn_http_quick_sign_in(const LynApp *app, const LynVal *req);
 

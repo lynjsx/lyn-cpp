@@ -295,6 +295,12 @@ bool lyn_http_dev_allowed(const LynApp *app, const LynVal *req, const char **why
     return true;
 }
 
+/* What an error tells (its message, paths, source code) is for the developer: a browser at this computer, by the rule that
+ * Studio has, and never in production */
+bool lyn_http_sees_errors(const LynApp *app, const LynVal *req) {
+    return app && !lyn_env_is_prod(&app->env) && lyn_http_is_this_computer_as(app, "LYN_STUDIO_HOSTS", req, NULL);
+}
+
 /* Signing in to the Admin Console with one click and no password: for the developer at this computer, until LYN_ADMIN_PASSWORD
  * or LYN_ADMIN_PASSWORD_HASH says who may come in. The sessions it makes work only while this is true (lyn_req_init). */
 bool lyn_http_quick_sign_in(const LynApp *app, const LynVal *req) {
@@ -772,6 +778,22 @@ static void plain_page(LynHttpResponse *resp, int status, const char *title) {
     int n = snprintf(html, sizeof(html), "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\" /><title>%s</title></head>"
                      "<body><h1>%d %s</h1></body></html>\n", title, status, title);
     lyn_http_resp_set_body(resp, status, "text/html; charset=utf-8", html, (size_t)n);
+}
+
+/* An error of the development server for everybody but the developer. (A page that is open shows the title and the text over
+ * itself, with these line breaks: runtime/dist/hmr.js) */
+static void error_page_for_others(LynHttpResponse *resp) {
+    static const char html[] = "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><title>Lyn error</title></head>\n"
+        "<body>\n<h1>Something went wrong</h1>\n<p>The details are in the terminal of the development server, and in a browser on the developer's own computer.</p>\n</body>\n</html>\n";
+    lyn_http_resp_set_body(resp, 500, "text/html; charset=utf-8", html, sizeof(html) - 1);
+}
+
+/* Is it code that asks, and not a browser that opens a page? */
+static bool wants_json(const LynVal *req) {
+    const LynVal *hdrs = lyn_obj_get(req, "headers");
+    const char *accept = lyn_http_header(hdrs, "Accept"), *type = lyn_http_header(hdrs, "Content-Type");
+    return lyn_http_header(hdrs, "X-Lyn-Rpc") || lyn_http_header(hdrs, "X-Lyn-Admin") || (accept && strstr(accept, "json") && !strstr(accept, "text/html")) ||
+           (type && lyn_strncasecmp(type, "application/json", 16) == 0) || strncmp(lyn_obj_get_str(req, "path", ""), "/api/", 5) == 0;
 }
 
 static void page_result(LynReqCtx *rc, LynHttpResponse *resp, char *doc) {
@@ -1421,7 +1443,11 @@ void lyn_http_handle(LynApp *app, LynVal *req, LynHttpResponse *resp) {
     }
     /* Studio works then, too: its Diagnostics say why */
     if (app->error_page && strcmp(path, "/_lyn/studio") != 0 && strncmp(path, "/_lyn/studio/", 13) != 0) {
-        lyn_http_resp_set_body(resp, 500, "text/html; charset=utf-8", app->error_page, strlen(app->error_page));
+        bool here = lyn_http_sees_errors(app, req);
+        lyn_obj_set_str(resp->headers, "Cache-Control", "no-store");
+        if (wants_json(req)) json_error(resp, 500, here ? app->error_text : "Server error");
+        else if (here) lyn_http_resp_set_body(resp, 500, "text/html; charset=utf-8", app->error_page, strlen(app->error_page));
+        else error_page_for_others(resp);
         goto done;
     }
     if (reads && strncmp(path, "/_lyn/", 6) != 0 && strcmp(path, "/") != 0 &&
