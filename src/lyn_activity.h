@@ -27,6 +27,10 @@ extern "C" {
  * secret settings in .env. mask_secrets leaves the length, mask_message gives 1,000 characters at most. Free them. */
 char *lyn_mask_secrets(const LynEnv *env, const char *text);
 char *lyn_mask_message(const LynEnv *env, const char *text);
+/* An address without the values of secret names in its query, those of an address in it included: /login?next=/reset?token=x */
+char *lyn_mask_url(const char *url);
+/* Is a value of a query an address with a secret in its own query, however often it is encoded? */
+bool  lyn_holds_secret(const char *value);
 /* Studio's {"error": msg}, masked */
 void lyn_studio_fail(const LynApp *app, LynHttpResponse *resp, int status, const char *msg);
 

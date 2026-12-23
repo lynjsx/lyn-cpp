@@ -98,6 +98,62 @@ static size_t password_at(const char *p, size_t *before) {
     return 0;
 }
 
+/* Do the first n characters of a word end with a quote that closes, as in {"id":7? One at the start, or after a sign as in
+ * dsn=":secret@host", opens. */
+static bool quote_ends(const char *w, size_t n) {
+    if (!n || (w[n - 1] != '"' && w[n - 1] != '\'')) return false;
+    while (n && strchr("\"'\\", w[n - 1])) n--; /* (also \", in JSON that is a text of other JSON) */
+    return n && !strchr("(<[{=,;:`", w[n - 1]);
+}
+
+static bool secret_name(const char *s, size_t len) {
+    char *name = lyn_path_decode(s, len);
+    for (char *p = name; *p; p++) if (*p == '-') *p = '_';
+    bool yes = lyn_db_is_secret_column(name) || lyn_env_key_is_secret(name);
+    free(name);
+    return yes;
+}
+
+/* At p, behind one of ?&; : the lengths of a name and of its value. false: it isn't name=value */
+static bool query_part(const char *p, size_t *name, size_t *value) {
+    *name = strcspn(p, "=&;?# \t\r\n");
+    if (!*name || p[*name] != '=') return false;
+    *value = strcspn(p + *name + 1, "&;# \t\r\n");
+    return *value > 0;
+}
+
+bool lyn_holds_secret(const char *value) {
+    char *v = lyn_strdup(value);
+    bool yes = false, more = true;
+    for (int i = 0; i < 4 && !yes && more; i++) {
+        size_t n, len;
+        for (const char *p = v; !yes && (p = strpbrk(p, "?&;")); ) yes = query_part(++p, &n, &len) && secret_name(p, n);
+        char *plain = lyn_path_decode(v, strlen(v));
+        more = strcmp(plain, v) != 0;
+        free(v);
+        v = plain;
+    }
+    free(v);
+    return yes || more; /* (encoded more often than any program does: what it says isn't known) */
+}
+
+char *lyn_mask_url(const char *url) {
+    LynBuf b;
+    lynbuf_init(&b);
+    lynbuf_puts(&b, "");
+    for (const char *p = url; *p;) {
+        size_t n, len;
+        char c = *p++;
+        lynbuf_putc(&b, c);
+        if (!strchr("?&;", c) || !query_part(p, &n, &len)) continue;
+        char *value = lyn_strndup(p + n + 1, len);
+        if (secret_name(p, n) || lyn_holds_secret(value)) { lynbuf_append(&b, p, n + 1); lynbuf_puts(&b, MASK); p += n + 1 + len; }
+        else { lynbuf_append(&b, p, n + 1 + len); p += n + 1 + len; }
+        free(value);
+    }
+    return lynbuf_steal(&b);
+}
+
 /* A word without what an address in it has before its last @ (S3cr/et@1 is a password somebody has): redis://app:secret@host,
  * and app:secret@host, as many clients are given it. ann@x.example has no password and stays. */
 static void without_password(LynBuf *out, const char *w, size_t len) {
@@ -107,7 +163,7 @@ static void without_password(LynBuf *out, const char *w, size_t len) {
     for (size_t i = 0; i + 3 <= at && from == len; i++) if (memcmp(w + i, "://", 3) == 0) from = i + 3;
     /* else from the user before the first colon with something behind it; not those of {"id":7,"to":"ann@x.example"} */
     for (size_t i = 0; i < at && from == len; i++) {
-        if (w[i] != ':' || i + 1 == at || (i > 0 && w[i - 1] == '"')) continue;
+        if (w[i] != ':' || i + 1 == at || quote_ends(w, i)) continue;
         for (from = i; from > 0 && !strchr("\"'`(<[{=,;", w[from - 1]);) from--;
     }
     if (from == len) { lynbuf_append(out, w, len); return; }
@@ -152,7 +208,9 @@ char *lyn_mask_secrets(const LynEnv *env, const char *text) {
         if (n) { lynbuf_append(&c, p, before); lynbuf_puts(&c, MASK); p += n; } else lynbuf_putc(&c, *p++);
     }
     lynbuf_free(&b);
-    return c.data ? lynbuf_steal(&c) : lyn_strdup("");
+    char *all = lyn_mask_url(c.data ? c.data : "");
+    lynbuf_free(&c);
+    return all;
 }
 
 char *lyn_mask_message(const LynEnv *env, const char *text) {
