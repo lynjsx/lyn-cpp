@@ -405,7 +405,14 @@ static void put_headers(LynBuf *wire, const LynHttpResponse *resp) {
     for (size_t i = 0; i < resp->headers->u.o.len; i++) {
         const char *hk = resp->headers->u.o.entries[i].key;
         const char *hv = lyn_as_str(resp->headers->u.o.entries[i].val, "");
-        if (!lyn_has_crlf(hk, strlen(hk)) && !lyn_has_crlf(hv, strlen(hv))) lynbuf_appendf(wire, "%s: %s\r\n", hk, hv);
+        if (lyn_has_crlf(hk, strlen(hk)) || lyn_has_crlf(hv, strlen(hv))) continue;
+        lynbuf_appendf(wire, "%s: ", hk);
+        /* An address is ASCII: programs in between read other bytes each in their own way. The rest stays, also a %41 */
+        if (lyn_strcasecmp(hk, "Location") == 0) {
+            for (const unsigned char *p = (const unsigned char *)hv; *p; p++)
+                if (*p > 0x20 && *p < 0x7f) lynbuf_putc(wire, (char)*p); else lynbuf_appendf(wire, "%%%02X", *p);
+        } else lynbuf_puts(wire, hv);
+        lynbuf_puts(wire, "\r\n");
     }
     for (size_t i = 0; i < lyn_arr_len(resp->set_cookies); i++) {
         const char *ck = lyn_as_str(lyn_arr_get(resp->set_cookies, i), "");
