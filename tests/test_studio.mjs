@@ -322,7 +322,7 @@ same([crud.ok, crud.path, crud.component, crud.table, crud.route, typeof crud.mo
 check(await settle('/teas'), 'and the page works', s.log.slice(-1500));
 let list = await ask(s, '/teas');
 check(list.text.includes('Sencha') && list.text.includes('Assam'), 'with its rows');
-let r = await rpc(s, 'app.pages.teas_create', ['mug', 'Mug', 12.5, '3']);
+let r = await rpc(s, 'app.pages.teas_create', ['mug', 'Mug', '12.5', '3']);
 check(r.status === 200 && JSON.stringify(r.json).includes('Mug'), 'it adds one', r.text);
 r = await rpc(s, 'app.pages.teas_delete', ['1', 1]);
 check(r.status === 200 && !JSON.stringify(r.json).includes('Assam'), 'and deletes one', r.text);

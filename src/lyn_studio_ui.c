@@ -376,7 +376,7 @@ static void api_install(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
  * functions. Without the table, a migration that makes it.
  * ========================================================================= */
 
-typedef struct { char name[64]; char type[16]; } CrudField;
+typedef struct { char name[64]; char type[16]; bool nullable; } CrudField; /* nullable: left empty it is NULL */
 
 static bool ident(const char *s) {
     if (!s || !(isalpha((unsigned char)*s) || *s == '_') || strlen(s) > 60) return false;
@@ -395,9 +395,9 @@ static bool field_name(const char *s, const char *fn, const char *comp) {
         "thread_local", "throw", "true", "try", "typedef", "typeid", "typename", "union", "unsigned", "using", "virtual", "void", "volatile",
         "wchar_t", "while", "xor", "xor_eq", "arguments", "async", "await", "debugger", "eval", "finally", "function", "import", "in",
         "instanceof", "let", "null", "of", "super", "typeof", "undefined", "var", "with", "yield", "EOF", "NAN", "NULL", "INFINITY", "assert",
-        "errno", "linux", "major", "minor", "stderr", "stdin", "stdout", "unix", "std", "lyn", "app", "list", "error", "problem", "top", "add",
+        "errno", "linux", "major", "minor", "stderr", "stdin", "stdout", "unix", "std", "lyn", "app", "list", "error", "problem", "top", "add", "added",
         "remove", "id", "page", "e", "r", NULL};
-    static const char *const OWN[] = {"_page", "_all", "_create", "_delete", NULL}, *const TYPES[] = {"", "Row", "Page", "List", NULL};
+    static const char *const OWN[] = {"_page", "_all", "_number", "_create", "_delete", NULL}, *const TYPES[] = {"", "Row", "Page", "List", NULL};
     if (!ident(s)) return false;
     char own[120];
     for (int i = 0; TAKEN[i]; i++) if (strcmp(TAKEN[i], s) == 0) return false;
@@ -427,6 +427,7 @@ static int parse_fields(const char *spec, CrudField *out, int max, char *err, si
                                : strcmp(type, "float") == 0 || strcmp(type, "real") == 0 || strcmp(type, "decimal") == 0 ? "float"
                                : strcmp(type, "bool") == 0 || strcmp(type, "boolean") == 0 ? "bool" : "string";
                 snprintf(out[n].type, sizeof(out[n].type), "%s", ty);
+                out[n].nullable = false;
                 n++;
             }
         }
@@ -519,7 +520,7 @@ static void crud_cells(LynBuf *out, const CrudKey *key, const CrudField *f, int 
 }
 
 /* var: what the page calls a field (the field's own name, or f_<name> when that means something else there) */
-static char *crud_source(const char *comp, const char *fn, const char *name, const char *slug, const char *route, const CrudKey *key, const CrudField *f, int nf, const char *left, bool virt, bool auth) {
+static char *crud_source(const char *comp, const char *fn, const char *name, const char *slug, const char *route, const CrudKey *key, const CrudField *f, int nf, const char *left, const char *needed, bool virt, bool auth) {
     const char *guard = auth ? "// @Auth\n" : "// @Public\n", *part = virt ? "List" : "Page", *make = virt ? "all" : "page";
     char title[96], var[32][72], *table = sql_in_cpp(name), *idcol = sql_in_cpp(key->column), order[160];
     label_of(slug, title, sizeof(title));
@@ -537,11 +538,13 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
         free(c);
     }
 
-    P("#include <lyn/lyn.hpp>\n\n"
-      "// The rows of the table %s, a form that adds one and Delete on each row.\n"
+    bool numbers = false;
+    for (int i = 0; i < nf; i++) numbers = numbers || strcmp(f[i].type, "int") == 0 || strcmp(f[i].type, "float") == 0;
+    P("%s#include <lyn/lyn.hpp>\n\n", numbers ? "#include <cerrno>\n#include <cmath>\n" : "");
+    P(      "// The rows of the table %s, a form that adds one and Delete on each row.\n"
       "// Made by Lyn Studio's CRUD generator: it is the app's own file now, change it as you like.\n", slug);
     if (*left) P("// Left out, as they hold secrets or rights: %s.\n", left);
-    if (strstr(left, "(can't be empty)")) P("// A row can't be added without the ones that can't be empty: set them in %s_create.\n", fn);
+    if (*needed) P("// A row can't be added without these, which have no default: %s. Set them in %s_create.\n", needed, fn);
     P("namespace app::pages {\n\n");
     P("// A row as the page shows it. Numbers are text here: NULL stays empty, and the browser rounds none\n"
       "struct %sRow {\n    std::string %s", comp, key->as);
@@ -566,10 +569,17 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
           comp, part, fn, make, table, comp, cols.data, table, order);
     }
 
-    /* create (a whole number comes as the text that was typed: the browser would round a large one) */
+    /* create (a number comes as the text that was typed: the browser would round a large one, and an empty field is none) */
+    if (numbers) P("// What was typed for a number. An empty field is NULL where the column may be, else 0\n"
+                   "static lyn::Json %s_number(const std::string& typed, const char* label, bool whole, bool optional) {\n"
+                   "    if (typed.empty()) return optional ? lyn::Json() : lyn::Json(0);\n"
+                   "    char* end = nullptr;\n    errno = 0;\n"
+                   "    const int64_t n = whole ? std::strtoll(typed.c_str(), &end, 10) : 0;\n"
+                   "    const double d = whole ? 0 : std::strtod(typed.c_str(), &end);\n"
+                   "    if (end == typed.c_str() || *end || errno || !std::isfinite(d)) throw lyn::RpcError(std::string(label) + \" has to be a \" + (whole ? \"whole \" : \"\") + \"number\", 422);\n"
+                   "    return whole ? lyn::Json(n) : lyn::Json(d);\n}\n\n", fn);
     P("%s// @RateLimit(60, 60)\n%s%s %s_create(", guard, comp, part, fn);
-    for (int i = 0; i < nf; i++)
-        P("%s%s%s", i ? ", " : "", strcmp(f[i].type, "float") == 0 ? "double " : strcmp(f[i].type, "bool") == 0 ? "bool " : "const std::string& ", var[i]);
+    for (int i = 0; i < nf; i++) P("%s%s%s", i ? ", " : "", strcmp(f[i].type, "bool") == 0 ? "bool " : "const std::string& ", var[i]);
     P(") {\n");
     if (strcmp(f[0].type, "string") == 0) { char label[96]; label_of(f[0].name, label, sizeof(label)); P("    if (%s.empty()) throw lyn::RpcError(\"%s is required\", 422);\n", var[0], label); }
     P("    int64_t added = 0;\n    try {\n        added = lyn::Db::exec(\"INSERT INTO %s (", table);
@@ -577,8 +587,16 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
     P(") VALUES (");
     for (int i = 0; i < nf; i++) P("%s", i ? ", ?" : "?");
     P(")\", {");
-    for (int i = 0; i < nf; i++) P(strcmp(f[i].type, "int") == 0 ? "%slyn::toInt(%s)" : "%s%s", i ? ", " : "", var[i]);
-    P("});\n    } catch (const std::exception&) {\n        // (the table refused it: nothing was added)\n    }\n    if (added == 0) throw lyn::RpcError(\"The row wasn't added\", 422);\n    return %s_%s(%s);\n}\n\n", fn, make, virt ? "" : "1");
+    for (int i = 0; i < nf; i++) {
+        const bool whole = strcmp(f[i].type, "int") == 0;
+        char label[96];
+        label_of(f[i].name, label, sizeof(label));
+        P("%s", i ? ", " : "");
+        if (whole || strcmp(f[i].type, "float") == 0) P("%s_number(%s, \"%s\", %s, %s)", fn, var[i], label, whole ? "true" : "false", f[i].nullable ? "true" : "false");
+        else if (i && f[i].nullable && strcmp(f[i].type, "string") == 0) P("%s.empty() ? lyn::Json() : lyn::Json(%s)", var[i], var[i]);
+        else P("%s", var[i]);
+    }
+    P("});\n    } catch (const lyn::RpcError&) {\n        throw;\n    } catch (const std::exception&) {\n        // (the table refused it: nothing was added)\n    }\n    if (added == 0) throw lyn::RpcError(\"The row wasn't added\", 422);\n    return %s_%s(%s);\n}\n\n", fn, make, virt ? "" : "1");
 
     /* delete */
     P("%s// @RateLimit(60, 60)\n%s%s %s_delete(const std::string& id%s) {\n"
@@ -590,8 +608,7 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
     P(virt ? "    auto list = lyn::state(%s_%s());\n    auto top = lyn::state(0);\n" : "    auto list = lyn::state(%s_%s(lyn::toInt(lyn::request().query(\"page\"), 1)));\n", fn, make);
     for (int i = 0; i < nf; i++) P("    auto %s = lyn::state(%s);\n", var[i], strcmp(f[i].type, "bool") == 0 ? "false" : "\"\"");
     P("    auto error = lyn::state(\"\");\n    auto add = [&](const lyn::Event& e) {\n        e.preventDefault();\n        try {\n            list = %s_create(", fn);
-    for (int i = 0; i < nf; i++)
-        P(strcmp(f[i].type, "float") == 0 ? "%slyn::toDouble(%s)" : "%s%s", i ? ", " : "", var[i]);
+    for (int i = 0; i < nf; i++) P("%s%s", i ? ", " : "", var[i]);
     P(");\n");
     for (int i = 0; i < nf; i++) P("            %s = %s;\n", var[i], strcmp(f[i].type, "bool") == 0 ? "false" : "\"\"");
     P("            error = \"\";\n        } catch (const std::exception& problem) {\n            error = problem.what();\n        }\n    };\n"
@@ -709,10 +726,24 @@ static int table_fields(LynApp *app, const char *table, const CrudField *given, 
         snprintf(out[n].type, sizeof(out[n].type), "%s", lyn_strncasecmp(t, "BOOL", 4) == 0 ? "bool" : whole ? "int"
                  : lyn_strncasecmp(t, "REAL", 4) == 0 || lyn_strncasecmp(t, "FLO", 3) == 0 || lyn_strncasecmp(t, "DOU", 3) == 0
                    || lyn_strncasecmp(t, "NUM", 3) == 0 || lyn_strncasecmp(t, "DEC", 3) == 0 ? "float" : "string");
+        out[n].nullable = !lyn_obj_get_int(c, "notnull", 0) && !lyn_obj_get_int(c, "pk", 0);
         n++;
     }
     lyn_free(cols);
     return n;
+}
+
+/* The columns that each row must have and that the page doesn't ask for: "password, created_at" */
+static void still_needed(LynApp *app, const char *table, const CrudField *f, int nf, LynBuf *out) {
+    LynVal *cols = lyn_db_table_info(app->db, table);
+    for (size_t i = 0; i < lyn_arr_len(cols); i++) {
+        const LynVal *c = lyn_arr_get(cols, i), *d = lyn_obj_get(c, "dflt_value");
+        const char *name = lyn_obj_get_str(c, "name", "");
+        if (field_at(f, nf, name) >= 0 || !lyn_obj_get_int(c, "notnull", 0) || lyn_obj_get_int(c, "pk", 0) || (d && d->type != LYN_NULL)) continue;
+        if (out->len) lynbuf_puts(out, ", ");
+        for (const char *p = name; *p; p++) lynbuf_putc(out, (unsigned char)*p < ' ' || *p == '\\' ? '?' : *p); /* (a name may have a line break) */
+    }
+    lyn_free(cols);
 }
 
 /* The table that a model or table name means: the name itself, else what the model's table would be called, whether it was
@@ -811,7 +842,7 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
     if (*spec) {
         for (int i = 0; exists && i < ng; i++) {
             int k = field_at(fields, nf, given[i].name);
-            if (k >= 0) snprintf(given[i].name, sizeof(given[i].name), "%s", fields[k].name);
+            if (k >= 0) { snprintf(given[i].name, sizeof(given[i].name), "%s", fields[k].name); given[i].nullable = fields[k].nullable; }
             else { snprintf(err, sizeof(err), "The table %.200s has no column %s to edit", table, given[i].name); fail(app, resp, 422, err); return; }
         }
         memcpy(fields, given, sizeof(fields));
@@ -856,7 +887,12 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
         fail(app, resp, 409, err);
         return;
     }
-    char *src = crud_source(comp, file, table, slug, route, &key, fields, nf, left_out, virt, auth);
+    LynBuf needed;
+    lynbuf_init(&needed);
+    lynbuf_puts(&needed, "");
+    if (exists) still_needed(app, table, fields, nf, &needed);
+    char *src = crud_source(comp, file, table, slug, route, &key, fields, nf, left_out, needed.data, virt, auth);
+    lynbuf_free(&needed);
     LynVal *names = components_of(src, "crud" LYN_EXT, err, sizeof(err));
     int status = 500;
     bool ok = names != NULL && write_new(app->paths->pages, comp, app->paths->ext, src, force, path, sizeof(path), &status, err, sizeof(err));

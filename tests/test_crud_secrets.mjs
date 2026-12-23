@@ -13,6 +13,8 @@ void lyn_app_bootstrap(lyn::App&) {
         "CREATE TABLE IF NOT EXISTS \\"order\\" (id INTEGER PRIMARY KEY, name TEXT, seen INTEGER);"
         "CREATE TRIGGER IF NOT EXISTS keep BEFORE DELETE ON \\"order\\" WHEN OLD.name = 'kept' BEGIN SELECT RAISE(IGNORE); END;"
         "CREATE TRIGGER IF NOT EXISTS refuse BEFORE INSERT ON \\"order\\" WHEN NEW.name = 'refused' BEGIN SELECT RAISE(IGNORE); END;"
+        "CREATE TABLE IF NOT EXISTS parcels (id INTEGER PRIMARY KEY, label TEXT, code TEXT UNIQUE, parent INTEGER REFERENCES parcels (id), weight REAL, pieces INTEGER NOT NULL, added REAL NOT NULL DEFAULT 3);"
+        "CREATE TABLE IF NOT EXISTS visits (id INTEGER PRIMARY KEY, who TEXT NOT NULL, created_at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'new');"
         "CREATE TABLE IF NOT EXISTS invites (token TEXT PRIMARY KEY, email TEXT) WITHOUT ROWID");
     lyn::Db::exec("INSERT OR IGNORE INTO users VALUES (1,'Ada','ada@example.com','THEHASH','THETOKEN','THEKEY','THEPWD','THESSN','Olga','THEROLE',1,0,'THEPERMISSION','no','2026')");
     lyn::Db::exec("INSERT OR IGNORE INTO \\"order\\" VALUES (9007199254740992,'even',1), (9007199254740993,'odd',9223372036854775807), (7,'kept',-9007199254740993)");
@@ -47,7 +49,7 @@ try {
   same([named.status, fields(named.source), named.source.includes('Left out')], [200, ['email', 'remember_token', 'role'], false], 'what the developer names is on the page');
   const admins = await crud('admins');
   same([admins.status, fields(admins.source)], [200, ['name']], 'a table that needs one of them');
-  check(admins.source.includes("password (can't be empty), roles, is_superuser (can't be empty).\n") && admins.source.includes('set them in admins_create.\n'), 'says so in the page', admins.source.slice(0, 500));
+  check(admins.source.includes("password (can't be empty), roles, is_superuser (can't be empty).\n") && admins.source.includes('// A row can\'t be added without these, which have no default: password, is_superuser. Set them in admins_create.\n'), 'says so in the page', admins.source.slice(0, 500));
   const keys = await crud('keys');
   same([keys.status, /api_key, client_secret/.test(keys.error), fs.existsSync(path.join(dir, 'ui/pages/Keys.lyncpp'))], [422, true, false], 'a table of secrets only: told, and nothing written');
   same((await crud('keys', { fields: 'client_secret' })).status, 200, 'unless they are named');
@@ -67,6 +69,15 @@ try {
   const kept = await rpc(s, 'app.pages.order_delete', ['7', 1]), refused = await rpc(s, 'app.pages.order_create', ['refused', '1']);
   same([again.status, kept.status, refused.status], [404, 404, 422], 'a row that is gone, one that the table keeps and one that it doesn\'t take: an error each');
   check(/wasn't deleted/.test(kept.text) && /wasn't added/.test(refused.text), 'that says so', kept.text + refused.text);
+  // A field left empty has no value where the column may have none, and what is no number isn't a part of one
+  const parcels = await crud('parcels'), visits = await crud('visits');
+  same([parcels.status, parcels.source.includes('// A row can'), visits.source.split('\n').filter(l => l.startsWith('// A row can'))], [200, false, ["// A row can't be added without these, which have no default: created_at. Set them in visits_create."]], 'a time that each row must have is named');
+  await page('/parcels', () => true);
+  const add = async (...a) => { const p = (await rpc(s, 'app.pages.parcels_create', a)).json; return p?.ok ? sql('SELECT id, code, parent, weight, pieces, added, typeof(code), typeof(parent), typeof(weight) FROM parcels ORDER BY id DESC LIMIT 1') : p?.error; };
+  same([await add('a', '', '', '', '', ''), await add('b', '', '1', '1.5', '2', '-1e3'), await add('c', 'x', '', '', '9223372036854775807', '0')],
+    ['1||||0|0.0|null|null|null', '2||1|1.5|2|-1000.0|null|integer|real', '3|x|||9223372036854775807|0.0|text|null|null'], 'empty fields are NULL where the column may be, else 0; two rows without a code');
+  same([await add('d', '', 'x', '', '1', ''), await add('d', '', '', '12kg', '1', ''), await add('d', '', '', 'nan', '1', ''), await add('d', '', '', '', '1.5', ''), await add('d', '', '', '', '9223372036854775808', ''), await add('d', 'x', '', '', '1', '')],
+    ['Parent has to be a whole number', 'Weight has to be a number', 'Weight has to be a number', 'Pieces has to be a whole number', 'Pieces has to be a whole number', "The row wasn't added"], 'what is no number is refused');
   same((await crud('order', { force: true })).status, 200, 'and it is written again while the app has it loaded');
   check((await page('/admins', () => true)).status === 200, 'all of them compile', s.log.slice(-1500));
 } finally { await s.stop(); }
