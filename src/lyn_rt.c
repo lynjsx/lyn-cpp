@@ -58,7 +58,7 @@ LynVal *lyn_rt_live(LynRt *rt, const char *name, const char *channel, LynVal *fi
     LynRtVar *x = add_var(rt, name, lyn_v_val(first));
     LynVal *m = x->live = lyn_obj();
     lyn_obj_set_str(m, "channel", channel ? channel : "");
-    if (rt->rc && rt->rc->app) lyn_obj_set_int(m, "cursor", rt->rc->app->live.cursor);
+    if (rt->rc && rt->rc->app) lyn_obj_set_int(m, "cursor", rt->rc->live_from);
     if (wire) {
         lyn_obj_set_str(m, "rpc", wire);
         LynVal *a;

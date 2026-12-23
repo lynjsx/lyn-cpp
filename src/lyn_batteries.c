@@ -1118,11 +1118,19 @@ LynVal *lyn_mailer_sent(LynMailer *m) {
  * Live Channels (Deny-by-default H-19, ETag 304, SSE)
  * ========================================================================= */
 
+static int64_t clock_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* The numbers of events go on where the clock is, so they never start over: a page that was open before a restart has seen
+ * higher ones than 1, 2, 3 and would pass over those. */
 void lyn_live_init(LynLive *l) {
     memset(l, 0, sizeof(*l));
     l->events = lyn_arr();
     l->allowed_channels = lyn_obj();
-    l->cursor = 0;
+    l->cursor = l->lost = clock_ms();
     pthread_mutex_init(&l->mu, NULL);
 }
 
@@ -1183,25 +1191,36 @@ bool lyn_live_authorize(LynLive *l, const char *channel, const char *user_id, co
     return allowed;
 }
 
+/* Only the last so many stay; lost: the number of the newest event that isn't there any more */
+static void keep_newest(LynLive *l, size_t keep) {
+    LynVal *all = l->events;
+    if (all->u.a.len <= keep) return;
+    size_t gone = all->u.a.len - keep;
+    l->lost = lyn_obj_get_int(all->u.a.items[gone - 1], "cursor", l->lost);
+    for (size_t i = 0; i < gone; i++) lyn_free(all->u.a.items[i]);
+    memmove(all->u.a.items, all->u.a.items + gone, keep * sizeof(*all->u.a.items));
+    all->u.a.len = keep;
+}
+
+int64_t lyn_live_latest(LynLive *l) {
+    pthread_mutex_lock(&l->mu);
+    int64_t c = l->cursor;
+    pthread_mutex_unlock(&l->mu);
+    return c;
+}
+
 int64_t lyn_live_emit(LynLive *l, const char *channel, const LynVal *payload) {
     if (!l || !channel) return 0;
     pthread_mutex_lock(&l->mu);
-    l->cursor++;
+    int64_t now = clock_ms();
+    l->cursor = l->cursor + 1 > now ? l->cursor + 1 : now;
     LynVal *ev = lyn_obj();
     lyn_obj_set_int(ev, "cursor", l->cursor);
     lyn_obj_set_str(ev, "channel", channel);
     lyn_obj_set(ev, "payload", payload ? lyn_clone(payload) : lyn_obj());
     lyn_obj_set_int(ev, "ts", (int64_t)time(NULL));
     lyn_arr_push(l->events, ev);
-    if (l->events->u.a.len > 1000) {
-        /* keep latest 500 */
-        LynVal *trimmed = lyn_arr();
-        for (size_t i = l->events->u.a.len - 500; i < l->events->u.a.len; i++) {
-            lyn_arr_push(trimmed, lyn_clone(l->events->u.a.items[i]));
-        }
-        lyn_free(l->events);
-        l->events = trimmed;
-    }
+    if (l->events->u.a.len > 1000) keep_newest(l, 500);
     int64_t c = l->cursor;
     pthread_mutex_unlock(&l->mu);
     return c;
@@ -1226,6 +1245,23 @@ LynVal *lyn_live_since(LynLive *l, const char *channel, int64_t since_cursor, in
     if (!l) return out;
     pthread_mutex_lock(&l->mu);
     int64_t latest = l->cursor;
+    /* Who comes with a number from before the last restart, or slept through more than is kept, may have missed something:
+     * one event without a payload for each channel, which makes a page read the value again. The same when the clock was set
+     * back since. */
+    if (since_cursor > 0 && channel && strcmp(channel, "*") != 0 && (since_cursor < l->lost || since_cursor > latest)) {
+        for (const char *p = channel; *p;) {
+            size_t len = strcspn(p, ",");
+            char *name = lyn_strndup(p, len);
+            LynVal *ev = lyn_obj();
+            lyn_obj_set_int(ev, "cursor", since_cursor > latest ? latest : l->lost);
+            lyn_obj_set_str(ev, "channel", name);
+            lyn_obj_set(ev, "payload", lyn_null());
+            lyn_obj_set_int(ev, "ts", (int64_t)time(NULL));
+            if (*name) lyn_arr_push(out, ev); else lyn_free(ev);
+            free(name);
+            p += len + (p[len] ? 1 : 0);
+        }
+    }
     for (size_t i = 0; i < l->events->u.a.len; i++) {
         LynVal *ev = l->events->u.a.items[i];
         int64_t c = lyn_obj_get_int(ev, "cursor", 0);
@@ -1243,14 +1279,7 @@ LynVal *lyn_live_since(LynLive *l, const char *channel, int64_t since_cursor, in
 void lyn_live_prune(LynLive *l, size_t keep_max) {
     if (!l) return;
     pthread_mutex_lock(&l->mu);
-    if (l->events->u.a.len > keep_max) {
-        LynVal *trimmed = lyn_arr();
-        for (size_t i = l->events->u.a.len - keep_max; i < l->events->u.a.len; i++) {
-            lyn_arr_push(trimmed, lyn_clone(l->events->u.a.items[i]));
-        }
-        lyn_free(l->events);
-        l->events = trimmed;
-    }
+    keep_newest(l, keep_max);
     pthread_mutex_unlock(&l->mu);
 }
 
