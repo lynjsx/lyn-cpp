@@ -116,7 +116,7 @@ try {
   check(/no answer from postgres:/.test(s.log) && !s.log.includes('hunter2secret') && !s.log.includes(KEY), 'and in the terminal', s.log);
   same((await ask(s, '/api/sql')).json, 1, 'statements that fail');
   for (let i = 0; i < 200 && !/@Scheduled nightly: /.test(s.log); i++) await sleep(25);
-  const told = s.log.split('\n').filter(l => /SQL: |nightly/.test(l));
+  const told = [...new Set(s.log.split('\n').filter(l => /SQL: |nightly/.test(l)))]; // (the task runs again when a minute begins meanwhile)
   same([told.length, told.filter(l => l.includes('hunter2secret') || l.includes(KEY)), told.some(l => l.includes('WHERE password = ••')), told.some(l => l.includes("SELECT '...', '...'")), told.some(l => l.includes('no answer from redis:'))], [3, [], true, true, true], 'nor has the terminal those of statements and tasks', s.log);
   const said = await ask(s, '/said'), saidAway = await ask(s, '/said', { headers: AWAY['behind a proxy'] });
   same([said.status, said.text.includes('Somebody else has it'), said.text], [409, true, saidAway.text], 'what the app says to its visitors is the same for all');
