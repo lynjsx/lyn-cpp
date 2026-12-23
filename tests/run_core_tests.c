@@ -745,6 +745,27 @@ int main(void) {
         lyn_free(seen);
     }
 
+    /* Without its table a session isn't kept, the Admin Console's own sign-in excepted */
+    {
+        LynDb *d = lyn_db_open(":memory:");
+        for (int console = 0; console < 2; console++) {
+            LynSession one, two;
+            lyn_session_init(&one, "app", "a secret of sixteen or more", false);
+            lyn_session_use_store(&one, d);
+            lyn_session_set(&one, console ? "_lyn_admin_mark" : "cart", lyn_str("kept"));
+            char *header = lyn_session_cookie_header(&one);
+            CHECK(header && strchr(header, '='), "a cookie goes out");
+            char *value = lyn_strdup(strchr(header, '=') + 1);
+            value[strcspn(value, ";")] = 0;
+            lyn_session_init(&two, "app", "a secret of sixteen or more", false);
+            lyn_session_use_store(&two, d);
+            CHECK(lyn_session_load(&two, value) == (console == 1), console ? "the console's sign-in is found" : "another session isn't kept in memory");
+            free(value); free(header);
+            lyn_session_free(&one); lyn_session_free(&two);
+        }
+        lyn_db_close(d);
+    }
+
     lyn_db_close(db);
     printf("PASS: %d/%d core & security checks passed!\n", g_pass, g_pass);
     return 0;
