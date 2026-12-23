@@ -387,7 +387,7 @@ static void api_impersonate_start(LynApp *app, LynReqCtx *rc, LynHttpResponse *r
         return;
     }
     if (unreadable(app, resp)) { free(id); free(email); return; }
-    LynVal *accounts = lyn_accounts_list(app, 100000);
+    LynVal *accounts = lyn_accounts_with(app, *id ? NULL : "email", (const char *const[]){*id ? id : email, NULL}, 50);
     const LynVal *target = NULL;
     for (size_t i = 0; i < lyn_arr_len(accounts) && !target; i++) {
         const LynVal *a = lyn_arr_get(accounts, i);

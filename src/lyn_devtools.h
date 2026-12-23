@@ -76,6 +76,8 @@ void lyn_studio_stop(void);
 
 /* Up to limit accounts, without secrets; [] without a table */
 LynVal *lyn_accounts_list(const LynApp *app, int limit);
+/* Those whose column (NULL: the id) says one of the texts, in any case; the caller compares again where the case matters */
+LynVal *lyn_accounts_with(const LynApp *app, const char *column, const char *const *texts, int limit);
 
 #ifdef __cplusplus
 }

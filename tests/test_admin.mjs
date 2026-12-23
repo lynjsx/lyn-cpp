@@ -537,4 +537,18 @@ try {
   const own = (await post('login', { email: 'admin', password: 'long-enough-password' })).cookie, r = await get('schema', own);
   same([r.status, r.json?.rbacSummary], [200, { permissions: 0, roles: 0, groups: 0 }], 'and opens, with nothing to say about roles');
 } finally { await s.stop(); }
+/* ---------------- one click for the administrator behind many customers, and Studio's "act as" ---------------- */
+dir = app('admin-many', { 'app/boot.cpp': `${H}void lyn_app_bootstrap(lyn::App&) {
+    lyn::Db::exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT)");
+    lyn::Db::exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000) INSERT INTO users SELECT i, 'Customer ' || i, 'c' || i || '@example.com', 'member' FROM n WHERE NOT EXISTS (SELECT 1 FROM users)");
+    lyn::Db::exec("INSERT OR IGNORE INTO users VALUES (1001, 'Ada', 'Ada@example.com', ' Admin '), (1002, 'Zoe', 'zoe@example.com', 'administrator')");
+}
+`, 'ui/pages/Index.lyncpp': page('Index', '    return <p>x</p>;') });
+s = await serve(dir, PORT, at());
+try {
+  same(JSON.parse((await ask(s, '/_lyn/admin/login')).text.match(/const LOGIN = (.*);/)[1]).devAccounts.map(a => [a.id, a.name]), [['1001', 'Ada']], 'the only administrator, behind a thousand customers, is offered');
+  same([(await post('dev-login', { id: '1001' })).status, (await post('dev-login', { id: '1000' })).status, (await post('dev-login', { id: '1002' })).status], [200, 403, 403], 'and gets in; nobody else does');
+  const as = async who => { const r = await ask(s, '/_lyn/studio/api/impersonation/start', { method: 'POST', headers: { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(who) }); return [r.status, r.json.currentUser?.name]; };
+  same([await as({ email: 'ADA@EXAMPLE.COM' }), await as({ id: 1001 }), await as({ id: '999' }), await as({ email: 'x@example.com' }), await as({ id: '1001 ' })], [[200, 'Ada'], [200, 'Ada'], [200, 'Customer 999'], [404, undefined], [200, 'Ada']], 'Studio finds each of them by address and by id');
+} finally { await s.stop(); }
 done('Admin Console');

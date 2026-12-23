@@ -300,7 +300,7 @@ static void console_title(const LynApp *app, char *out, size_t cap) {
 static LynVal *dev_accounts(LynApp *app, const LynAdminWho *w) {
     LynVal *out = lyn_arr();
     if (!w->quick) return out;
-    LynVal *all = lyn_accounts_list(app, 50);
+    LynVal *all = lyn_accounts_with(app, "role", ADMIN_ROLES, 50); /* (also those behind a thousand customers) */
     for (size_t i = 0; i < lyn_arr_len(all); i++) {
         LynVal *a = lyn_arr_get(all, i);
         if (!admin_role(lyn_obj_get_str(a, "role", ""))) continue;
@@ -477,7 +477,7 @@ static void api_dev_login(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynH
     if (!*id) { free(id); lyn_admin_fail(resp, 422, *wrong ? wrong : "Specify an admin account id"); return; }
     char table[97];
     if (lyn_app_accounts(app, table) == LYN_ACCOUNTS_UNKNOWN) { free(id); lyn_admin_fail(resp, 503, UNREADABLE); return; }
-    LynVal *all = lyn_accounts_list(app, 50), *user = NULL;
+    LynVal *all = lyn_accounts_with(app, NULL, (const char *const[]){id, NULL}, 50), *user = NULL;
     for (size_t i = 0; i < lyn_arr_len(all) && !user; i++) {
         LynVal *a = lyn_arr_get(all, i);
         char *aid = lyn_to_cstr_alloc(lyn_obj_get(a, "id")), mark[17];

@@ -503,14 +503,23 @@ int64_t lyn_body_int(const LynVal *body, const char *key, int64_t fallback, int6
  * The app's accounts
  * ========================================================================= */
 
-LynVal *lyn_accounts_list(const LynApp *app, int limit) {
+LynVal *lyn_accounts_list(const LynApp *app, int limit) { return lyn_accounts_with(app, NULL, NULL, limit); }
+
+LynVal *lyn_accounts_with(const LynApp *app, const char *column, const char *const *texts, int limit) {
     char tbl[97];
     if (!lyn_app_accounts_table(app, tbl)) return lyn_arr();
     const char *idc = lyn_obj_get_str(lyn_obj_get(app->config, "auth"), "id", "id");
     for (const char *p = idc; *p; p++) if (!isalnum((unsigned char)*p) && *p != '_') idc = "id";
-    char sql[320];
-    snprintf(sql, sizeof(sql), "SELECT * FROM \"%s\" ORDER BY \"%s\" ASC LIMIT %d", tbl, idc, limit > 0 ? limit : 50);
-    LynVal *rows = lyn_db_query(app->db, sql, NULL);
+    LynBuf sql;
+    LynVal *values = lyn_arr();
+    lynbuf_init(&sql);
+    lynbuf_appendf(&sql, "SELECT * FROM \"%s\"", tbl);
+    if (texts && *texts) lynbuf_appendf(&sql, " WHERE LOWER(TRIM(CAST(\"%s\" AS TEXT))) IN (", column ? column : idc);
+    for (int i = 0; texts && texts[i]; i++) { lynbuf_puts(&sql, i ? ", LOWER(?)" : "LOWER(?)"); lyn_arr_push(values, lyn_str(texts[i])); }
+    lynbuf_appendf(&sql, "%s ORDER BY \"%s\" ASC LIMIT %d", texts && *texts ? ")" : "", idc, limit > 0 ? limit : 50);
+    LynVal *rows = lyn_db_query(app->db, sql.data, values);
+    lyn_free(values);
+    lynbuf_free(&sql);
     lyn_db_drop_secrets(rows);
     LynVal *out = lyn_arr();
     for (size_t i = 0; i < lyn_arr_len(rows); i++) {
