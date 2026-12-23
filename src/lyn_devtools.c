@@ -39,7 +39,7 @@ static const char *cpp_version(void) {
     return v;
 }
 
-LynVal *lyn_port_framework(void) {
+LynVal *lyn_port_framework(const char *ext) {
     static const char *const K[] = {"auto", "bool", "break", "case", "catch", "char", "class", "concept", "const", "constexpr", "continue",
                                     "default", "define", "delete", "do", "double", "else", "enum", "explicit", "false", "float", "for", "if",
                                     "include", "inline", "int", "int64_t", "long", "mutable", "namespace", "new", "noexcept", "nullptr",
@@ -52,7 +52,7 @@ LynVal *lyn_port_framework(void) {
     lyn_obj_set_str(f, "id", "lyn-cpp");
     lyn_obj_set_str(f, "lang", "cpp");
     lyn_obj_set_str(f, "version", ver ? ver + 1 : LYN_VERSION);
-    lyn_obj_set_str(f, "fileExt", LYN_EXT);
+    lyn_obj_set_str(f, "fileExt", ext);
     lyn_obj_set_str(f, "runtime", "C++");
     lyn_obj_set_str(f, "runtimeVersion", cpp_version());
     lyn_obj_set_str(f, "componentsRepo", LYN_COMPONENTS_REPO);

@@ -14,7 +14,7 @@ extern "C" {
 #endif
 
 /* {name, id, lang, version, fileExt, runtime, runtimeVersion, componentsRepo, keywords} */
-LynVal *lyn_port_framework(void);
+LynVal *lyn_port_framework(const char *ext); /* ext: what the project's new files end in, ".lyncpp" */
 LynVal *lyn_port_studio_features(void);
 LynVal *lyn_port_studio_text(void);
 LynVal *lyn_port_admin_features(void);

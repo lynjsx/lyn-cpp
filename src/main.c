@@ -16,8 +16,8 @@
 #include <unistd.h>
 
 static void print_help(void) {
-    printf("%s: pages, server functions and browser code in one .lyncpp file, written in C++20\n\n"
-        "  lyncpp new <dir>                          a new project\n"
+    printf("%s: pages, server functions and browser code in one .lyncpp (or .lcpp) file, written in C++20\n\n"
+        "  lyncpp new <dir> [--ext=lcpp]             a new project; --ext: its files end in .lcpp\n"
         "  lyncpp serve [dir] [--port N] [--host A]  the server; changed files are on the page at once\n"
         "  lyncpp check [dir]                        compiles everything and names every mistake\n"
         "  lyncpp list [dir] [--json]                pages, endpoints and functions of an app\n"
@@ -121,7 +121,7 @@ static int ui_add(int argc, char **argv) {
     int rc = 1;
     LynPaths *pp = malloc(sizeof(LynPaths));
     lyn_paths_resolve(dir, NULL, pp, true);
-    if (snprintf(out, sizeof(out), "%s/%s" LYN_EXT, pp->components, name) >= (int)sizeof(out)) fprintf(stderr, "The path is too long\n");
+    if (!lyn_source_target(pp->components, name, pp->ext, out, sizeof(out))) fprintf(stderr, "The path is too long\n");
     else {
         if (access(out, F_OK) == 0) fprintf(stderr, "%s is already there\n", out);
         else if (!lyn_write_file_atomic(out, code, strlen(code), 0644)) fprintf(stderr, "%s can't be written\n", out);
@@ -161,9 +161,17 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "queue:work") == 0) return lyn_queue_work(folder(argc, argv), flag(argc, argv, "--once"));
     if (strcmp(cmd, "new") == 0) {
         char err[PATH_MAX + 64];
-        if (argc < 3) { fprintf(stderr, "Usage: lyncpp new <dir>\n"); return 1; }
-        if (!lyn_app_scaffold_new(argv[2], err, sizeof(err))) { fprintf(stderr, "%s\n", err); return 1; }
-        printf("Made a new project in %s. Start it: lyncpp serve %s\n", argv[2], argv[2]);
+        const char *dir = NULL, *ext = NULL;
+        bool ok = true;
+        for (int i = 2; i < argc; i++) {
+            if (strncmp(argv[i], "--ext=", 6) == 0) ext = argv[i] + 6;
+            else if (strcmp(argv[i], "--ext") == 0 && i + 1 < argc) ext = argv[++i];
+            else if (!dir && argv[i][0] != '-') dir = argv[i];
+            else ok = false;
+        }
+        if (!ok || !dir) { fprintf(stderr, "Usage: lyncpp new <dir> [--ext=lyncpp|lcpp]\n"); return 1; }
+        if (!lyn_app_scaffold_new(dir, ext, err, sizeof(err))) { fprintf(stderr, "%s\n", err); return 1; }
+        printf("Made a new project in %s. Start it: lyncpp serve %s\n", dir, dir);
         return 0;
     }
     if (strcmp(cmd, "compile") == 0) {

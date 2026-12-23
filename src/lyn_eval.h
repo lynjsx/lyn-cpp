@@ -51,6 +51,7 @@ typedef struct {
     char   file_cache[4096];   /* CACHE_DRIVER=file */
     char   mail_log[4096];     /* MAIL_DRIVER=log */
     char   navigation[8];      /* "spa" or "mpa" */
+    char   ext[12];            /* what a new source file ends in: LYN_EXT or LYN_EXT_SHORT */
     int    port;
 } LynPaths;
 

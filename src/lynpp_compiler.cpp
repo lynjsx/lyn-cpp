@@ -1107,7 +1107,7 @@ LynCompileResult **compile_all(const char *root, const char *const *paths, const
         if (m.src.text.compare(0, 3, "\xEF\xBB\xBF") == 0) m.src.text.replace(0, 3, "   ");
         size_t zero = m.src.text.find('\0');
         if (!ok) m.src.error(0, "FILE", "This file can't be read");
-        else if (zero != std::string::npos) { m.src.error(zero, "SYNTAX", "There is a character with the number 0 here. A .lyncpp file is text"); m.src.text.clear(); }
+        else if (zero != std::string::npos) { m.src.error(zero, "SYNTAX", "There is a character with the number 0 here. A source file is text"); m.src.text.clear(); }
         else { Reader r{m, words[i]}; r.scope(0, m.src.text.size(), "", false); if (!lyn_arr_len(m.src.errors)) { } }
     }
     for (Module &m : pr.m) name_decls(m);

@@ -729,7 +729,7 @@ LynVal *lyn_lsp_handle_message(const LynVal *msg, LynVal **notification_out) {
         lyn_obj_set_str(resp, "jsonrpc", "2.0");
         lyn_obj_set(resp, "id", lyn_clone(id));
         lyn_obj_set_str(cnt, "kind", "markdown");
-        lyn_obj_set_str(cnt, "value", "**Lyn C++ (`" LYN_EXT "`)** — C++20 and JSX in one file: pages, server functions and browser code");
+        lyn_obj_set_str(cnt, "value", "**Lyn C++ (`" LYN_EXT "`, `" LYN_EXT_SHORT "`)** — C++20 and JSX in one file: pages, server functions and browser code");
         lyn_obj_set(res, "contents", cnt);
         lyn_obj_set(resp, "result", res);
         return resp;

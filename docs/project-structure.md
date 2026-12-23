@@ -27,9 +27,22 @@ my-app/
 What the app writes while it runs is made when it is needed: `storage/` for [files](storage.md), `.lyn-cache/` for what was
 compiled, the [cache](cache.md), `mail.log` and what [Studio](studio.md#activity) keeps.
 
-Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every `.lyncpp` file under a
-source folder belongs to the project. C++ that isn't UI is in `app/`: every `.cpp` file there is compiled with the app, and every
+Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every `.lyncpp` and
+`.lcpp` file under a source folder belongs to the project. C++ that isn't UI is in `app/`: every `.cpp` file there is compiled with the app, and every
 `.lyncpp` file can include its headers.
+
+## File extensions
+
+A source file ends in `.lyncpp` or in `.lcpp`: `Card.lyncpp` and `Card.lcpp` are the same kind of file. Use the one you like, or
+both in one project; components, pages, layouts and hot reloading work across them. To switch, rename the files: nothing in them
+changes, and addresses stay the same (`ui/pages/About.lcpp` is still `/about`).
+
+`"extension"` in `lyn.json` says which one new files get (`lyncpp ui:add`, Studio's UI kit and its generator).
+`lyncpp new my-app --ext=lcpp` starts an app with it. A component can't be in two files, so having both `Card.lyncpp` and
+`Card.lcpp` declare `Card` is an error that names both files. The generators replace or refuse the file that is there, whichever
+extension it has.
+
+Every Lyn port has two extensions: its own `.lyn…` one, and `l` with the language's (`.lpy`, `.lrs`, `.lgo`).
 
 ## lyn.json
 
@@ -39,6 +52,7 @@ source folder belongs to the project. C++ that isn't UI is in `app/`: every `.cp
     "sources": ["ui"],
     "pages": "ui/pages",
     "components": "ui/components",
+    "extension": "lyncpp",
     "public": "public",
     "cache": ".lyn-cache",
     "navigation": "spa",
@@ -61,6 +75,7 @@ relative to the folder `lyn.json` is in (absolute paths work too).
 | `sources` | The source folders. A list, or an object as in other ports (`{"ui": ""}`); what stands beside a folder isn't used, because a `.lyncpp` file says its namespace itself | the whole project |
 | `pages` | The pages folder; `false` for none (`@Route` and `@Endpoint` still work) | `ui/pages` |
 | `components` | The components folder: where `lyncpp ui:add`, Studio's UI kit and its generator put components | `ui/components` |
+| `extension` | What new source files end in: `"lyncpp"` or `"lcpp"`. Files of both are always read | `"lyncpp"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
 | `cache` | What was compiled, the cache's files, `mail.log` | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"mpa"`; new apps say `"spa"` |

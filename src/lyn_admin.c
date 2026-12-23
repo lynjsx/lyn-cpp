@@ -966,7 +966,7 @@ static void api_schema(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
     LynVal *out = ok_obj(), *counts = lyn_obj();
     lyn_obj_set_str(out, "title", title);
     lyn_obj_set_str(out, "prefix", "/_lyn/admin");
-    lyn_obj_set(out, "framework", lyn_port_framework());
+    lyn_obj_set(out, "framework", lyn_port_framework(app->paths->ext));
     lyn_obj_set(out, "features", lyn_port_admin_features());
     lyn_obj_set(out, "text", lyn_port_admin_text());
     lyn_obj_set_str(out, "rpcPath", "/_lyn/rpc");

@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| `lyncpp new <dir>` | a new app in the [standard layout](project-structure.md); files that are there are left alone |
+| `lyncpp new <dir> [--ext=lcpp]` | a new app in the [standard layout](project-structure.md); files that are there are left alone. `--ext=lcpp`: its files end in [`.lcpp`](project-structure.md#file-extensions) |
 | `lyncpp serve [dir] [--port N] [--host A]` | run it |
 | `lyncpp check [dir]` | report mistakes |
 | `lyncpp build [dir]` | the same; what was compiled is in `.lyn-cache/` |

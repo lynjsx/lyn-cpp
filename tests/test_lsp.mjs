@@ -90,6 +90,16 @@ try {
   same(w.map(x => x.severity).sort(), [1, 2], 'the compiler\'s errors come too', lines(w));
   w = await s.change(index, CLEAN);
   same(lines(w), [], 'and both go');
+  // A file that ends in .lcpp is the same: it knows the names of the .lyncpp files, and they know its names
+  const short = path.join(dir, 'ui/actions/More.lcpp'), MORE = `#include <lyn/lyn.hpp>\nint thrice(int n);\nint twice(int n);\nint six(int n) { return twice(thrice(n)); }\n`;
+  fs.writeFileSync(short, MORE);
+  same(lines(await s.open(short, MORE)), [], 'a .lcpp file with names of a .lyncpp one');
+  same(lines(await s.change(short, MORE.replace('thrice(n)', 'nosuchvar'))).length, 1, 'a mistake in it is shown');
+  same(lines(await s.change(short, MORE)), [], 'and goes');
+  w = await s.change(index, PAGE('    int k = six(3);'));
+  same(lines(w), [], 'its functions are known in a .lyncpp file');
+  check(JSON.stringify(await s.ask('textDocument/hover', { textDocument: { uri: 'file://' + short }, position: { line: 0, character: 0 } })).includes('`.lcpp`'), 'the hover names both');
+  await s.change(index, CLEAN);
   // The examples
   for (const page of ['examples/coop/ui/pages/Appliances.lyncpp', 'examples/kanban/ui/pages/Index.lyncpp', 'runtime/new/ui/pages/Index.lyncpp']) {
     const file = path.join(ROOT, page);

@@ -33,6 +33,9 @@ rm -r data                            # the rest is mail.log and the cache
   `bootstrap` that can't be read stops the server.
 - **Redis:** the cache's keys now begin with `lyn:cache:`. What was kept under the old names is worked out again.
 
+- **A second file extension:** a source file may end in `.lcpp` as well as in `.lyncpp`: see [File extensions](project-structure.md#file-extensions).
+  Files that end in `.lcpp` already and are something else have to go out of the source folders.
+
 - **Mail:** while developing, the last mails are kept in `.lyn-cache/studio` for [Studio](studio.md#activity). Keep `.lyn-cache`
   out of git and out of what you copy to a server. `MAIL_DRIVER=fake` keeps none.
 - **Accounts with another key column** (`auth.id` in `lyn.json`): `lyn::Auth::user()["id"]` is what that column has, also when the
