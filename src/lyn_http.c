@@ -604,6 +604,26 @@ static void with_fields(LynReqCtx *rc, LynVal *out) {
     if (rc->err_fields) lyn_obj_set(out, "errors", lyn_clone(rc->err_fields));
 }
 
+/* rc->err_what is "type: message" */
+static const char *error_message(const LynReqCtx *rc) {
+    const char *said = strstr(rc->err_what, ": ");
+    return said ? said + 2 : rc->err_what;
+}
+
+/* The error in an answer in JSON. The developer gets what was thrown and where, others what they may know */
+static void set_error(LynReqCtx *rc, LynVal *out, const char *msg) {
+    lyn_obj_set_str(out, "error", msg);
+    if (!rc->err_unexpected || !lyn_http_sees_errors(rc->app, rc->req)) return;
+    char *said = lyn_mask_secrets(&rc->app->env, error_message(rc));
+    lyn_obj_set_str(out, "error", said);
+    free(said);
+    const char *end = strstr(rc->err_what, ": ");
+    lyn_obj_set(out, "exception", lyn_strn(rc->err_what, end ? (size_t)(end - rc->err_what) : 0));
+    if (!rc->err_line) return;
+    lyn_obj_set_str(out, "file", rc->err_file);
+    lyn_obj_set_int(out, "line", rc->err_line);
+}
+
 static void handle_rpc(LynReqCtx *rc, LynHttpResponse *resp) {
     LynVal *headers = lyn_obj_get(rc->req, "headers");
     if (strcmp(lyn_obj_get_str(rc->req, "method", "GET"), "POST") != 0) {
@@ -644,7 +664,7 @@ static void handle_rpc(LynReqCtx *rc, LynHttpResponse *resp) {
             LynVal *ro = lyn_obj();
             lyn_obj_set_bool(ro, "ok", rv != NULL);
             if (rv) lyn_obj_set(ro, "result", rv);
-            else { lyn_obj_set_int(ro, "status", st); lyn_obj_set_str(ro, "error", eb[0] ? eb : "RPC failed"); if (st == 422) with_fields(rc, ro); }
+            else { lyn_obj_set_int(ro, "status", st); set_error(rc, ro, eb[0] ? eb : "RPC failed"); if (st == 422) with_fields(rc, ro); }
             lyn_arr_push(results, ro);
         }
         lyn_obj_set_bool(out, "ok", true);
@@ -654,7 +674,7 @@ static void handle_rpc(LynReqCtx *rc, LynHttpResponse *resp) {
         LynVal *rv = rpc_one(rc, lyn_obj_get_str(payload, "fn", ""), lyn_obj_get(payload, "args"), &status, eb, sizeof(eb));
         lyn_obj_set_bool(out, "ok", rv != NULL);
         if (rv) { lyn_obj_set(out, "result", rv); status = 200; }
-        else { lyn_obj_set_str(out, "error", eb[0] ? eb : "RPC failed"); if (status < 400) status = 400; if (status == 422) with_fields(rc, out); }
+        else { set_error(rc, out, eb[0] ? eb : "RPC failed"); if (status < 400) status = 400; if (status == 422) with_fields(rc, out); }
         if (status == 429 && rc->retry_after > 0) {
             char ra[16]; snprintf(ra, sizeof(ra), "%d", rc->retry_after);
             lyn_obj_set_str(resp->headers, "Retry-After", ra);
@@ -782,10 +802,62 @@ static void plain_page(LynHttpResponse *resp, int status, const char *title) {
 
 /* An error of the development server for everybody but the developer. (A page that is open shows the title and the text over
  * itself, with these line breaks: runtime/dist/hmr.js) */
-static void error_page_for_others(LynHttpResponse *resp) {
-    static const char html[] = "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><title>Lyn error</title></head>\n"
-        "<body>\n<h1>Something went wrong</h1>\n<p>The details are in the terminal of the development server, and in a browser on the developer's own computer.</p>\n</body>\n</html>\n";
-    lyn_http_resp_set_body(resp, 500, "text/html; charset=utf-8", html, sizeof(html) - 1);
+static const char ERROR_FOR_OTHERS[] = "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><title>Lyn error</title></head>\n"
+    "<body>\n<h1>Something went wrong</h1>\n<p>The details are in the terminal of the development server, and in a browser on the developer's own computer.</p>\n</body>\n</html>\n";
+
+/* The lines around the one that failed */
+static void source_lines(const LynReqCtx *rc, LynBuf *b) {
+    char path[PATH_MAX];
+    if (!rc->err_line || snprintf(path, sizeof(path), "%s/%s", rc->app->root_dir, rc->err_file) >= (int)sizeof(path)) return;
+    size_t len = 0;
+    char *src = lyn_read_file_alloc(path, &len);
+    if (!src) return;
+    char *text = lyn_mask_secrets(&rc->app->env, src);
+    free(src);
+    lynbuf_puts(b, "<pre>");
+    int n = 1;
+    for (const char *p = text; *p && n <= rc->err_line + 4; n++) {
+        const char *nl = strchr(p, '\n');
+        size_t l = nl ? (size_t)(nl - p) : strlen(p);
+        if (n >= rc->err_line - 4) {
+            lynbuf_appendf(b, "%s %5d | ", n == rc->err_line ? ">" : " ", n);
+            lyn_html_escape_into(p, l > 300 ? 300 : l, b);
+            lynbuf_putc(b, '\n');
+        }
+        p += l + (nl ? 1 : 0);
+    }
+    lynbuf_puts(b, "</pre>");
+    free(text);
+}
+
+void lyn_http_error_page(LynReqCtx *rc) {
+    if (lyn_env_is_prod(&rc->app->env)) {
+        static const char html[] = "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\" /><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /><title>Server error</title></head>"
+            "<body style=\"font:16px/1.5 system-ui;margin:15vh auto;max-width:32rem;padding:0 1rem\"><h1>Server error</h1><p>The log of the server says what happened.</p></body></html>\n";
+        lyn_page_set_raw(&rc->page, 500, "text/html; charset=utf-8", html, sizeof(html) - 1);
+        return;
+    }
+    if (!lyn_http_sees_errors(rc->app, rc->req)) {
+        lyn_page_set_raw(&rc->page, 500, "text/html; charset=utf-8", ERROR_FOR_OTHERS, sizeof(ERROR_FOR_OTHERS) - 1);
+        return;
+    }
+    char *what = lyn_mask_secrets(&rc->app->env, rc->err_what);
+    LynBuf b;
+    lynbuf_init(&b);
+    /* (the text of a page that is open stands in its first <pre>: runtime/dist/hmr.js) */
+    lynbuf_puts(&b, "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\" /><title>Lyn error</title><meta name=\"lyn-hmr\" content=\"/_lyn/hmr\" /></head>\n"
+                    "<body style=\"font-family:system-ui;margin:40px\">\n<h1>This page threw an exception</h1>\n<pre style=\"white-space:pre-wrap\">");
+    if (rc->err_line) { lyn_html_escape_into(rc->err_file, strlen(rc->err_file), &b); lynbuf_appendf(&b, ":%d\n", rc->err_line); }
+    lyn_html_escape_into(what, strlen(what), &b);
+    lynbuf_puts(&b, "</pre>\n");
+    source_lines(rc, &b);
+    if (!rc->err_line) lynbuf_puts(&b, "<p>It isn't known where: the exception was made in a library, or the compiler's tool for it is missing.</p>");
+    static const char *const JS[] = {"lyn.js", "nav.js", "hmr.js", NULL};
+    for (int i = 0; JS[i]; i++) lynbuf_appendf(&b, "<script src=\"/_lyn/assets/%s?v=%s\" data-lyn-runtime></script>", JS[i], lyn_runtime_version());
+    lynbuf_puts(&b, "\n</body>\n</html>\n");
+    lyn_page_set_raw(&rc->page, 500, "text/html; charset=utf-8", b.data, b.len);
+    lynbuf_free(&b);
+    free(what);
 }
 
 /* Is it code that asks, and not a browser that opens a page? */
@@ -864,7 +936,7 @@ static void handle_endpoint(LynReqCtx *rc, LynHttpResponse *resp, const LynVal *
     if (!rv) {
         LynVal *e = lyn_obj();
         lyn_obj_set_bool(e, "ok", false);
-        lyn_obj_set_str(e, "error", err[0] ? err : "The endpoint failed");
+        set_error(rc, e, err[0] ? err : "The endpoint failed");
         if (status == 422) with_fields(rc, e);
         lyn_http_resp_set_json(resp, status >= 400 ? status : 500, e);
         lyn_free(e);
@@ -1447,7 +1519,7 @@ void lyn_http_handle(LynApp *app, LynVal *req, LynHttpResponse *resp) {
         lyn_obj_set_str(resp->headers, "Cache-Control", "no-store");
         if (wants_json(req)) json_error(resp, 500, here ? app->error_text : "Server error");
         else if (here) lyn_http_resp_set_body(resp, 500, "text/html; charset=utf-8", app->error_page, strlen(app->error_page));
-        else error_page_for_others(resp);
+        else lyn_http_resp_set_body(resp, 500, "text/html; charset=utf-8", ERROR_FOR_OTHERS, sizeof(ERROR_FOR_OTHERS) - 1);
         goto done;
     }
     if (reads && strncmp(path, "/_lyn/", 6) != 0 && strcmp(path, "/") != 0 &&

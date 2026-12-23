@@ -147,6 +147,9 @@ struct LynReqCtx {
     int         err_status;
     char        err_msg[512];
     char        err_what[600];  /* for Studio: the exception behind "Server error", "std::runtime_error: No ink" */
+    bool        err_unexpected; /* err_what isn't meant for visitors: only the developer sees it (lyn_http_sees_errors) */
+    char        err_file[512]; /* where it was thrown, when that is known: a file of the app, without the app's folder */
+    int         err_line;
     LynVal     *err_fields;   /* {field: [message]} of lyn_throw_invalid, or NULL */
 
     /* Request-scoped pool (auto-freed in lyn_req_free) */

@@ -2,8 +2,10 @@
  * the others in rt.hpp catch them. */
 #include "lyn/rt.hpp"
 #include "lyn_core.h"
+#include "lyn_activity.h"
 #include "lyn_crypto.h"
 #include "lyn_http.h"
+#include "lynpp_where.hpp"
 
 #include <filesystem>
 #include <chrono>
@@ -537,9 +539,12 @@ void comp_html(Out &o, const char *name, const Props &p, const std::string &kids
     if (pending) { std::exception_ptr e = pending; pending = nullptr; std::rethrow_exception(e); }
 }
 
-/* What is caught now: its type and text, for Studio */
-static void note(LynReqCtx *c) {
+/* What is caught now: its type and text, for Studio; what isn't meant for visitors goes to the terminal with its place */
+static void note(LynReqCtx *c, bool unexpected, const char *who) {
     if (!c) return;
+    c->err_unexpected = unexpected;
+    c->err_file[0] = '\0';
+    c->err_line = 0;
     const std::type_info *t = abi::__cxa_current_exception_type();
     int st = 0;
     char *name = t ? abi::__cxa_demangle(t->name(), nullptr, nullptr, &st) : nullptr;
@@ -547,6 +552,17 @@ static void note(LynReqCtx *c) {
     try { throw; } catch (const std::exception &e) { said = e.what(); } catch (...) { said = "no std::exception"; }
     snprintf(c->err_what, sizeof(c->err_what), "%s: %s", name ? name : "exception", said.c_str());
     free(name);
+    if (!unexpected) return;
+    std::string file, at;
+    int line = 0;
+    if (c->app && where_thrown(std::current_exception(), c->app->root_dir, &file, &line)) {
+        snprintf(c->err_file, sizeof(c->err_file), "%s", file.c_str());
+        c->err_line = line;
+        at = file + ":" + std::to_string(line) + ": ";
+    }
+    char *shown = lyn_mask_secrets(c->app ? &c->app->env : nullptr, said.c_str());
+    fprintf(stderr, "[lyn] %s%s threw: %s\n", at.c_str(), who, shown);
+    free(shown);
 }
 
 char *run(LynReqCtx *rc, const char *name, const LynVal *props, const char *children, void (*draw)(Rt &, const Props &, const Node &)) {
@@ -558,14 +574,13 @@ char *run(LynReqCtx *rc, const char *name, const LynVal *props, const char *chil
         return h ? h : lyn_strdup("");
     } catch (...) {
         if (rc && rc->depth > 1) { pending = std::current_exception(); return lyn_strdup(""); }
-        note(rc);
         int status = 500;
-        std::string said = "Server error";
-        try { throw; }
-        catch (const RpcError &e) { status = e.status(); said = e.what(); }
-        catch (const std::exception &e) { fprintf(stderr, "[lyn] <%s>: %s\n", name, e.what()); }
-        catch (...) { fprintf(stderr, "[lyn] <%s> threw something that is no std::exception\n", name); }
-        std::string h = "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\" /><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /><title>" + escaped(said) + "</title></head><body style=\"font:16px/1.5 system-ui;margin:15vh auto;max-width:32rem;padding:0 1rem\"><h1>" + escaped(said) + "</h1>" + (status == 500 ? "<p>The log of the server says what happened.</p>" : "") + "</body></html>\n";
+        bool unexpected = true;
+        std::string said;
+        try { throw; } catch (const RpcError &e) { status = e.status(); said = e.what(); unexpected = false; } catch (...) {}
+        note(rc, unexpected, (std::string("<") + name + ">").c_str());
+        if (unexpected) { lyn_http_error_page(rc); return lyn_strdup(""); }
+        std::string h = "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\" /><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /><title>" + escaped(said) + "</title></head><body style=\"font:16px/1.5 system-ui;margin:15vh auto;max-width:32rem;padding:0 1rem\"><h1>" + escaped(said) + "</h1></body></html>\n";
         Page_raw(status, "text/html; charset=utf-8", h.data(), h.size());
         return lyn_strdup("");
     }
@@ -580,12 +595,11 @@ void answer(LynReqCtx *rc, const Response &r) {
 
 void failed(LynReqCtx *, const char *what) {
     if (pending) pending = nullptr;
-    note(lyn_cur_rc());
+    LynReqCtx *c = lyn_cur_rc();
     try { throw; }
-    catch (const Invalid &e) { Val v(e.errors()); lyn_throw_invalid(v.v); }
-    catch (const RpcError &e) { lyn_throw(e.status(), e.what()); }
-    catch (const std::exception &e) { fprintf(stderr, "[lyn] %s threw: %s\n", what, e.what()); lyn_throw(500, "Server error"); }
-    catch (...) { fprintf(stderr, "[lyn] %s threw something that is no std::exception\n", what); lyn_throw(500, "Server error"); }
+    catch (const Invalid &e) { note(c, false, what); Val v(e.errors()); lyn_throw_invalid(v.v); }
+    catch (const RpcError &e) { note(c, false, what); lyn_throw(e.status(), e.what()); }
+    catch (...) { note(c, true, what); lyn_throw(500, "Server error"); }
 }
 
 } // namespace rt

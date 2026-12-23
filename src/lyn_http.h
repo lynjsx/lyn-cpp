@@ -53,6 +53,8 @@ bool lyn_http_is_this_computer_as(const LynApp *app, const char *key, const LynV
 
 /* May this visitor see what an error tells: its message, paths, source code? Only while developing, at this computer */
 bool lyn_http_sees_errors(const LynApp *app, const LynVal *req);
+/* What failed while a page was drawn (rc->err_...), as the page's answer: all of it for the developer, nothing for others */
+void lyn_http_error_page(LynReqCtx *rc);
 
 /* May it sign in to the Admin Console with one click, without a password? */
 bool lyn_http_quick_sign_in(const LynApp *app, const LynVal *req);
