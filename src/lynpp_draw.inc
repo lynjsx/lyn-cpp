@@ -84,6 +84,8 @@
         } else {
             std::string from;
             if (select && value) { from = newtmp(); out("{size_t " + from + "=__o.at();"); }
+            const Nd *first = n->v.empty() ? nullptr : n->v[0]->k == N_HOLE ? n->v[0]->a : n->v[0];
+            if (area && first && first->str.compare(0, 1, "\n") == 0) raw("\n"); /* the parser drops one */
             for (Nd *x : n->v) draw(x, places);
             if (!from.empty()) out("__o.select(" + from + "," + value_of(value, nullptr) + ");}");
         }

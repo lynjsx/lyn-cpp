@@ -73,7 +73,7 @@ void lyn_js_number_text(double v, char out[40]) {
         for (; i <= exp; i++) *o++ = i < n ? d[i] : '0';
         if (i < n) { *o++ = '.'; while (i < n) *o++ = d[i++]; }
         *o = '\0';
-    } else if (exp < 0 && exp >= -7) {
+    } else if (exp < 0 && exp >= -6) {
         *o++ = '0'; *o++ = '.';
         for (int i = -1; i > exp; i--) *o++ = '0';
         strcpy(o, d);
@@ -618,14 +618,17 @@ void lyn_draw_text(LynBuf *b, const LynVal *v) {
     lyn_html_escape_into(s, strlen(s), b);
 }
 
+/* The value of a field: that of true is 1, as the browser's runtime has it */
+static const char *value_text(const LynVal *v) { return is_nul(v) || (v->type == LYN_BOOL && !v->u.b) ? "" : v->type == LYN_BOOL ? "1" : lyn_js_text(v); }
+
 void lyn_draw_attr(LynBuf *b, const char *an, const LynVal *v) {
     static const char *const WORDS[] = {"draggable", "spellcheck", "contenteditable", NULL},
         *const URLS[] = {"href", "xlink:href", "src", "action", "formaction", "poster", "cite", "srcset", "data", "ping", NULL};
     if (lyn_html_is_bool_attr(an)) { if (lyn_js_true(v) && !(is_str(v) && strcmp(v->u.s.ptr, "0") == 0)) lynbuf_appendf(b, " %s", an); return; }
     if (v && v->type == LYN_BOOL && (in_list(WORDS, an) || !lyn_strncasecmp(an, "aria-", 5))) { lynbuf_appendf(b, " %s=\"%s\"", an, v->u.b ? "true" : "false"); return; }
     if (is_nul(v) || (v->type == LYN_BOOL && !v->u.b)) return;
-    if (v->type == LYN_BOOL) { lynbuf_appendf(b, " %s=\"\"", an); return; }
-    const char *s = lyn_js_text(v);
+    if (v->type == LYN_BOOL && strcmp(an, "value") != 0) { lynbuf_appendf(b, " %s=\"\"", an); return; }
+    const char *s = value_text(v);
     if (!*s && !strcmp(an, "class")) return;
     char *u = in_list(URLS, an) ? lyn_safe_attr_url(an, s) : NULL;
     if (u) s = u;
@@ -638,13 +641,13 @@ void lyn_draw_attr(LynBuf *b, const char *an, const LynVal *v) {
 const char *lyn_js_html(const LynVal *v) { return is_nul(v) || v->type == LYN_BOOL ? "" : lyn_js_text(v); }
 
 void lyn_draw_textarea(LynBuf *b, const LynVal *v) {
-    const char *s = lyn_js_html(v);
+    const char *s = value_text(v);
     if (*s == '\n') lynbuf_putc(b, '\n'); /* the parser drops one */
     lyn_html_escape_into(s, strlen(s), b);
 }
 
 void lyn_draw_select(LynBuf *b, size_t from, const LynVal *v) {
-    char *want = lyn_html_escape(lyn_js_html(v));
+    char *want = lyn_html_escape(value_text(v));
     LynBuf o; lynbuf_init(&o);
     lynbuf_puts(&o, "");
     char *t = lyn_strndup(b->data + from, b->len - from), *p = t;

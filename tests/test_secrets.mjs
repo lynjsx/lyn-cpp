@@ -96,7 +96,7 @@ void roles() { lyn::Perms::defineRole("admin", "Admin"); lyn::Perms::grantRole("
 
 let s, browser;
 try {
-  [s, browser] = await Promise.all([serve(dir, PORT), chrome(PORT + 5)]);
+  [s, browser] = await Promise.all([serve(dir, PORT), chrome(PORT + 5, 'jsdom')]);
   const r = await ask(s, '/_lyn/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' }, body: '{"fn":"enter","args":[]}' });
   same(r.status, 200, 'the admin signs in');
   for (const n of names) {
