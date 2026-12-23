@@ -24,7 +24,7 @@ same(fs.readdirSync(fresh, { recursive: true }).filter(f => fs.statSync(path.joi
 ], 'a new app has the standard layout and nothing else');
 const written = JSON.parse(fs.readFileSync(path.join(fresh, 'lyn.json'), 'utf8'));
 same(written, {
-  name: 'My Tea Shop', sources: ['ui'], pages: 'ui/pages', components: 'ui/components', public: 'public', cache: '.lyn-cache',
+  name: 'My Tea Shop', sources: ['ui'], pages: 'ui/pages', components: 'ui/components', extension: 'lyncpp', public: 'public', cache: '.lyn-cache',
   navigation: 'spa', bootstrap: 'app/boot.cpp', database: 'database/app.sqlite', migrations: 'database/migrations', port: 8080,
 }, 'its lyn.json has every standard key');
 const documented = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/project-structure.md'), 'utf8').match(/```json\n([^]*?)```/)[1]);
@@ -172,9 +172,26 @@ const newer = await run(['migrate', both]);
 check(newer.out.includes('001_new.sql') && !newer.out.includes('001_old.sql') && !notices(newer.out).length, 'with both, the new folder counts', newer.out);
 
 // ---------------------------------------------------------------------------------------------------------------------
+// A .env that is there and can't be read: the app would start in development, with other settings
+// ---------------------------------------------------------------------------------------------------------------------
+const closedEnv = app('project-env', { 'ui/pages/Index.lyncpp': PAGE });
+fs.mkdirSync(path.join(closedEnv, '.env'));
+for (const [what, args] of [['serve', ['serve', closedEnv, '--port', String(PORT)]], ['migrate', ['migrate', closedEnv]]]) {
+  const r = await run(args, { timeout: 60000 });
+  same([r.code !== 0, r.out.includes(".env is there and can't be read"), r.out.includes('Listening on')], [true, true, false], `${what} says so and stops: ${r.out}`);
+}
+
+// "database" that is an address or a folder: said, and nothing made of that name
+for (const [what, database, says] of [['an address', 'file:data/x.sqlite', 'not an address'], ['another', 'sqlite:///x/y.sqlite', 'not an address'], ['a folder', 'public', 'it is a folder']]) {
+  const dir = app('project-db', { 'ui/pages/Index.lyncpp': PAGE, 'public/a.txt': 'a' }, { database });
+  const before = fs.readdirSync(dir).filter(f => f !== '.lyn-cache').sort(), r = await run(['migrate', dir]);
+  same([r.code !== 0, r.out.includes(says), fs.readdirSync(dir).filter(f => f !== '.lyn-cache').sort()], [true, true, before], `"database" is ${what}: ${r.out}`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // The cache in Redis: a small one of our own, which also holds what other programs keep there
 // ---------------------------------------------------------------------------------------------------------------------
-const store = new Map([['session:of-another-program', 'x'], ['lyn:cachet', 'x']]), log = [];
+const store = new Map([['session:of-another-program', 'x'], ['lyn:cachet', 'x']]), log = [], asked = [];
 const bulk = t => t === null ? '$-1\r\n' : `$${Buffer.byteLength(t)}\r\n${t}\r\n`;
 const redis = net.createServer(c => {
   let buf = '';
@@ -199,9 +216,9 @@ const redis = net.createServer(c => {
       if (cmd === 'SET' || cmd === 'SETEX') { store.set(args[1], cmd === 'SET' ? args[2] : args[3]); c.write('+OK\r\n'); }
       else if (cmd === 'GET') c.write(bulk(store.get(args[1]) ?? null));
       else if (cmd === 'DEL' || cmd === 'UNLINK') c.write(`:${args.slice(1).filter(k => store.delete(k)).length}\r\n`);
-      else if (cmd === 'SCAN') { // in two parts, as a large one answers
-        const like = new RegExp(`^${args[3].replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
-        const keys = [...store.keys()].filter(k => like.test(k)), half = Math.ceil(keys.length / 2);
+      else if (cmd === 'SCAN') { // in two parts, as a large one answers, and all keys: a server between that doesn't know MATCH
+        asked.push(args[3]);
+        const keys = [...store.keys()], half = Math.ceil(keys.length / 2);
         const part = args[1] === '0' ? keys.slice(0, half) : keys.slice(half);
         c.write(`*2\r\n${bulk(args[1] === '0' ? '7' : '0')}*${part.length}\r\n${part.map(bulk).join('')}`);
       } else if (cmd === 'TTL' || cmd === 'PTTL') c.write(`:${store.has(args[1]) ? cmd === 'TTL' ? 600 : 600000 : -2}\r\n`);
@@ -229,10 +246,16 @@ same((await ask(s, '/_lyn/studio/api/cache/forget', { method: 'POST', headers: s
 check(!store.has('lyn:cache:one') && store.has('lyn:cache:two'), 'and only that one');
 same((await ask(s, '/_lyn/studio/api/cache/flush', { method: 'POST', headers: studio, body: '{}' })).json, { ok: true }, 'Studio empties the cache');
 same([...store.keys()].sort(), ['lyn:cachet', 'session:of-another-program'], 'and leaves what others keep in the same Redis');
+same([...new Set(asked)], ['lyn:cache:*'], 'Redis is asked for those only');
+same((await ask(s, '/_lyn/studio/api/cache/forget', { method: 'POST', headers: studio, body: '{"key":"one"}' })).json, { ok: false }, 'a key that is gone');
 check(!log.some(a => /^(FLUSH|KEYS)/i.test(a[0])), 'without FLUSHDB or KEYS', log.map(a => a[0]));
 await new Promise(r => { redis.close(r); redis.closeAllConnections?.(); });
 list = (await ask(s, '/_lyn/studio/api/cache')).json;
 check(list.entries.length === 0 && typeof list.error === 'string' && list.error, 'when Redis is away, Studio says so', list);
+for (const [action, body] of [['flush', '{}'], ['forget', '{"key":"two"}']]) {
+  const r = await ask(s, `/_lyn/studio/api/cache/${action}`, { method: 'POST', headers: studio, body });
+  same([r.status, /Redis doesn't answer/.test(r.json?.error)], [500, true], `and that nothing was changed: ${action}`);
+}
 await s.stop();
 
 // ---------------------------------------------------------------------------------------------------------------------

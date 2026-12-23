@@ -195,6 +195,21 @@ int main(void) {
     LynVal *none = lyn_perms_effective_set(perms, "12"), *ghosts = lyn_perms_effective_set(perms, "11");
     CHECK(lyn_arr_len(none) == 0 && lyn_arr_len(ghosts) == 0, "The lists say so too");
     lyn_free(none); lyn_free(ghosts);
+    /* A list that can't be read may hold a denial: then nobody has the permission, and it says why */
+    CHECK(lyn_db_exec(db, "INSERT INTO lyn_user_roles VALUES ('14', 'editor')", NULL) == 1 && lyn_db_exec(db, "INSERT INTO lyn_user_permissions VALUES ('14', 'posts.edit', 'deny')", NULL) == 1 && !lyn_perms_can(perms, "14", "posts.edit"), "One account is denied it");
+    CHECK(lyn_db_exec(db, "INSERT INTO lyn_user_permissions VALUES ('15', 'posts.edit', 'allow')", NULL) == 1 && lyn_perms_can(perms, "15", "posts.edit"), "Another has it itself");
+    static const char *const LISTS[] = {"lyn_user_permissions", "lyn_role_permissions", "lyn_user_roles", "lyn_rbac_group_members"};
+    for (int i = 0; i < 4; i++) {
+        char away[160], back[160];
+        snprintf(away, sizeof(away), "ALTER TABLE %s RENAME TO away", LISTS[i]);
+        snprintf(back, sizeof(back), "ALTER TABLE away RENAME TO %s", LISTS[i]);
+        CHECK(lyn_db_exec(db, away, NULL) >= 0, away);
+        LynVal *why_not = lyn_perms_inspect(perms, "10", "posts.edit");
+        CHECK(!lyn_obj_get_bool(why_not, "allowed", true) && strstr(lyn_obj_get_str(why_not, "reason", ""), "can't be read"), LISTS[i]);
+        lyn_free(why_not);
+        CHECK(!lyn_perms_can(perms, "10", "posts.edit") && (i == 1 || !lyn_perms_can(perms, "15", "posts.edit")), "Nobody has it then");
+        CHECK(lyn_db_exec(db, back, NULL) >= 0 && lyn_perms_can(perms, "10", "posts.edit") && lyn_perms_can(perms, "15", "posts.edit"), "And as before afterwards");
+    }
     lyn_perms_free(perms);
 
     /* 5. Batteries: CSV formula injection (H-30), Queue leases (H-20), Live deny-by-default (H-19), Cron, SSRF (H-32) */
@@ -423,6 +438,43 @@ int main(void) {
         CHECK(rmdir(root) == 0, "nothing is left");
         free(path_was);
     } else CHECK(*why, "Where nothing can be confined, it says so");
+
+    /* .env: what a value is, and a file that says nothing about where the app runs never starts it as in development */
+    {
+        char dir[] = "build/dotenv-XXXXXX", file[80], cache[80], key_file[120];
+        CHECK(mkdtemp(dir) != NULL, "a folder for .env");
+        snprintf(file, sizeof(file), "%s/.env", dir);
+        snprintf(cache, sizeof(cache), "%s/c", dir);
+        snprintf(key_file, sizeof(key_file), "%s/dev-key", cache);
+        static const struct { const char *text, *value; bool prod; } LINES[] = {
+            {"APP_ENV=production", NULL, true}, {"APP_ENV=\"production\" # live", NULL, true}, {"APP_ENV='production'\t# live", NULL, true}, {"APP_ENV=production # live", NULL, true},
+            {"APP_ENV=production\t# live", NULL, true}, {"\xEF\xBB\xBF" "APP_ENV=production", NULL, true}, {"export APP_ENV=Production\r", NULL, true}, {"LYN_ENV=\nAPP_ENV=production", NULL, true},
+            {"LYN_ENV=production\nAPP_ENV=development", NULL, true}, {"LYN_ENV=development\nAPP_ENV=production", NULL, false}, {"APP_ENV=development # production", NULL, false}, {"", NULL, false}, {"# APP_ENV=production", NULL, false},
+            {"V=a#b", "a#b", false}, {"V=#fff", "#fff", false}, {"V= # nothing", "", false}, {"V=\"a # b\" # c", "a # b", false}, {"V='a' # it's", "a", false}, {"V=\"say \"hi\" now\"", "say \"hi\" now", false},
+            {"V=\"a\"#b", "\"a\"#b", false}, {"V=\"open", "\"open", false}, {"V=\"\"", "", false}, {"V=\"", "\"", false}, {"V=  two words  ", "two words", false}, {"V=\"  kept  \"", "  kept  ", false}, {"V=a=b", "a=b", false}};
+        for (size_t i = 0; i < sizeof(LINES) / sizeof(*LINES); i++) {
+            CHECK(lyn_write_file_atomic(file, LINES[i].text, strlen(LINES[i].text), 0600), "written");
+            LynEnv e;
+            lyn_env_init_in(&e, dir, cache);
+            CHECK(lyn_env_is_prod(&e) == LINES[i].prod && !e.unreadable, LINES[i].text);
+            if (LINES[i].value) CHECK(strcmp(lyn_env_get(&e, "V", "none"), LINES[i].value) == 0, LINES[i].text);
+            lyn_env_free(&e);
+        }
+        static const char UTF16[] = "\xFF\xFE" "A\0P\0P\0_\0E\0N\0V\0=\0p\0r\0o\0d\0";
+        for (int i = 0; i < 4; i++) { /* not text, a folder, a link to nowhere, and no file at all */
+            unlink(file);
+            CHECK(i == 0 ? lyn_write_file_atomic(file, UTF16, sizeof(UTF16) - 1, 0600) : i == 1 ? mkdir(file, 0700) == 0 : i == 2 ? symlink("nowhere", file) == 0 : true, "made");
+            LynEnv e;
+            char why_not[200] = "";
+            lyn_env_init_in(&e, dir, cache);
+            const bool there = i < 3;
+            CHECK(e.unreadable == there && lyn_env_is_prod(&e) == there && lyn_env_validate_app_key(&e, why_not, sizeof(why_not)) != there && (strstr(why_not, "can't be read") != NULL) == there, "A .env that can't be read is no development");
+            lyn_env_free(&e);
+            if (i == 1) rmdir(file);
+        }
+        unlink(key_file); rmdir(cache);
+        CHECK(rmdir(dir) == 0, "nothing of it is left");
+    }
 
     /* What Studio shows of an error: without secrets, and 1,000 characters at most */
     {

@@ -164,6 +164,9 @@ static int64_t key_line(const char *json, const char *key) {
     return line;
 }
 
+/* "file:app.sqlite" or "sqlite:///x" as "database": SQLite would make a folder of that name */
+static bool is_address(const char *db) { return strncmp(db, "file:", 5) == 0 || strncmp(db, "sqlite:", 7) == 0 || strstr(db, "://"); }
+
 /* A key of lyn.json that holds something else than it takes, by its name. lyncpp check takes it for an error; the server says
  * it, uses the default, and the rest counts. Only "sources" and "bootstrap" are errors there too: an app without its
  * bootstrap would run without its sign-in and access rules. */
@@ -200,6 +203,12 @@ static void check_types(const char *root, const LynVal *config, const char *json
     if (src && (src->type == LYN_ARR ? src->u.a.len : src->type == LYN_OBJ ? src->u.o.len : 0) > LYN_MAX_SOURCES) {
         snprintf(msg, sizeof(msg), "lyn.json: \"sources\" takes %d folders: the ones after them are ignored", LYN_MAX_SOURCES);
         notice(root, msg);
+    }
+    const char *db = lyn_obj_get_str(config, "database", lyn_obj_get_str(config, "db", ""));
+    if (is_address(db)) {
+        char file[PATH_MAX + 16];
+        snprintf(file, sizeof(file), "%s/lyn.json", root);
+        add_error(errors, "CONFIG", file, key_line(json, *lyn_obj_get_str(config, "database", "") ? "database" : "db"), "\"database\" takes the path of a file, such as \"database/app.sqlite\", not an address");
     }
     if (*lyn_obj_get_str(config, "db", "") && *lyn_obj_get_str(config, "database", "")) notice(root, "lyn.json: \"db\" is ignored, because \"database\" is there too");
 }
@@ -1026,14 +1035,14 @@ static LynApp *new_app(const char *root_dir, bool check, LynVal *errors) {
 
     /* "database" in lyn.json, else one in memory: sessions and the queue need one */
     if (!check && !app->paths->database[0]) app->db = lyn_db_open(":memory:");
-    else if (!check) {
+    else if (!check && !is_address(lyn_obj_get_str(app->config, "database", lyn_obj_get_str(app->config, "db", "")))) {
         snprintf(path, sizeof(path), "%s", app->paths->database);
         char *sl = strrchr(path, '/');
         if (sl && sl != path) { *sl = '\0'; lyn_mkdir_p(path); *sl = '/'; }
         app->db = lyn_db_open(path);
         if (!app->db) {
             char msg[sizeof(path) + 64];
-            snprintf(msg, sizeof(msg), "The database %s can't be opened", path);
+            snprintf(msg, sizeof(msg), "The database %s %s", path, is_dir(path) ? "can't be opened: it is a folder" : "can't be opened");
             add_error(errors, "DB", NULL, 0, msg);
         }
     }
