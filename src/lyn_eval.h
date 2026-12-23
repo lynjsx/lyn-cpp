@@ -60,6 +60,7 @@ struct LynApp {
     char           *root_dir;
     LynVal         *config;       /* parsed lyn.json */
     LynPaths       *paths;        /* where pages, components, public files, migrations ... are */
+    char            sdk[4096 + 32]; /* where the C++ compiler finds the headers of Lyn */
     LynVal         *last_compile; /* {durationMs, compiledFiles, totalFiles, time, timestamp}, for Studio */
     pthread_mutex_t mu;           /* profiler_reqs */
     LynEnv          env;

@@ -282,6 +282,22 @@ const relay = net.createServer(c => {
   });
 });
 await new Promise(r => relay.listen(PORT + 3, '127.0.0.1', r));
+// ---------------- the headers of Lyn in the cache: another version's stay, and a copy of the cache goes on working ----------------
+{
+  const home = app('project-headers', { 'ui/pages/Index.lyncpp': `${H}lyn::Node Index() { return <p>one</p>; }\n` }), sdk = path.join(home, '.lyn-cache/sdk');
+  const page = async text => { fs.writeFileSync(path.join(home, 'ui/pages/Index.lyncpp'), `${H}lyn::Node Index() { return <p>${text}</p>; }\n`); const r = await run(['check', home]); return [r.code, r.out.slice(0, 300)]; };
+  fs.mkdirSync(path.join(sdk, 'lyn'), { recursive: true });
+  for (const f of ['lyn/lyn.hpp', 'lyn/rt.hpp', 'lyn_eval.h']) { fs.writeFileSync(path.join(sdk, f), '#error of 0.3.1\n'); fs.utimesSync(path.join(sdk, f), 1e9, 1e9 + 7); }
+  same((await page('two'))[0], 0, 'an app beside the headers of the version before');
+  same(['lyn/lyn.hpp', 'lyn/rt.hpp', 'lyn_eval.h'].map(f => [fs.readFileSync(path.join(sdk, f), 'utf8'), fs.statSync(path.join(sdk, f)).mtimeMs / 1000 - 1e9]), Array(3).fill(['#error of 0.3.1\n', 7]), 'which stay as they are: that version can take over again');
+  const own = fs.readdirSync(sdk).filter(f => /^[0-9a-f]{16}$/.test(f));
+  same(own.length, 1, 'its own are in a folder of their own');
+  for (const f of ['lyn/lyn.hpp', 'lyn/rt.hpp', 'lyn_eval.h']) fs.utimesSync(path.join(sdk, own[0], f), new Date(), new Date());
+  same((await page('three'))[0], 0, 'headers with a later time (a copy, a backup put back)');
+  fs.rmSync(path.join(sdk, own[0]), { recursive: true });
+  same((await page('four'))[0], 0, 'and without them');
+}
+
 const mixed = app('project-more', {
   'ui/pages/Index.lyncpp': `${H}#include "third.hpp"\nlyn::Node Index() { return <main><Twice /><b>{GREETING}{third()}</b></main>; }\n`,
   'ui/Twice.lyncpp': `${H}lyn::Node Twice() {\n    auto seen = lyn::context("basket", 0);\n    auto packs = lyn::context("basket", 0);\n    return <button onClick={[&]{ packs++; }}>{seen}</button>;\n}\n`,

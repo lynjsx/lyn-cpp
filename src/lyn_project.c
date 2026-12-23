@@ -435,7 +435,7 @@ static void compile_flags(LynApp *app, Args *a) {
         const char *m = lyn_as_str(lyn_arr_get(more, i), "");
         if (m[0] == '-' && m[1] && strchr("IDUOWfmgs", m[1]) && strncmp(m, "-Wl,", 4) != 0 && strcmp(m, "-framework") != 0) arg(a, m);
     }
-    snprintf(t, sizeof(t), "-I%s/sdk", app->paths->cache);
+    snprintf(t, sizeof(t), "-I%s", app->sdk);
     arg(a, t);
     snprintf(t, sizeof(t), "-I%s", app->root_dir);
     arg(a, t);
@@ -720,18 +720,35 @@ static bool write_if_new(const char *path, const char *text) {
     return other;
 }
 
-/* The headers of Lyn are in the binary, so it needs nothing beside it. The C++ compiler gets them as files. */
-static void write_sdk(const char *cache, LynBuf *hash) {
-    char path[PATH_MAX + 128];
-    snprintf(path, sizeof(path), "%s/sdk/lyn", cache);
-    lyn_mkdir_p(path);
+/* The headers of Lyn are in the binary, so it needs nothing beside it. The C++ compiler gets them as files: in a folder
+ * of their own for each version, all of one time. Clang refuses a precompiled header whose files were written later, so
+ * an app that went back to the version before, or came as a copy, would never start again. */
+#define SDK_TIME 1000000000
+static bool of_sdk(const LynRuntimeFile *f, bool *api) {
+    size_t n = strlen(f->name);
+    *api = strncmp(f->name, "include/lyn/", 12) == 0;
+    return *api || (strncmp(f->name, "src/", 4) == 0 && strcmp(f->name + n - 2, ".h") == 0);
+}
+
+static void write_sdk(LynApp *app, LynBuf *hash) {
+    char path[PATH_MAX + 300], made[PATH_MAX + 340], id[65];
+    const struct utimbuf when = {SDK_TIME, SDK_TIME};
+    size_t from = hash->len;
+    bool api;
+    for (const LynRuntimeFile *f = lyn_runtime_files; f->name; f++) if (of_sdk(f, &api)) lynbuf_append(hash, (const char *)f->data, f->len);
+    lyn_sha256_hex((const uint8_t *)hash->data + from, hash->len - from, id);
+    snprintf(app->sdk, sizeof(app->sdk), "%s/sdk/%.16s", app->paths->cache, id);
     for (const LynRuntimeFile *f = lyn_runtime_files; f->name; f++) {
-        size_t n = strlen(f->name);
-        bool api = strncmp(f->name, "include/lyn/", 12) == 0;
-        if (!api && (strncmp(f->name, "src/", 4) != 0 || strcmp(f->name + n - 2, ".h") != 0)) continue;
-        snprintf(path, sizeof(path), "%s/sdk/%s%s", cache, api ? "lyn/" : "", strrchr(f->name, '/') + 1);
-        write_if_new(path, (const char *)f->data);
-        lynbuf_append(hash, (const char *)f->data, f->len);
+        if (!of_sdk(f, &api)) continue;
+        struct stat st;
+        size_t len = 0;
+        snprintf(path, sizeof(path), "%s/%s%s", app->sdk, api ? "lyn/" : "", strrchr(f->name, '/') + 1);
+        char *old = lyn_read_file_alloc(path, &len);
+        if (!old || len != f->len || memcmp(old, f->data, len) != 0) { /* its time first: another process may compile now */
+            snprintf(made, sizeof(made), "%s.new_%d", path, (int)getpid());
+            if (lyn_write_file_atomic(made, f->data, f->len, 0644)) { utime(made, &when); if (rename(made, path) != 0) unlink(made); }
+        } else if (stat(path, &st) == 0 && st.st_mtime != SDK_TIME) utime(path, &when);
+        free(old);
     }
 }
 
@@ -901,12 +918,12 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
     LynBuf in; lynbuf_init(&in);
     char hash[65], same[65];
     lynbuf_puts(&in, LYN_VERSION "\n");
+    write_sdk(app, &in);
     Args flags = {0};
     compile_flags(app, &flags);
     for (size_t i = 0; i < flags.n; i++) { lynbuf_puts(&in, flags.v[i]); lynbuf_putc(&in, '\0'); }
     args_free(&flags);
     hash_files(&in, headers);
-    write_sdk(app->paths->cache, &in);
     lyn_sha256_hex((const uint8_t *)in.data, in.len, same);
     char *cfg = lyn_json_stringify(lyn_obj_get(app->config, "cc"));
     lynbuf_puts(&in, cfg ? cfg : "");
