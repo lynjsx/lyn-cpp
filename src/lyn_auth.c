@@ -13,10 +13,33 @@
  * LynEnv & H-05 APP_KEY Enforcement
  * ========================================================================= */
 
+/* Nothing more, or a comment, is in p */
+static bool ends_here(const char *p) {
+    const char *q = p + strspn(p, " \t\r\v\f");
+    return !*q || (*q == '#' && q > p);
+}
+
+/* A value of .env, without the quotes around it and without the comment behind it. In quotes, # is a sign as any other. */
+static char *dotenv_value(const char *raw) {
+    char *v = lyn_trim_alloc(raw);
+    if (*v == '"' || *v == '\'') { /* to its quote: the first one with nothing but a comment behind it */
+        for (char *e = strchr(v + 1, *v); e; e = strchr(e + 1, *v)) {
+            if (!ends_here(e + 1)) continue;
+            *e = '\0';
+            memmove(v, v + 1, (size_t)(e - v));
+            return v;
+        }
+    }
+    for (char *c = v; *c; c++) if (*c == '#' && isspace((unsigned char)(c > v ? c[-1] : *raw))) { *c = '\0'; break; }
+    char *out = lyn_trim_alloc(v);
+    free(v);
+    return out;
+}
+
 static void parse_dotenv(LynVal *vars, const char *path) {
     char *txt = lyn_read_file_alloc(path, NULL);
     if (!txt) return;
-    char *line = txt;
+    char *line = strncmp(txt, "\xEF\xBB\xBF", 3) == 0 ? txt + 3 : txt; /* (a byte order mark is no part of the first name) */
     while (line && *line) {
         char *nl = strchr(line, '\n');
         if (nl) *nl = '\0';
@@ -28,12 +51,7 @@ static void parse_dotenv(LynVal *vars, const char *path) {
             if (eq && eq > p) {
                 char *kraw = lyn_strndup(p, (size_t)(eq - p));
                 char *k = lyn_trim_alloc(kraw);
-                char *v = lyn_trim_alloc(eq + 1);
-                size_t vl = strlen(v);
-                if (vl >= 2 && ((v[0] == '"' && v[vl-1] == '"') || (v[0] == '\'' && v[vl-1] == '\''))) {
-                    v[vl - 1] = '\0';
-                    memmove(v, v + 1, vl - 1);
-                }
+                char *v = dotenv_value(eq + 1);
                 lyn_obj_set_str(vars, k, v);
                 free(kraw); free(k); free(v);
             }

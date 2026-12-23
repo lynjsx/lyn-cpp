@@ -178,6 +178,15 @@ static LynVal *ann_args(Cur *c, const AnnSpec *a, char *why, size_t cap) {
     return val;
 }
 
+/* Annotations between other words: they do nothing, and a page that lost its @Auth would be open */
+static void annotations_in_text(Src *src, size_t s, size_t e) {
+    char name[64];
+    for (size_t i = s; i < e; i++) {
+        if (!name_at(src->text, i, e, name, sizeof(name)) || doc_word(name)) continue;
+        if (ann_spec(name)) { src->error(i, "ANNOTATION", "@%s in the middle of a comment does nothing. Put it in a comment of its own (// @%s), or write it without the @", name, name); return; }
+    }
+}
+
 /* The text of one comment. into: what the annotations are for. */
 static void read_annotations(Module &m, size_t s, size_t e, LynVal *into) {
     Src *src = &m.src;
@@ -185,16 +194,13 @@ static void read_annotations(Module &m, size_t s, size_t e, LynVal *into) {
     while (c.p < c.e && (at(&c) == '*' || at(&c) == '/' || isspace((unsigned char)at(&c)))) c.p++;
     char name[64];
     if (at(&c) != '@') {
-        for (size_t i = s; i < e; i++) {
-            if (!name_at(src->text, i, e, name, sizeof(name)) || doc_word(name)) continue;
-            if (ann_spec(name)) { src->error(i, "ANNOTATION", "@%s in the middle of a comment does nothing. Put it in a comment of its own (// @%s), or write it without the @", name, name); return; }
-        }
+        annotations_in_text(src, s, e);
         return;
     }
     while (at(&c) == '@') {
         size_t pos = c.p;
         if (!name_at(src->text, c.p, e, name, sizeof(name))) { src->error(pos, "ANNOTATION", "This annotation can't be read. Write it as // @Name or // @Name(\"value\")"); return; }
-        if (doc_word(name)) return;
+        if (doc_word(name)) { annotations_in_text(src, pos, e); return; } /* @brief ... and what else is in it */
         c.p++;
         if (at(&c) == ' ') { src->error(pos, "ANNOTATION", "Write @%s without a space after the @", name); return; }
         c.p += strlen(name);

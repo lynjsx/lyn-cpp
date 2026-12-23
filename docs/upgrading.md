@@ -1,5 +1,13 @@
 # Changes for existing apps
 
+## 0.3.2
+
+- **Annotations after `@brief`, `@note` and the like in the same comment** did nothing until 0.3.1: a page or an endpoint with its
+  `@Auth` there was open to everybody. That is an error when compiling now. Put them first, or in a comment of their own.
+- **Behind a proxy (`TRUSTED_PROXIES`)** the visitor's address is read from the end of `X-Forwarded-For`, however long the list is.
+- **`.env`:** a comment may follow a value (`APP_ENV=production # live`), and a byte order mark before the first name is ignored.
+  Both hid `APP_ENV=production` until 0.3.1. Put a value that contains a `#` with a blank before it in quotes.
+
 ## 0.3.1
 
 - **Studio, reloading, the open Admin Console and `lyn::isDev()`** are off for the visitors of every tunnel and proxy that says for whom

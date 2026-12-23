@@ -256,27 +256,19 @@ char *lyn_resolve_client_ip(const char *remote_addr, const char *xff_hdr, const 
     if (!xff_hdr || !*xff_hdr || !ip_in_csv(rem, trusted_proxies_csv)) {
         return lyn_strdup(rem);
     }
-    /* Right-to-left scan: pick rightmost IP not in trusted proxies */
-    char *cp = lyn_strdup(xff_hdr);
-    char *parts[64];
-    int n = 0;
-    char *tok = cp;
-    while (tok && n < 64) {
-        char *cm = strchr(tok, ',');
-        if (cm) *cm = '\0';
-        parts[n++] = lyn_trim_alloc(tok);
-        tok = cm ? cm + 1 : NULL;
-    }
-    free(cp);
+    /* From the right: each proxy adds the address it saw at the end, and what stands before that anybody can write. The last
+     * one that is no proxy of ours is the visitor; when all of them are, the first. */
     char *chosen = NULL;
-    for (int i = n - 1; i >= 0; i--) {
-        if (parts[i][0] && !ip_in_csv(parts[i], trusted_proxies_csv)) {
-            chosen = lyn_strdup(parts[i]);
-            break;
-        }
+    for (const char *end = xff_hdr + strlen(xff_hdr); end;) {
+        const char *from = end;
+        while (from > xff_hdr && from[-1] != ',') from--;
+        char *raw = lyn_strndup(from, (size_t)(end - from)), *one = lyn_trim_alloc(raw);
+        free(raw);
+        end = from > xff_hdr ? from - 1 : NULL;
+        bool visitor = *one && !ip_in_csv(one, trusted_proxies_csv);
+        if (visitor || (!end && *one)) chosen = one; else free(one);
+        if (visitor) break;
     }
-    if (!chosen && n > 0 && parts[0][0]) chosen = lyn_strdup(parts[0]);
-    for (int i = 0; i < n; i++) free(parts[i]);
     return chosen ? chosen : lyn_strdup(rem);
 }
 
