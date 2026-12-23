@@ -83,6 +83,7 @@ void lyn_req_init(LynReqCtx *rc, LynApp *app, LynVal *req_obj) {
     lyn_page_init(&rc->page);
     lyn_ctx_init(&rc->ctx);
     rc->used_comps = lyn_obj();
+    if (app) rc->live_from = lyn_live_latest(&app->live);
 
     const char *cname = app && app->config ? lyn_obj_get_str(app->config, "sessionCookie", "lyn_session") : "lyn_session";
     const char *secret = app ? lyn_env_app_key(&app->env) : "";
@@ -213,19 +214,29 @@ void lyn_req_logout(LynReqCtx *rc) {
     rc->user = NULL;
 }
 
-bool lyn_app_accounts_table(const LynApp *app, char out[97]) {
+int lyn_app_accounts(const LynApp *app, char out[97]) {
     out[0] = '\0';
-    if (!app || !app->db) return false;
+    if (!app || !app->db) return LYN_ACCOUNTS_NONE;
     const char *set = app->config ? lyn_obj_get_str(lyn_obj_get(app->config, "auth"), "table", "") : "";
     LynVal *tables = lyn_db_tables(app->db);
+    bool unread = app->db->last_err[0] != '\0';
     for (size_t i = 0; i < lyn_arr_len(tables); i++) {
         const char *t = lyn_as_str(lyn_arr_get(tables, i), "");
         bool it = *set ? strcmp(t, set) == 0 : strcmp(t, "users") == 0 || (strcmp(t, "members") == 0 && !out[0]);
         if (it && strlen(t) < 97) snprintf(out, 97, "%s", t);
     }
     lyn_free(tables);
-    return out[0] != '\0';
+    if (!unread && out[0]) { /* a table that is there and can't be read says nothing about who is an administrator */
+        char *name = lyn_db_name(out), *sql = malloc(strlen(name) + 32);
+        sprintf(sql, "SELECT 1 FROM %s LIMIT 1", name);
+        lyn_free(lyn_db_query(app->db, sql, NULL));
+        unread = app->db->last_err[0] != '\0';
+        free(sql); free(name);
+    }
+    return unread ? LYN_ACCOUNTS_UNKNOWN : out[0] ? LYN_ACCOUNTS_THERE : LYN_ACCOUNTS_NONE;
 }
+
+bool lyn_app_accounts_table(const LynApp *app, char out[97]) { return lyn_app_accounts(app, out) == LYN_ACCOUNTS_THERE; }
 
 static const LynVal *ann_args(const LynVal *anns, const char *name) {
     return lyn_obj_get(lyn_obj_get(anns, name), "_args");

@@ -177,10 +177,53 @@ static LynVal *params1(const char *a) { LynVal *p = lyn_arr(); lyn_arr_push(p, l
 /* A database that leaks holds no usable session id */
 static void store_key(const char *sid, char out[65]) { lyn_sha256_hex((const uint8_t *)sid, strlen(sid), out); }
 
+/* The Admin Console's own sign-in (LYN_ADMIN_PASSWORD) needs no table, so it must not depend on one
+ * either: while the database can't be written, those sessions, and only those, stay in memory. */
+#define MEMORY_SESSIONS 32
+static struct { char key[65]; char *data; int64_t born, seen; } memory[MEMORY_SESSIONS];
+
+static void memory_delete(const char *key) {
+    lyn_rt_lock();
+    for (int i = 0; i < MEMORY_SESSIONS; i++)
+        if (memory[i].data && !strcmp(memory[i].key, key)) { free(memory[i].data); memory[i].data = NULL; }
+    lyn_rt_unlock();
+}
+
+static void memory_save(const LynSession *s, const char *key, const char *json, int64_t now) {
+    memory_delete(key);
+    if (!lyn_obj_has(s->data, "_lyn_admin_mark")) return;
+    lyn_rt_lock();
+    int at = 0;
+    for (int i = 0; i < MEMORY_SESSIONS; i++) {
+        if (!memory[i].data) { at = i; break; }
+        if (memory[i].seen < memory[at].seen) at = i;
+    }
+    free(memory[at].data);
+    memory[at].data = lyn_strdup(json);
+    snprintf(memory[at].key, sizeof memory[at].key, "%s", key);
+    memory[at].born = lyn_obj_get_int(s->data, "_born", now);
+    memory[at].seen = now;
+    lyn_rt_unlock();
+}
+
+static LynVal *memory_load(const char *key, int64_t now) {
+    LynVal *data = NULL;
+    lyn_rt_lock();
+    for (int i = 0; i < MEMORY_SESSIONS && !data; i++) {
+        if (!memory[i].data || strcmp(memory[i].key, key)) continue;
+        if (memory[i].seen < now - SESSION_IDLE || memory[i].born < now - SESSION_MAX) break;
+        memory[i].seen = now;
+        data = lyn_json_parse(memory[i].data, NULL, 0);
+    }
+    lyn_rt_unlock();
+    return data;
+}
+
 static void store_delete(LynSession *s) {
     if (!s->store) return;
     char key[65];
     store_key(lyn_obj_get_str(s->data, "_sid", ""), key);
+    memory_delete(key);
     LynVal *p = params1(key);
     lyn_db_exec(s->store, "DELETE FROM lyn_sessions WHERE id = ?", p);
     lyn_free(p);
@@ -204,6 +247,7 @@ static void store_save(LynSession *s) {
     lyn_arr_push(p, lyn_str(key)); lyn_arr_push(p, lyn_str(uid)); lyn_arr_push(p, lyn_str(json));
     lyn_arr_push(p, lyn_int(lyn_obj_get_int(s->data, "_born", now))); lyn_arr_push(p, lyn_int(now));
     lyn_db_exec(s->store, "INSERT OR REPLACE INTO lyn_sessions (id, user_id, data, born, seen) VALUES (?, ?, ?, ?, ?)", p);
+    if (s->store->last_err[0]) memory_save(s, key, json, now);
     lyn_free(p); free(json); free(uid);
     p = lyn_arr();
     lyn_arr_push(p, lyn_int(now - SESSION_IDLE)); lyn_arr_push(p, lyn_int(now - SESSION_MAX));
@@ -218,6 +262,7 @@ static LynVal *store_load(LynSession *s, const char *sid) {
     LynVal *p = params1(key);
     LynVal *row = lyn_db_query_one(s->store, "SELECT data, born, seen FROM lyn_sessions WHERE id = ?", p);
     lyn_free(p);
+    if (!row && s->store->last_err[0]) return memory_load(key, now);
     LynVal *data = NULL;
     if (row && lyn_obj_get_int(row, "seen", 0) >= now - SESSION_IDLE && lyn_obj_get_int(row, "born", 0) >= now - SESSION_MAX)
         data = lyn_json_parse(lyn_obj_get_str(row, "data", ""), NULL, 0);

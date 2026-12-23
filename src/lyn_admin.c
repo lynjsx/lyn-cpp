@@ -127,6 +127,10 @@ static const char *env_text(LynApp *app, const char *key) {
 }
 
 static bool env_credentials(LynApp *app) { return env_text(app, "LYN_ADMIN_PASSWORD_HASH") || env_text(app, "LYN_ADMIN_PASSWORD"); }
+
+/* With accounts that can't be read nobody is let in who needs one, the developer included */
+static const char *const UNREADABLE = "The database can't be read, so Lyn can't tell who may come in here. The server's terminal or log has the details.";
+
 static const char *env_user(LynApp *app) {
     const char *u = env_text(app, "LYN_ADMIN_EMAIL");
     if (!u) u = env_text(app, "LYN_ADMIN_USER");
@@ -216,11 +220,13 @@ static LynVal *account_of(const LynVal *row) {
     return u;
 }
 
-/* The account signed in to the app as its table says now (its role may have changed since), or NULL */
+/* The account signed in to the app as its table says now (its role may have changed since), or NULL. What the session
+ * remembers of it doesn't count when the table is there and doesn't have it, or can't be read. */
 static LynVal *app_account(LynApp *app, LynReqCtx *rc) {
     if (!rc->user) return NULL;
     char mark[17];
     LynVal *row = lyn_account_row(app, lyn_obj_get(rc->user, "id"), mark);
+    if (!row && app->db && app->db->last_err[0]) return NULL;
     if (row) {
         const char *was = lyn_as_str(lyn_session_get(&rc->session, "_lyn_admin_pwm"), "");
         if (*was && strcmp(was, mark) != 0) { /* another password since it signed in here */
@@ -235,7 +241,8 @@ static LynVal *app_account(LynApp *app, LynReqCtx *rc) {
     }
     char table[97];
     bool named = *lyn_obj_get_str(lyn_obj_get(app->config, "auth"), "table", "") != '\0';
-    if (named && lyn_app_accounts_table(app, table)) return NULL; /* the account is gone */
+    int there = lyn_app_accounts(app, table);
+    if (there == LYN_ACCOUNTS_UNKNOWN || (named && there == LYN_ACCOUNTS_THERE)) return NULL; /* the account is gone */
     return account_of(rc->user);
 }
 
@@ -398,7 +405,7 @@ static void api_login(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
 
     LynVal *user = NULL;
     char table[97];
-    int status = 401;
+    int status = 401, there = env_credentials(app) ? LYN_ACCOUNTS_NONE : lyn_app_accounts(app, table);
     const char *why = "Invalid email/username or password.";
     if (env_credentials(app)) {
         const char *hash = env_text(app, "LYN_ADMIN_PASSWORD_HASH"), *plain = env_text(app, "LYN_ADMIN_PASSWORD");
@@ -415,7 +422,10 @@ static void api_login(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
             lyn_session_set(&rc->session, "_lyn_admin_mark", lyn_str(mark));
             user = env_session(app, rc);
         }
-    } else if (lyn_app_accounts_table(app, table)) {
+    } else if (there == LYN_ACCOUNTS_UNKNOWN) {
+        status = 503;
+        why = UNREADABLE;
+    } else if (there == LYN_ACCOUNTS_THERE) {
         LynVal *row = find_account(app, table, identity);
         const char *hash = lyn_obj_get_str(row, "password_hash", lyn_obj_get_str(row, "password", ""));
         if (!*hash) lyn_password_dummy_verify(password); /* as long as for an account that exists */
@@ -465,6 +475,8 @@ static void api_dev_login(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynH
     if (!w->quick) { lyn_admin_fail(resp, 403, "Quick admin picker is only available on localhost in development"); return; }
     char wrong[160] = "", *id = lyn_body_text(lyn_body(rc->req), "id", wrong, sizeof(wrong));
     if (!*id) { free(id); lyn_admin_fail(resp, 422, *wrong ? wrong : "Specify an admin account id"); return; }
+    char table[97];
+    if (lyn_app_accounts(app, table) == LYN_ACCOUNTS_UNKNOWN) { free(id); lyn_admin_fail(resp, 503, UNREADABLE); return; }
     LynVal *all = lyn_accounts_list(app, 50), *user = NULL;
     for (size_t i = 0; i < lyn_arr_len(all) && !user; i++) {
         LynVal *a = lyn_arr_get(all, i);
@@ -1204,7 +1216,8 @@ static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *r
     }
 
     /* 5. who */
-    bool api = strncmp(path, "/api/", 5) == 0, backend = env_credentials(app) || lyn_app_accounts_table(app, table);
+    int there = env_credentials(app) ? LYN_ACCOUNTS_THERE : lyn_app_accounts(app, table);
+    bool api = strncmp(path, "/api/", 5) == 0, backend = there == LYN_ACCOUNTS_THERE;
     LynVal *account = app_account(app, rc);
     w->user = env_session(app, rc);
     if (!w->user && account && is_administrator(app, account)) { w->user = account; w->account = account; account = NULL; }
@@ -1217,6 +1230,11 @@ static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *r
     }
     bool member = account != NULL;
     lyn_free(account);
+    if (!w->user && there == LYN_ACCOUNTS_UNKNOWN) { /* only LYN_ADMIN_TOKEN needs none of them */
+        if (api) lyn_admin_fail(resp, 503, UNREADABLE);
+        else serve_page(app, rc, w, resp, 403, "admin-forbidden.html", UNREADABLE);
+        return;
+    }
     if (!w->user && (backend || prod)) {
         if (api) lyn_admin_fail(resp, member || !backend ? 403 : 401, member || !backend ? "Forbidden" : "Unauthenticated");
         else if (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0) lyn_admin_method(rc, resp, "GET, HEAD");
