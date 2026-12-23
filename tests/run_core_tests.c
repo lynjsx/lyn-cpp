@@ -138,6 +138,31 @@ int main(void) {
     CHECK(!lyn_outbound_url_allowed("http://169.254.169.254/latest/meta-data", false, eb, sizeof(eb)), "SSRF metadata IP blocked");
     CHECK(!lyn_outbound_url_allowed("http://127.0.0.1:8080/admin", false, eb, sizeof(eb)), "SSRF loopback blocked");
 
+    /* The address of a visitor, behind a proxy or not */
+    {
+        static const char *const T[][4] = {
+            {"203.0.113.5", "10.0.0.1", "", "203.0.113.5"}, {"127.0.0.1", "203.0.113.5, 10.0.0.2", "127.0.0.1, 10.0.0.2", "203.0.113.5"},
+            {"127.0.0.1", NULL, "127.0.0.1", "127.0.0.1"}, {"127.0.0.1", "10.0.0.9, 10.0.0.2 ,, ", "127.0.0.1, 10.0.0.2, 10.0.0.9", "10.0.0.9"},
+            {"127.0.0.1", " , ", "127.0.0.1", "127.0.0.1"}, {"127.0.0.1", "1.1.1.1 , 203.0.113.5", "127.0.0.1", "203.0.113.5"}};
+        for (size_t i = 0; i < sizeof(T) / sizeof(*T); i++) {
+            char *ip = lyn_resolve_client_ip(T[i][0], T[i][1], T[i][2]);
+            CHECK(strcmp(ip, T[i][3]) == 0, ip);
+            free(ip);
+        }
+        /* what the proxy added at the end counts, however long the list is that came with the request */
+        static const int LONG[] = {62, 63, 64, 65, 200, 5000};
+        for (size_t i = 0; i < sizeof(LONG) / sizeof(*LONG); i++) {
+            LynBuf many;
+            lynbuf_init(&many);
+            for (int k = 0; k < LONG[i]; k++) lynbuf_puts(&many, "198.51.100.1, ");
+            lynbuf_puts(&many, "203.0.113.5");
+            char *who = lyn_resolve_client_ip("127.0.0.1", many.data, "127.0.0.1");
+            CHECK(strcmp(who, "203.0.113.5") == 0, "The visitor's address after a long list");
+            free(who);
+            lynbuf_free(&many);
+        }
+    }
+
     /* 6. Amortization & payroll math */
     LynAmortResult am;
     lyn_amort_calc(12000.0, 12.0, 12, 1.5, 1, &am);
