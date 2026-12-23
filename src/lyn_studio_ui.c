@@ -1543,7 +1543,7 @@ static void api_remote_install(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp
 /* ---- A demo runs in a process of its own: when it crashes or never ends, the app goes on, and it gets neither the
  * app's memory nor what is set in its environment. When it is compiled, it can only draw its page (lyn_sandbox). ---- */
 
-enum { DEMO_BROKEN = 3, DEMO_OPEN = 4, DEMO_SLOW = 200, DEMO_ENDED = 201, DEMO_LARGE = 202, DEMO_HEAVY = 203, DEMO_STOPPED = 204 };
+enum { DEMO_BROKEN = 3, DEMO_OPEN = 4, DEMO_THREW = 5, DEMO_SLOW = 200, DEMO_ENDED = 201, DEMO_LARGE = 202, DEMO_HEAVY = 203, DEMO_STOPPED = 204 };
 enum { DEMO_SECONDS = 40, DEMO_RUNS = 10, DEMO_WAITS = 30, DEMO_MAX = 4 * 1024 * 1024, DEMO_MAX_FILE = 64 * 1024 * 1024, DEMO_MAX_BUILD = 1024 * 1024 * 1024, DEMO_KEPT = 24 * 3600 };
 #define DEMO_MEMORY (512LL * 1024 * 1024)
 
@@ -1588,7 +1588,9 @@ int lyn_studio_print_demo(const char *dir) {
     rc.dev = false;      /* no reloading: Studio draws it again */
     rc.inline_js = true; /* its frame has an origin of its own, which gets no files from this server */
     char *body = index ? lyn_render_page(&rc, index, NULL, "") : lyn_strdup("<p>The demo has no page.</p>");
-    char *doc = lyn_render_document(&rc, body);
+    bool threw = rc.page.is_raw && rc.page.status >= 400; /* what visitors of an app would get instead of the page */
+    if (threw) fprintf(stderr, "%s\n", rc.err_what);
+    char *doc = threw ? lyn_strdup("") : lyn_render_document(&rc, body);
     bool ok = true;
     for (size_t at = 0, n = strlen(doc); ok && at < n;) {
         ssize_t w = write(page, doc + at, n - at);
@@ -1599,7 +1601,7 @@ int lyn_studio_print_demo(const char *dir) {
     lyn_req_free(&rc);
     lyn_free(req);
     lyn_app_free(d);
-    return ok ? 0 : 1;
+    return threw ? DEMO_THREW : ok ? 0 : 1;
 }
 
 /* The memory a process uses, in bytes; 0: not known */
@@ -1826,7 +1828,7 @@ static void run_demo(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     demo_done();
     if (!ok) { const char *m = "The demo can't be written to the cache folder"; lyn_http_resp_set_body(resp, 500, "text/plain; charset=utf-8", m, strlen(m)); return; }
     if (code != 0) {
-        const char *why = code == DEMO_BROKEN ? "The demo doesn't compile:\n" : code == DEMO_OPEN ? "The demo wasn't run: it can't be kept from the network, files and other programs here.\n" : code == DEMO_SLOW ? "The demo took too long: it was stopped.\n" : code == DEMO_LARGE ? "The demo printed more than 4 MB: it was stopped.\n"
+        const char *why = code == DEMO_BROKEN ? "The demo doesn't compile:\n" : code == DEMO_THREW ? "The demo threw an exception:\n" : code == DEMO_OPEN ? "The demo wasn't run: it can't be kept from the network, files and other programs here.\n" : code == DEMO_SLOW ? "The demo took too long: it was stopped.\n" : code == DEMO_LARGE ? "The demo printed more than 4 MB: it was stopped.\n"
                         : code == DEMO_HEAVY ? "The demo used more than 512 MB of memory: it was stopped.\n"
                         : code == DEMO_STOPPED ? "The server stopped or started again meanwhile: open the demo again.\n" : "The demo ended before its page was done.\n";
         LynBuf m;

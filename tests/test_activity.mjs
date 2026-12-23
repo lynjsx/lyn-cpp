@@ -1,10 +1,11 @@
 // Studio's Activity pages: Live Hub, Schedules and Sent Mail, and what is kept for them in .lyn-cache/studio.   node tests/test_activity.mjs
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { hostname } from 'node:os';
 import path from 'node:path';
-import { PORT, app, ask, check, done, page, run, same, serve, sleep } from './lib.mjs';
+import { LYNC, PORT, app, ask, check, done, page, run, same, serve, sleep } from './lib.mjs';
 
 const H = '#include <lyn/lyn.hpp>\n', S = '/_lyn/studio/api/', X = { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' };
 const ADDRESS = 'redis://ada:S3cr/et@1@10.0.0.9:6379', HIDDEN = '••••••••', TOKEN = 'tok-12345678/x';
@@ -378,6 +379,8 @@ try {
   const [today] = fs.readdirSync(studio(dir, 'mail')), old = `${(BigInt(today.slice(0, 16)) - 86401000000n).toString().padStart(16, '0')}-00000000.json`;
   fs.copyFileSync(studio(dir, 'mail', today), studio(dir, 'mail', old));
   same([(await mails()).map(x => x.subject), fs.existsSync(studio(dir, 'mail', old))], [['Today'], false], 'a mail older than a day goes');
+  for (const [f, age] of [['a.json.tmp.1', 120], ['b.json.tmp.2', 0]]) { fs.writeFileSync(studio(dir, 'mail', f), '{'); fs.utimesSync(studio(dir, 'mail', f), Date.now() / 1000 - age, Date.now() / 1000 - age); }
+  same([(await mails()).length, ...['a.json.tmp.1', 'b.json.tmp.2'].map(f => fs.existsSync(studio(dir, 'mail', f)))], [1, false, true], 'and what a process left half written, not what one is writing');
   // A worker, a task
   await call('/api/push', { job: 'letter', subject: 'By a worker' });
   same((await run(['queue:work', dir, '--once'])).out.includes('1 job done'), true, 'queue:work sends one');
@@ -488,6 +491,13 @@ try {
   for (const a of ['db/rows?table=users', 'migrations', 'queue', 'impersonation']) { const r = await get(a); same([r.status, r.json.error], [500, why], `nor for ${a}`); }
   for (const [a, body] of [['queue/work', {}], ['queue/retry', { all: true }], ['queue/forget', { id: 1 }], ['impersonation/start', { id: 1 }], ['migrations/run', {}]]) { const r = await post(a, body); same([r.status, r.json.error], [500, why], `nor for ${a}`); }
 } finally { await s.stop(); }
+
+// The process of Run now, when the app was broken meanwhile
+{
+  const broken = app('activity-broken', { 'ui/Work.lyncpp': `${H}// @Scheduled("0 0 1 1 *")\nvoid once() { nothing_like_it(); }\n` });
+  const r = spawnSync(LYNC, ['schedule:run', '0:once', broken, '--studio'], { stdio: ['ignore', 'pipe', 'pipe', 'pipe'] }), said = JSON.parse(String(r.output[3]));
+  same([said.status, said.durationMs, said.error.startsWith("The app doesn't compile: ") && said.error.includes('nothing_like_it')], ['failed', null, true], 'a task whose app doesn\'t compile says so');
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // When nothing is kept

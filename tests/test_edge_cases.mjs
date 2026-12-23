@@ -450,7 +450,7 @@ try {
   const fills = await demo('Fills');
   same([fills.status, fills.text.split('\n')[0], fs.readdirSync(path.join(site, '.lyn-cache/studio-demos')).filter(f => fs.existsSync(path.join(site, '.lyn-cache/studio-demos', f, 'tmp')))], [200, '<!DOCTYPE html>', []], 'and one that would fill the disk, already while it is loaded, writes nothing');
   const thrown = await demo('Throws');
-  same([thrown.status < 501, (await get('overview')).status], [true, 200], `an exception in a demo stays in the demo: ${thrown.status}`);
+  same([thrown.status, thrown.text.split('\n')[0], thrown.text.includes('std::runtime_error: no X'), (await get('overview')).status], [500, 'The demo threw an exception:', true, 200], 'an exception in a demo stays in the demo, and says which');
   const two = await Promise.all([demo('Demo'), demo('Demo')]);
   same(two.map(r => r.status), [200, 200], 'the same demo twice at once');
   const kept = path.join(site, '.lyn-cache/studio-demos'), large = fs.readdirSync(kept, { recursive: true }).filter(f => fs.statSync(path.join(kept, String(f))).size > 10e6);

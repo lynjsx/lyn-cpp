@@ -468,4 +468,11 @@ try {
   for (const [fn, status] of [['down', 503], ['refuses', 409], ['broken', 500], ['registered:odd', 500]]) { const r = await invoke(id(fn) ?? fn, {}); same([r.status, r.json.ok, r.json.error], [status, false, MASKED], `what "${fn}" says, without secrets`); }
   same((await invoke('app:S3cr/et@1@host', {})).json.error, "Unknown admin action '••••••••@host'", 'a refusal too');
 } finally { await s.stop(); }
+/* On a live site what an exception says is only in the server's log; what the app says itself with RpcError is told */
+s = await serve(dir, PORT, at({ ...LIVE, LYN_ADMIN_TOKEN: 't'.repeat(40), LYN_ADMIN_HOSTS: '' }));
+try {
+  const token = { 'X-Lyn-Admin-Token': 't'.repeat(40) }, says = async id => { const r = await post('invoke', { id, args: {} }, '', token); return [r.status, r.json?.error]; };
+  const items = (await ask(s, '/_lyn/admin/api/schema', { headers: { ...token, 'X-Lyn-Admin': '1' } })).json.items, id = t => items.find(i => (i.fn || '').endsWith(t))?.id;
+  same([await says(id('broken')), await says('registered:odd'), await says(id('refuses'))], [[500, 'Server error'], [500, 'Server error'], [409, MASKED]], 'a live site doesn\'t tell what an exception says');
+} finally { await s.stop(); }
 done('Admin Console');
