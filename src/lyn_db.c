@@ -1007,13 +1007,16 @@ out:
     return rows;
 }
 
-/* Any SQL, one statement or more (Studio's SQL Runner with "Allow write queries"); the rows it changed */
-bool lyn_db_run_sql(LynDb *db, const char *sql, int64_t *affected, char *why, size_t cap) {
+/* Any SQL, one statement or more (Studio's SQL Runner with "Allow write queries"); the rows it changed. A transaction that
+   it leaves open is rolled back at once: false, with *left_open */
+bool lyn_db_run_sql(LynDb *db, const char *sql, int64_t *affected, bool *left_open, char *why, size_t cap) {
     *affected = 0;
+    *left_open = false;
     if (!db || !db->sqlite_handle || !sql) { snprintf(why, cap, "no database"); return false; }
     pthread_mutex_lock(&db->mu);
     sqlite3 *h = (sqlite3 *)db->sqlite_handle;
     int64_t before = sqlite3_total_changes64(h);
+    bool was_open = !sqlite3_get_autocommit(h); /* the app's, which ends it itself */
     char *msg = NULL;
     time_t until = time(NULL) + RUNNER_SECONDS;
     sqlite3_progress_handler(h, 100000, too_late, &until);
@@ -1023,6 +1026,12 @@ bool lyn_db_run_sql(LynDb *db, const char *sql, int64_t *affected, char *why, si
     if (!ok) snprintf(why, cap, "%s", rc == SQLITE_INTERRUPT ? STOPPED : msg ? msg : sqlite3_errmsg(h));
     sqlite3_free(msg);
     *affected = sqlite3_total_changes64(h) - before;
+    if (!was_open && !sqlite3_get_autocommit(h)) {
+        sqlite3_exec(h, "ROLLBACK", NULL, NULL, NULL);
+        if (ok) snprintf(why, cap, "Nothing was kept: this began a transaction and didn't end it, so it was rolled back");
+        *left_open = ok;
+        ok = false;
+    }
     pthread_mutex_unlock(&db->mu);
     return ok;
 }

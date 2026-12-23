@@ -230,6 +230,12 @@ for (const sql of ['EXPLAIN SELECT * FROM teas', 'PRAGMA table_info(teas)', 'PRA
 same((await post('db/query', { sql: 'SELECT COUNT(*) AS n FROM teas' })).json.rows, [{ n: 2 }], 'nothing was changed');
 const wrote = (await post('db/query', { sql: "UPDATE teas SET stock = 1; UPDATE teas SET stock = 2 WHERE sku = 'assam'", allowWrite: true })).json;
 same([wrote.type, wrote.affected, typeof wrote.durationMs], ['statement', 3, 'number'], 'with "Allow write queries" it runs');
+for (const [sql, status, says] of [['BEGIN', 422, /rolled back/], ['BEGIN IMMEDIATE; UPDATE teas SET stock = 77', 422, /rolled back/], ['SAVEPOINT s; UPDATE teas SET stock = 77', 422, /rolled back/],
+  ['BEGIN; UPDATE teas SET stock = 77; NONSENSE', 500, /syntax error/], ['BEGIN; UPDATE teas SET stock = 77; ROLLBACK', 200, /statement/], ['BEGIN; UPDATE teas SET stock = 3; COMMIT', 200, /statement/]]) {
+  const said = await post('db/query', { sql, allowWrite: true });
+  same([said.status, says.test(said.text)], [status, true], `a transaction that isn't ended leaves nothing open: ${sql}`, said.text);
+  same((await post('db/query', { sql: 'SELECT count(*) AS n FROM teas WHERE stock = 77' })).json.rows, [{ n: 0 }], 'and nothing of it is kept');
+}
 same([(await post('db/query', { sql: 'SELEC 1' })).status, (await post('db/query', { sql: 'SELECT nope FROM teas' })).status, (await post('db/query', { sql: '' })).status], [403, 500, 400], 'mistakes');
 same([(await post('db/query', { sql: 'SELECT * FROM lyn_sessions' })).status, (await post('db/query', { sql: 'DELETE FROM lyn_sessions', allowWrite: true })).status], [403, 403], 'sessions stay closed');
 check(!(await post('db/query', { sql: 'SELECT * FROM users' })).text.includes('hash-of'), 'stored passwords stay hidden');
