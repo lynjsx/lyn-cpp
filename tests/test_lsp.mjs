@@ -207,7 +207,9 @@ try {
   same(lines(sl), [], 'a compiler that takes too long: nothing of it');
   check(Date.now() - t0 >= 29000, 'after the time it is given', Date.now() - t0);
   let alive = true;
-  try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 0); } catch { alive = false; }
+  for (let i = 0; alive && i < 100; i++) { /* (a process that was stopped is still in the list for a moment) */
+    try { process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 0); await new Promise(r => setTimeout(r, 50)); } catch { alive = false; }
+  }
   check(!alive, 'what it started is stopped with it');
 } finally {
   await slow.stop();
