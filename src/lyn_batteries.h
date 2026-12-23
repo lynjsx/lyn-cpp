@@ -164,6 +164,7 @@ typedef struct {
     LynVal         *mem_jobs;
     int64_t         next_id;
     LynLive        *live;     /* progress goes to the channel job:<id> */
+    bool            away;     /* the database refused the last lyn_queue_complete or lyn_queue_fail: the lease may be fine */
     pthread_mutex_t mu;
 } LynQueue;
 

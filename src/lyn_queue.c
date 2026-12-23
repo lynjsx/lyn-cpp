@@ -251,9 +251,10 @@ static LynVal *leased(LynQueue *q, int64_t id, const char *lease) {
 static bool while_leased(LynQueue *q, const char *sql, LynVal *args, int64_t id, const char *lease) {
     lyn_arr_push(args, lyn_int(id));
     lyn_arr_push(args, lyn_str(lease));
-    bool ok = lease && *lease && lyn_db_exec(q->db, sql, args) == 1;
+    int64_t n = lease && *lease ? lyn_db_exec(q->db, sql, args) : 0;
+    q->away = n < 0;
     lyn_free(args);
-    return ok;
+    return n == 1;
 }
 
 bool lyn_queue_progress(LynQueue *q, int64_t job_id, const char *lease, int pct, const char *message) {

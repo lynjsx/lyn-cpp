@@ -43,10 +43,18 @@ bool lyn_work_one_job(LynApp *app) {
     LynVal *result = lyn_run_job(&rc, job, err, sizeof(err));
     snprintf(thrown, sizeof(thrown), "%s", rc.err_what);
     end(&rc, req, what);
-    bool mine = result ? lyn_queue_complete(&app->queue, id, lease, result) : lyn_queue_fail(&app->queue, id, lease, err, thrown);
-    lyn_rt_unlock();
+    bool mine, away;
+    /* A job that is done and isn't written down runs again: a database that is busy or away is waited for, and visitors not kept */
+    for (int64_t until = (int64_t)time(NULL) + 30; ; lyn_rt_lock()) {
+        mine = result ? lyn_queue_complete(&app->queue, id, lease, result) : lyn_queue_fail(&app->queue, id, lease, err, thrown);
+        away = !mine && app->queue.away;
+        lyn_rt_unlock();
+        if (!away || (int64_t)time(NULL) >= until) break;
+        nanosleep(&(struct timespec){0, 250 * 1000000L}, NULL);
+    }
     if (!result) fprintf(stderr, "[lyn] %s: %s\n", what, err);
-    if (!mine) fprintf(stderr, "[lyn] %s took longer than its lease and another worker has it now: this result is dropped\n", what);
+    if (away) fprintf(stderr, "[lyn] %s ended, and the database didn't take that in 30 seconds: the job may run again\n", what);
+    else if (!mine) fprintf(stderr, "[lyn] %s took longer than its lease and another worker has it now: this result is dropped\n", what);
     lyn_free(result);
     lyn_free(job);
     return true;

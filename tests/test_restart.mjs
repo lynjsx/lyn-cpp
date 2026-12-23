@@ -31,6 +31,10 @@ extern std::string where;
 void count(const lyn::Json& p) { std::ofstream(where + "/effects.txt", std::ios::app) << p.integer("n") << "\\n"; }
 // @Endpoint("GET", "/queue/{n}")
 int queue_it(const lyn::Request& r) { return (int) lyn::Queue::push("count", lyn::Json::object({{"n", lyn::toInt(r.param("n"))}})); }
+// @Job("slow")
+void slow(const lyn::Json& p) { std::this_thread::sleep_for(std::chrono::milliseconds(1500)); count(p); }
+// @Endpoint("GET", "/slow")
+int queue_slow() { return (int) lyn::Queue::push("slow", lyn::Json::object({{"n", 77}})); }
 // Has a transaction open for a while, and takes it back
 // @Endpoint("GET", "/hold")
 std::string hold() {
@@ -85,5 +89,14 @@ try {
   same(effects().sort(), Array.from({ length: jobs }, (_, i) => String(i + 1)), 'each job is done once');
   const left = (await run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', "SELECT status || attempts, COUNT(*) FROM lyn_jobs GROUP BY 1; SELECT COUNT(*) FROM notes;"], { bin: 'sqlite3' })).out.trim();
   same(left, `completed1|${jobs}\n0`, 'at the first try, and nothing of the requests is there');
+
+  /* another program keeps the database for longer than a statement waits (5 seconds), when a job ends */
+  const db = path.join(dir, 'database/app.sqlite'), state = async () => (await run(['-batch', '-readonly', db, "SELECT status || attempts FROM lyn_jobs WHERE type = 'slow'"], { bin: 'sqlite3' })).out.trim();
+  await ask(s, '/slow');
+  for (let i = 0; i < 200 && await state() !== 'running1'; i++) await sleep(20);
+  const kept = await run(['-batch', db, '.timeout 5000', 'BEGIN IMMEDIATE', '.shell sleep 8', 'COMMIT'], { bin: 'sqlite3' });
+  same([kept.out.trim(), effects().filter(n => n === '77').length], ['', 1], 'the job ended while the database was kept');
+  for (let i = 0; i < 60 && await state() !== 'completed1'; i++) await sleep(100);
+  same(await state(), 'completed1', 'its end is written down once that is possible, so it doesn\'t run again');
 } finally { await s.stop(); }
 done('Restarts and jobs');
