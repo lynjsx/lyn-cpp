@@ -246,7 +246,7 @@ try {
   await until('the streams are counted', async () => (await followers()).orders === 2);
   same(await followers(), { orders: 2, 'orders:*': 2, private: 0 }, 'a page counts once for a pattern');
   streams.splice(1).forEach(q => q.destroy());
-  await until('those that left aren\'t', async () => (await followers()).orders === 1);
+  await until('those that left aren\'t', async () => { const f = await followers(); return f.orders === 1 && f['orders:*'] === 0; });
   same(await followers(), { orders: 1, 'orders:*': 0, private: 0 }, 'and only while it is there');
   streams[0].destroy();
 

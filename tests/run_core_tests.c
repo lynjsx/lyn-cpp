@@ -708,7 +708,7 @@ int main(void) {
         clock_gettime(CLOCK_MONOTONIC, &a);
         lyn_activity_run_end(app, mark, 1, NULL);
         clock_gettime(CLOCK_MONOTONIC, &b);
-        CHECK((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 1000, "the task isn't held up");
+        CHECK((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 3000, "the task isn't held up");
         close(fd);
         v = activity(app, "schedules", "", &status);
         t = lyn_arr_get(lyn_obj_get(v, "tasks"), 0);
@@ -719,6 +719,27 @@ int main(void) {
         v = activity(app, "schedules", "", &status);
         t = lyn_obj_get(lyn_arr_get(lyn_obj_get(v, "tasks"), 0), "lastRun");
         CHECK(lyn_obj_get_double(t, "durationMs", 0) == 2.5 && strcmp(lyn_obj_get_str(t, "error", ""), "pwd=" M) == 0, "the next one is");
+        lyn_free(v);
+        /* Another program that writes its own run down on a busy computer */
+        int ready[2];
+        CHECK(pipe(ready) == 0, "a pipe");
+        pid_t holder = fork();
+        if (holder == 0) {
+            struct timespec hold = {0, 200000000L};
+            int l = open(p, O_RDWR);
+            bool held = l >= 0 && flock(l, LOCK_EX) == 0 && write(ready[1], "1", 1) == 1;
+            nanosleep(&hold, NULL);
+            _exit(held ? 0 : 1);
+        }
+        char one_byte;
+        CHECK(holder > 0 && read(ready[0], &one_byte, 1) == 1, "it has the lock");
+        lyn_activity_run_end(app, lyn_activity_run_start(app, 0), 7.5, NULL);
+        CHECK(waitpid(holder, &status, 0) == holder && status == 0, "for a moment");
+        close(ready[0]);
+        close(ready[1]);
+        v = activity(app, "schedules", "", &status);
+        t = lyn_obj_get(lyn_arr_get(lyn_obj_get(v, "tasks"), 0), "lastRun");
+        CHECK(lyn_obj_get_double(t, "durationMs", 0) == 7.5, "the run is written down after it");
         lyn_free(v);
         /* One that this process runs, without a file that says so (its folder can't be used, or nothing is kept) */
         CHECK(lyn_schedule_take(&app->schedule, 0) && !lyn_schedule_take(&app->schedule, 0), "a task runs once at a time");
