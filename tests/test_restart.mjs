@@ -2,6 +2,7 @@
 // transaction open.   node tests/test_restart.mjs
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { app, ask, check, done, run, same, serve, sleep, PORT } from './lib.mjs';
 
@@ -35,6 +36,8 @@ int queue_it(const lyn::Request& r) { return (int) lyn::Queue::push("count", lyn
 void slow(const lyn::Json& p) { std::this_thread::sleep_for(std::chrono::milliseconds(1500)); count(p); }
 // @Endpoint("GET", "/slow")
 int queue_slow() { return (int) lyn::Queue::push("slow", lyn::Json::object({{"n", 77}})); }
+// @Job("letter")
+void letter(const lyn::Json&) { if (!lyn::Mailer::send("ann@example.com", "Large", std::string(8000000, 'x'))) throw std::runtime_error("not sent"); }
 // Has a transaction open for a while, and takes it back
 // @Endpoint("GET", "/hold")
 std::string hold() {
@@ -99,4 +102,15 @@ try {
   for (let i = 0; i < 60 && await state() !== 'completed1'; i++) await sleep(100);
   same(await state(), 'completed1', 'its end is written down once that is possible, so it doesn\'t run again');
 } finally { await s.stop(); }
+/* ---------------- a mail server that hangs up in the middle of a mail ---------------- */
+const relay = net.createServer(c => { c.on('error', () => {}); c.write('220 a\r\n'); c.on('data', d => { if (/^DATA/m.test(d)) { c.write('354 b\r\n'); setTimeout(() => c.destroy(), 20); c.pause(); } else c.write('250 c\r\n'); }); });
+await new Promise(r => relay.listen(PORT + 3, '127.0.0.1', r));
+fs.writeFileSync(path.join(dir, '.env'), `MAIL_DRIVER=smtp\nMAIL_FROM=shop@example.com\nSMTP_HOST=127.0.0.1\nSMTP_PORT=${PORT + 3}\n`);
+try {
+  const db = path.join(dir, 'database/app.sqlite'), sql = async q => (await run(['-batch', db, '.timeout 5000', q], { bin: 'sqlite3' })).out.trim();
+  await sql("DELETE FROM lyn_jobs; INSERT INTO lyn_jobs (type, payload, status, available_at, created_at, updated_at) VALUES ('letter', '{}', 'pending', 0, 0, 0)");
+  const worker = await run(['queue:work', dir, '--once']);
+  same([worker.code, await sql("SELECT status || attempts || failure FROM lyn_jobs")], [0, 'pending1std::runtime_error: not sent'], 'is an error of that job, not the end of the worker');
+} finally { relay.close(); }
 done('Restarts and jobs');
+
