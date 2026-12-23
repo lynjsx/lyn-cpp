@@ -56,7 +56,10 @@ bool where_thrown(const std::exception_ptr &e, const char *root, std::string *fi
     static_assert(sizeof(what) == sizeof(e), "an exception_ptr is one pointer, to what was thrown");
     memcpy(&what, &e, sizeof(what));
     const Thrown *t = nullptr;
-    for (const Thrown &x : last) if (x.what == what && x.n) t = &x;
+    for (unsigned i = 1; i <= 4 && !t; i++) { /* the newest first: memory of an exception that is over is used again */
+        const Thrown &x = last[(turn - i) % 4];
+        if (x.what == what && x.n) t = &x;
+    }
     if (!t) return false;
     std::string base, lib;
     char *argv[64];

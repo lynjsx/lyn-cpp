@@ -65,7 +65,7 @@ const PAGES = {
   'ui/pages/Address.lyncpp': `${H}lyn::Node Address() {\n  throw std::runtime_error("no answer from postgres://app:hunter2secret@db/shop with ${KEY}");\n  return <p></p>;\n}\n`,
   'ui/pages/Odd.lyncpp': `${H}lyn::Node Odd() {\n  throw 7;\n  return <p></p>;\n}\n`,
   'ui/pages/Said.lyncpp': `${H}lyn::Node Said() {\n  throw lyn::RpcError("Somebody else has it", 409);\n  return <p></p>;\n}\n`,
-  'ui/pages/Caught.lyncpp': `${H}lyn::Node Caught() {\n  try { throw std::runtime_error("first"); } catch (const std::exception &) {}\n  throw std::logic_error("second");\n  return <p></p>;\n}\n`,
+  'ui/pages/Caught.lyncpp': `${H}lyn::Node Caught() {\n  try { throw std::runtime_error("first"); } catch (const std::exception &) {}\n  try { throw std::runtime_error("the one before"); } catch (const std::exception &) {}\n  throw std::logic_error("second");\n  return <p></p>;\n}\n`,
   'ui/pages/Form.lyncpp': `${H}
 // @Public
 void save(std::string what) {
@@ -108,6 +108,9 @@ try {
       same([r.status, r.text.includes(PLAIN), [type, message, file, dir, '<script', 'throw'].filter(w => r.text.includes(w))], [500, true, []], `/${url}, ${who}: nothing of it`);
     }
   }
+  const places = [];
+  for (let i = 0; i < 4; i++) places.push((await ask(s, '/caught')).text.includes(`${THROWN.caught[2]}:${THROWN.caught[3]}\n`));
+  same(places, [true, true, true, true], 'of several exceptions the last one, each time');
   const masked = await ask(s, '/address');
   same([/no answer from postgres:/.test(masked.text), masked.text.includes('hunter2secret'), masked.text.includes(KEY)], [true, false, false], 'passwords are hidden from the developer too, in the message and in the source', masked.text);
   check(/no answer from postgres:/.test(s.log) && !s.log.includes('hunter2secret') && !s.log.includes(KEY), 'and in the terminal', s.log);

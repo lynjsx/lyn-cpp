@@ -424,7 +424,9 @@ static const char *const SANITIZE[] = {NULL};
 /* What every file of the app is compiled with. "cc" in lyn.json adds to it: ["-DX", "-Ithird", "-lcurl"] */
 static void compile_flags(LynApp *app, Args *a) {
     char t[PATH_MAX + 32];
-    static const char *const FLAGS[] = {"-O1", "-std=c++20", "-fPIC", "-fvisibility=hidden", "-fvisibility-inlines-hidden", "-Wno-unused", "-Werror=return-type", "-g1", NULL};
+    static const char *const FLAGS[] = {"-O1", "-std=c++20", "-fPIC", "-fvisibility=hidden", "-fvisibility-inlines-hidden", "-Wno-unused", "-Werror=return-type", "-g1",
+        "-gdwarf-4", /* addr2line up to 2.42 at least names the wrong file for the first function of a file in version 5 */
+        NULL};
     arg(a, lyn_cc_bin());
     for (int i = 0; FLAGS[i]; i++) arg(a, FLAGS[i]);
     for (int i = 0; SANITIZE[i]; i++) arg(a, SANITIZE[i]);
