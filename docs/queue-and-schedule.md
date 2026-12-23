@@ -80,6 +80,9 @@ Minute, hour, day, month, day of the week: 8:30 from Monday to Friday, in the ti
 `lyncpp schedule:list` shows them, and [Studio](studio.md#activity) when each runs next and how it went; **Run now** runs one at once.
 Each server runs the schedule: with two servers, a function runs twice.
 
+A time that can't be read (`61 * * * *`, or a month that isn't there) doesn't stop the app: the server and `lyncpp check` name the
+file and the line, Studio shows it at the task, and that function doesn't run. The others do.
+
 ## Long jobs
 
 App code runs one at a time, so **visitors wait while a job runs in the server**. Give long work a process of its own:

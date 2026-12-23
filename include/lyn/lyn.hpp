@@ -398,7 +398,8 @@ struct Response {
 };
 
 /* Throw it in a function that the browser calls: its text goes to the visitor. Of every other exception only
- * "Server error" does, and the text goes to the log of the server. */
+ * "Server error" does, and the text goes to the log of the server (while developing the browser at this computer gets it
+ * too, with the file and the line). */
 class __attribute__((visibility("default"))) RpcError : public std::runtime_error {
 public:
     explicit RpcError(const std::string &text, int status = 400) : std::runtime_error(text), status_(status) {}

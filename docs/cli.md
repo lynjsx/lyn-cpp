@@ -44,7 +44,8 @@ The folders, `name`, `database`, `navigation` and `port` are in [Project structu
 
 ## .env
 
-Settings and secrets, one `NAME=value` on a line. What is set in the environment wins.
+Settings and secrets, one `NAME=value` on a line. What is set in the environment wins. A value with blanks at its ends or a `#` in it
+goes in quotes (`"a # b"`); what follows a blank and `#` is a comment.
 
 | | |
 |---|---|

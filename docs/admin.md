@@ -154,6 +154,9 @@ While a password is set there, the sign-in page takes only that one.
 **In development, an app that has neither accounts nor a password in `.env` is open to a browser on this computer.** Every other
 app asks, also in development and at this computer: a password there lets nobody in without it, you neither.
 
+When the database can't be read, nobody can tell whether the app has accounts: the console stays closed for everybody then, and
+says so (403, its API 503). `LYN_ADMIN_PASSWORD_HASH` or `LYN_ADMIN_PASSWORD` in `.env` still lets you in.
+
 While no password is set in `.env`, the sign-in page lists the administrators' accounts, and one click signs in. That is for the
 developer only:
 

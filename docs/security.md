@@ -37,6 +37,12 @@ When the app crashes, the server starts again by itself.
 
 An exception never stops the server. Visitors see the text of a `lyn::RpcError`; of every other one only "Server error".
 
+While developing, the page of an error shows you what was thrown, the file with its line, and the source around it; so does the
+JSON of a server function or an endpoint (`exception`, `file`, `line`). That is for [a browser on this computer](#while-developing)
+only, and so is the page of an app that doesn't compile: whoever comes through a tunnel, a proxy or the network gets a plain page.
+Passwords and the values of secret settings are masked for everybody, in the terminal too. An exception that is thrown inside the
+C++ library (`v.at(9)`) has the line in your file that called it; on macOS a few have none.
+
 ## Signing in
 
 Name the table in `lyn.json`:
@@ -86,7 +92,8 @@ TRUSTED_PROXIES=127.0.0.1
 ```
 
 **`serve` runs in development unless `LYN_ENV` (or `APP_ENV`) is `production`.** In production it doesn't start without
-`APP_KEY`, and Studio and reloading are off. Keep `.env` out of git.
+`APP_KEY`, and Studio and reloading are off. Keep `.env` out of git. When `.env` is there and can't be read, the server doesn't start:
+without it, it would run in development.
 
 Put a web server in front for TLS and for slow or very many visitors: Lyn speaks HTTP/1.1 without TLS.
 

@@ -65,7 +65,8 @@ lyn::Json api_cheap(const lyn::Request& request) {
 
 ## The calls
 
-They are in `lyn::Db`. A statement that fails throws `std::runtime_error` with what SQLite says; visitors see "Server error".
+They are in `lyn::Db`. A statement that fails throws `std::runtime_error` with what SQLite says; visitors see "Server error". In the
+terminal and on the error page, texts of a statement that names a password or another secret are left out.
 
 | | |
 |---|---|
