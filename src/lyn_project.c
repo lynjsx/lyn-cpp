@@ -1022,7 +1022,7 @@ static LynApp *new_app(const char *root_dir, bool check, LynVal *errors) {
     app->paths = paths_of(app->root_dir, app->config, true);
     if (app->paths->port < 0) app->paths->port = 8080; /* lyncpp serve says so */
     lyn_env_init_in(&app->env, app->root_dir, app->paths->cache);
-    if (!check && !lyn_env_validate_app_key(&app->env, why, sizeof(why))) add_error(errors, "H-05", NULL, 0, why);
+    if (!check && !lyn_env_validate_app_key(&app->env, why, sizeof(why))) add_error(errors, app->env.unreadable ? "ENV" : "H-05", NULL, 0, why);
 
     /* "database" in lyn.json, else one in memory: sessions and the queue need one */
     if (!check && !app->paths->database[0]) app->db = lyn_db_open(":memory:");

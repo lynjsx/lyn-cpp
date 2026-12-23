@@ -4,19 +4,48 @@
 #include "lyn_core.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 /* =========================================================================
  * LynEnv & H-05 APP_KEY Enforcement
  * ========================================================================= */
 
-static void parse_dotenv(LynVal *vars, const char *path) {
-    char *txt = lyn_read_file_alloc(path, NULL);
-    if (!txt) return;
-    char *line = txt;
+/* Nothing more, or a comment, is in p */
+static bool ends_here(const char *p) {
+    const char *q = p + strspn(p, " \t\r\v\f");
+    return !*q || (*q == '#' && q > p);
+}
+
+/* What stands behind the = of a line: "it # is" # a comment -> it # is */
+static char *dotenv_value(const char *raw) {
+    char *v = lyn_trim_alloc(raw);
+    if (*v == '"' || *v == '\'') { /* to its quote: the first one with nothing but a comment behind it */
+        for (char *e = strchr(v + 1, *v); e; e = strchr(e + 1, *v)) {
+            if (!ends_here(e + 1)) continue;
+            *e = '\0';
+            memmove(v, v + 1, (size_t)(e - v));
+            return v;
+        }
+    }
+    for (char *c = v; *c; c++) if (*c == '#' && isspace((unsigned char)(c > v ? c[-1] : *raw))) { *c = '\0'; break; }
+    char *out = lyn_trim_alloc(v);
+    free(v);
+    return out;
+}
+
+/* False: the file is there and can't be read, or isn't text (as UTF-16 it would be a file without settings) */
+static bool parse_dotenv(LynVal *vars, const char *path) {
+    size_t len = 0;
+    struct stat st;
+    char *txt = lyn_read_file_alloc(path, &len);
+    if (!txt) return lstat(path, &st) != 0 && (errno == ENOENT || errno == ENOTDIR);
+    if (memchr(txt, 0, len)) { free(txt); return false; }
+    char *line = strncmp(txt, "\xEF\xBB\xBF", 3) == 0 ? txt + 3 : txt;
     while (line && *line) {
         char *nl = strchr(line, '\n');
         if (nl) *nl = '\0';
@@ -28,12 +57,7 @@ static void parse_dotenv(LynVal *vars, const char *path) {
             if (eq && eq > p) {
                 char *kraw = lyn_strndup(p, (size_t)(eq - p));
                 char *k = lyn_trim_alloc(kraw);
-                char *v = lyn_trim_alloc(eq + 1);
-                size_t vl = strlen(v);
-                if (vl >= 2 && ((v[0] == '"' && v[vl-1] == '"') || (v[0] == '\'' && v[vl-1] == '\''))) {
-                    v[vl - 1] = '\0';
-                    memmove(v, v + 1, vl - 1);
-                }
+                char *v = dotenv_value(eq + 1);
                 lyn_obj_set_str(vars, k, v);
                 free(kraw); free(k); free(v);
             }
@@ -51,10 +75,11 @@ void lyn_env_init_in(LynEnv *e, const char *project_dir, const char *cache_dir) 
     if (project_dir && *project_dir) {
         char p[4200];
         snprintf(p, sizeof(p), "%s/.env", project_dir);
-        parse_dotenv(e->vars, p);
+        e->unreadable = !parse_dotenv(e->vars, p);
     }
-    const char *app_env = lyn_env_get(e, "LYN_ENV", lyn_env_get(e, "APP_ENV", "development"));
-    e->is_prod = (lyn_strcasecmp(app_env, "production") == 0 || lyn_strcasecmp(app_env, "prod") == 0);
+    const char *app_env = lyn_env_get(e, "LYN_ENV", "");
+    if (!*app_env) app_env = lyn_env_get(e, "APP_ENV", "development"); /* (LYN_ENV= says nothing) */
+    e->is_prod = (e->unreadable || lyn_strcasecmp(app_env, "production") == 0 || lyn_strcasecmp(app_env, "prod") == 0);
     const char *key = lyn_env_get(e, "APP_KEY", "");
     if (key && *key) {
         e->app_key = lyn_strdup(key);
@@ -101,6 +126,10 @@ bool lyn_env_is_prod(const LynEnv *e) {
 bool lyn_env_validate_app_key(const LynEnv *e, char *err_buf, size_t err_cap) {
     if (!e) return false;
     if (e->is_prod) {
+    if (e->unreadable) {
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, ".env is there and can't be read: is it text, and may this user read it? Without it the app would run with other settings");
+        return false;
+    }
         const char *k = lyn_env_get(e, "APP_KEY", "");
         if (!k || strlen(k) < 32) {
             if (err_buf && err_cap) {

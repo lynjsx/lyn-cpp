@@ -15,6 +15,7 @@ typedef struct {
     LynVal *vars;
     char   *app_key;
     bool    is_prod;
+    bool    unreadable; /* .env is there and can't be read: then the app counts as in production and doesn't start */
 } LynEnv;
 
 void        lyn_env_init(LynEnv *e, const char *project_dir);
