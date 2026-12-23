@@ -27,9 +27,12 @@ static void end(LynReqCtx *rc, LynVal *req, const char *what) {
     lyn_free(req);
 }
 
+/* From taking a job to noting its end the app belongs to it. All use one connection of the database: a job that is taken
+ * while a request has a transaction open is back in the queue when that is undone, and would run a second time. */
 bool lyn_work_one_job(LynApp *app) {
+    lyn_rt_lock();
     LynVal *job = lyn_queue_pop(&app->queue, LYN_QUEUE_LEASE), *req;
-    if (!job) return false;
+    if (!job) { lyn_rt_unlock(); return false; }
     int64_t id = lyn_obj_get_int(job, "id", 0);
     const char *type = lyn_obj_get_str(job, "type", ""), *lease = lyn_obj_get_str(job, "lease", "");
     LynReqCtx rc;
@@ -40,6 +43,7 @@ bool lyn_work_one_job(LynApp *app) {
     snprintf(thrown, sizeof(thrown), "%s", rc.err_what);
     end(&rc, req, what);
     bool mine = result ? lyn_queue_complete(&app->queue, id, lease, result) : lyn_queue_fail(&app->queue, id, lease, err, thrown);
+    lyn_rt_unlock();
     if (!result) fprintf(stderr, "[lyn] %s: %s\n", what, err);
     if (!mine) fprintf(stderr, "[lyn] %s took longer than its lease and another worker has it now: this result is dropped\n", what);
     lyn_free(result);
