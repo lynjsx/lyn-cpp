@@ -101,10 +101,10 @@ try {
   same(rbac.roles.map(r => [r.slug, r.isSystem, r.permissions]).sort(), [['editor', true, ['notes.*']], ['own', false, []], ['reader', true, ['notes.read']]], 'the roles');
   same(rbac.groups.map(g => [g.id, g.name, g.roleIds, g.memberIds]), [[1, 'Desk', [rbac.roles.find(r => r.slug === 'editor').id], ['3']]], 'the group');
   const role = async name => (await admin('POST', 'rbac/roles', { name, permissions: ['notes.read'] }, ada)).json?.role?.id;
-  const one = await role('One');
-  same([one, (await admin('DELETE', 'rbac/roles', { id: one }, ada)).status, await role('Two')], [4, 200, 5], 'a new role, and the number of a deleted one isn\'t used again');
   const own = rbac.roles.find(r => r.slug === 'own').id;
   same((await admin('DELETE', 'rbac/roles', { id: own }, ada)).status, 200, 'the last role of the old table can go');
+  const one = await role('One');
+  same([one, (await admin('DELETE', 'rbac/roles', { id: one }, ada)).status, await role('Two')], [4, 200, 5], 'a new role, and the number of a deleted one isn\'t used again');
   same((await admin('POST', 'rbac/groups', { id: 1, name: 'Desk', roleIds: [], memberIds: ['3'] }, ada)).status, 200, 'the group changes');
   same((await rpc(s, 'me', [], cy)).json?.result, { id: '3', read: false, write: false }, 'and its members lose the right at once');
   same(before, '1 editor, 2 reader, 3 own', 'the numbers stayed');
