@@ -62,7 +62,7 @@ lyn::Json api_keep(const lyn::Request& r) {
     return lyn::Json::object();
 }
 // @Endpoint("POST", "/api/fail")
-lyn::Json api_fail(const lyn::Request& r) { for (int i = r.query("many") == "yes" ? 60 : 0; i > 0; i--) lyn::Db::query("SELECT 1"); lyn::Db::query("SELECT name FROM users WHERE password_hash = ?", {"hush-hush"}); throw lyn::RpcError("It broke", 500); }
+lyn::Json api_fail(const lyn::Request& r) { for (int i = r.query("many") == "yes" ? 60 : 0; i > 0; i--) lyn::Db::query("SELECT 1"); if (r.query("vault") == "yes") { lyn::Db::exec("CREATE TABLE IF NOT EXISTS vault (password TEXT)"); lyn::Db::query("SELECT (SELECT * FROM vault) = ? AS it", {"open-sesame"}); lyn::Db::query("SELECT ? AS name", {"no secret"}); } lyn::Db::query("SELECT name FROM users WHERE password_hash = ?", {"hush-hush"}); throw lyn::RpcError("It broke", 500); }
 // @Job("letter")
 std::string letter(const lyn::Json& payload, const lyn::Job& job) { job.progress(40, "Writing"); return payload.str("to"); }
 // @Job("broken")
@@ -289,8 +289,12 @@ same([failed.queryCount, failed.queries[0].sql.startsWith('SELECT name FROM user
 check(!JSON.stringify(prof).includes('hush-hush'), 'no secret of a request, a header or a query', JSON.stringify(failed));
 await ask(s, '/api/fail?many=yes', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });
 const long = (await get('profiler')).json.entries[0];
+await ask(s, '/api/fail?vault=yes', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });
+const vault = (await get('profiler')).json.entries[0].queries.filter(q => q.sql.includes('?')).map(q => q.bindings);
+await post('db/query', { sql: 'DROP TABLE vault', allowWrite: true });
+same([vault[0]?.length, vault[0]?.includes('open-sesame'), vault[1]], [1, false, ['no secret']], 'a value that is compared with a secret column which the statement doesn\'t name');
 same([long.queryCount, long.queries.length], [61, 50], 'of many queries the first 50 are kept, and all counted');
-same([(await get('overview')).json.recentErrors, (await post('profiler/clear')).json, (await get('profiler')).json.entries], [2, { ok: true }, []], 'cleared');
+same([(await get('overview')).json.recentErrors, (await post('profiler/clear')).json, (await get('profiler')).json.entries], [3, { ok: true }, []], 'cleared');
 
 /* ---------------- the kit and the generator ---------------- */
 const cat = (await get('ui/catalog')).json;

@@ -384,8 +384,12 @@ try {
   // A page that is still open names a role by its id: the next one made gets another
   const first = (await role({ name: 'First' })).json.role.id;
   await send('DELETE', 'rbac/roles', { id: first }, ada);
+  // (also when it was made by the app, not here)
+  await sql("INSERT INTO lyn_roles (name) VALUES ('by_code'), ('by_code_too')");
+  const byCode = Math.max(...(await get('rbac', ada)).json.roles.map(r => r.id));
+  for (const r of (await get('rbac', ada)).json.roles.filter(r => r.slug.startsWith('by_code'))) await send('DELETE', 'rbac/roles', { id: r.id }, ada);
   const next = (await role({ name: 'Next' })).json.role.id, all = (await get('rbac', ada)).json.roles;
-  same([next > first, (await role({ id: first, name: 'Changed' })).json, all.find(r => r.id === next)?.slug], [true, { ok: false, error: `Role #${first} not found.` }, 'next'], 'the id of a deleted role is not used again');
+  same([next > first && next > byCode, (await role({ id: first, name: 'Changed' })).json, all.find(r => r.id === next)?.slug], [true, { ok: false, error: `Role #${first} not found.` }, 'next'], 'the id of a deleted role is not used again');
   check((await sql("SELECT actor || ' ' || action || ' ' || target FROM lyn_permission_audit")).out.includes('ada@example.com delete_role auditor'), 'who changed what is written down');
 
   /* ---------------- docs ---------------- */

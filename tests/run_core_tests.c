@@ -225,6 +225,23 @@ int main(void) {
     lyn_live_allow_channel(&live, "board", "public");
     CHECK(lyn_live_authorize(&live, "board", NULL, NULL), "Live explicit public allow");
 
+    { /* A page that slept through more events than are kept gets one without a payload for each channel: it loads the value again */
+        LynLive busy;
+        lyn_live_init(&busy);
+        LynVal *one = lyn_int(1);
+        const int64_t first = lyn_live_emit(&busy, "board", one);
+        int64_t at[1001], latest = 0;
+        for (int i = 0; i < 1001; i++) at[i] = lyn_live_emit(&busy, i % 2 ? "board" : "other", one);
+        LynVal *late = lyn_live_since(&busy, "board,news", first, &latest), *near = lyn_live_since(&busy, "board,news", at[501], NULL), *now = lyn_live_since(&busy, "board", at[1000], NULL), *all = lyn_live_since(&busy, NULL, 0, NULL);
+        const LynVal *a = lyn_arr_get(late, 0), *b = lyn_arr_get(late, 1);
+        CHECK(latest == at[1000] && first < at[0] && at[0] < at[1000], "The numbers go up");
+        CHECK(strcmp(lyn_obj_get_str(a, "channel", ""), "board") == 0 && strcmp(lyn_obj_get_str(b, "channel", ""), "news") == 0 && lyn_obj_has(a, "payload") && lyn_obj_get(a, "payload")->type == LYN_NULL && lyn_obj_get(b, "payload")->type == LYN_NULL, "Both channels are to be read again");
+        CHECK(lyn_obj_get_int(lyn_arr_get(late, 2), "payload", 0) == 1 && lyn_arr_len(all) < 1001 && lyn_arr_len(all) >= 500, "Then what is kept");
+        CHECK(lyn_arr_len(near) == 249 && lyn_obj_get_int(lyn_arr_get(near, 0), "payload", 0) == 1 && lyn_arr_len(now) == 0, "Who missed less gets just that");
+        lyn_free(one); lyn_free(late); lyn_free(near); lyn_free(now); lyn_free(all);
+        lyn_live_free(&busy);
+    }
+
     LynQueue q; lyn_queue_init(&q, db, &live);
     int64_t jid = lyn_queue_push(&q, "export", NULL, 5, 0, "uniq-1", "u1", 3);
     int64_t jid2 = lyn_queue_push(&q, "export", NULL, 5, 0, "uniq-1", "u1", 3);
