@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int g_pass = 0;
@@ -161,6 +162,30 @@ int main(void) {
             free(who);
             lynbuf_free(&many);
         }
+    }
+
+    /* .env: a comment, a byte order mark or `export` don't hide what the file says: the app would run as in development */
+    {
+        char dir[40], file[80];
+        snprintf(dir, sizeof(dir), "build/dotenv-%d", (int)getpid());
+        CHECK(mkdir(dir, 0700) == 0, "a folder for .env");
+        snprintf(file, sizeof(file), "%s/.env", dir);
+        static const struct { const char *text, *value; bool prod; } LINES[] = {
+            {"APP_KEY=k\nAPP_ENV=production", NULL, true}, {"APP_KEY=k\nAPP_ENV=\"production\" # live", NULL, true}, {"APP_KEY=k\nAPP_ENV='production'\t# live", NULL, true},
+            {"APP_KEY=k\nAPP_ENV=production # live", NULL, true}, {"\xEF\xBB\xBF" "APP_ENV=production\nAPP_KEY=k", NULL, true}, {"APP_KEY=k\r\nexport APP_ENV=\"production\" # live\r\n", NULL, true},
+            {"APP_KEY=k\nAPP_ENV=development # production", NULL, false}, {"APP_KEY=k\n# APP_ENV=production", NULL, false},
+            {"APP_KEY=k\nV=a#b", "a#b", false}, {"APP_KEY=k\nV=#fff", "#fff", false}, {"APP_KEY=k\nV= # nothing", "", false}, {"APP_KEY=k\nV=\"a # b\" # c", "a # b", false}, {"APP_KEY=k\nV='a' # it's", "a", false},
+            {"APP_KEY=k\nV=\"say \"hi\" now\"", "say \"hi\" now", false}, {"APP_KEY=k\nV=\"open", "\"open", false}, {"APP_KEY=k\nV=\"\"", "", false}, {"APP_KEY=k\nV=\"", "\"", false}, {"APP_KEY=k\nV=\"  kept  \"", "  kept  ", false}};
+        for (size_t i = 0; i < sizeof(LINES) / sizeof(*LINES); i++) {
+            CHECK(lyn_write_file_atomic(file, LINES[i].text, strlen(LINES[i].text), 0600), "written");
+            LynEnv e;
+            lyn_env_init(&e, dir);
+            CHECK(lyn_env_is_prod(&e) == LINES[i].prod && strcmp(lyn_env_get(&e, "APP_KEY", ""), "k") == 0, LINES[i].text);
+            if (LINES[i].value) CHECK(strcmp(lyn_env_get(&e, "V", "none"), LINES[i].value) == 0, LINES[i].text);
+            lyn_env_free(&e);
+        }
+        unlink(file);
+        CHECK(rmdir(dir) == 0, "nothing of it is left");
     }
 
     /* 6. Amortization & payroll math */
