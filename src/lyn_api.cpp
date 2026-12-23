@@ -425,7 +425,12 @@ int64_t nowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(s
 static std::string day_text(std::time_t t) { struct tm tm; localtime_r(&t, &tm); char b[40]; snprintf(b, sizeof(b), "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday); return b; }
 std::string today() { return day_text(std::time(nullptr)); }
 std::string iso() { std::time_t t = std::time(nullptr); struct tm tm; gmtime_r(&t, &tm); char b[60]; snprintf(b, sizeof(b), "%04d-%02d-%02dT%02d:%02d:%02dZ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec); return b; }
-std::string addDays(const std::string &d, int n) { char *t = lyn_strdup(date_add(d.c_str(), n)); return owned(t); }
+std::string addDays(const std::string &d, int n) {
+    const char *t = date_add(d.c_str(), n);
+    std::string s = t;
+    if (*t && !lyn_cur_rc()) free(const_cast<char *>(t)); /* (a request frees its own) */
+    return s;
+}
 int weekday(const std::string &d) {
     int y = 0, m = 0, a = 0;
     if (sscanf(d.c_str(), "%4d-%2d-%2d", &y, &m, &a) != 3 || m < 1 || m > 12) return 0;
@@ -436,7 +441,7 @@ int weekday(const std::string &d) {
 std::string monday(const std::string &d) { std::string x = d.empty() ? today() : d; return addDays(x, -((weekday(x) + 6) % 7)); }
 } // namespace Date
 
-static std::string js_text(LynVal *v) { std::string s = lyn_js_text(v); return s; }
+static std::string js_text(LynVal *v) { std::string s = lyn_js_text(v); if (!lyn_cur_rc()) lyn_free(v); return s; } /* (a request frees its own) */
 struct OutOfRequest { LynVal *a[2]; ~OutOfRequest() { if (!lyn_cur_rc()) { lyn_free(a[0]); lyn_free(a[1]); } } };
 namespace Fmt {
 std::string money(double amount, const std::string &sign) { OutOfRequest k{{lyn_v_dbl(amount), lyn_v_str(sign.c_str())}}; return js_text(lyn_js_fn("fmtMoney", 2, k.a)); }
