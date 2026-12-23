@@ -1109,8 +1109,9 @@ LynVal *lyn_parse_cookies(const char *hdr) {
 char *lyn_read_file_alloc(const char *path, size_t *out_len) {
     if (out_len) *out_len = 0;
     FILE *f = fopen(path, "rb");
+    struct stat st;
     if (!f) return NULL;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    if ((fstat(fileno(f), &st) == 0 && S_ISDIR(st.st_mode)) || fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
     long sz = ftell(f);
     if (sz < 0) { fclose(f); return NULL; }
     rewind(f);
@@ -1118,7 +1119,7 @@ char *lyn_read_file_alloc(const char *path, size_t *out_len) {
     if (!buf) { fclose(f); return NULL; }
     size_t n = fread(buf, 1, (size_t)sz, f);
     buf[n] = '\0';
-    bool bad = ferror(f) != 0; /* a folder, for one */
+    bool bad = ferror(f) != 0;
     fclose(f);
     if (bad) { free(buf); return NULL; }
     if (out_len) *out_len = n;
