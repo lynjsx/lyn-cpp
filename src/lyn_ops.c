@@ -459,7 +459,7 @@ LynVal *lyn_js_call(const LynVal *o, const char *m, int n, LynVal *const *a) {
     if (!strcmp(m, "repeat")) {
         double k = trunc(lyn_js_num(a0));
         LynBuf b; lynbuf_init(&b);
-        for (double i = 0; i < k && b.len < 1000000; i++) lynbuf_puts(&b, s);
+        for (double i = 0; sl && i < k && b.len < 1000000; i++) lynbuf_puts(&b, s);
         return take(&b);
     }
     if (!strcmp(m, "concat")) {
