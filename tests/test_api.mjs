@@ -20,7 +20,7 @@ void lyn_app_bootstrap() {
   'ui/pages/Index.lyncpp': `#include <lyn/lyn.hpp>
 // Only what browser code calls can be called from outside
 lyn::Node Index() {
-    return <button onClick={[&]{ job_of(1); tokens(""); database(); models(); queue(); payloads(); keeping(); rights(); sign_in(); see(); }}>x</button>;
+    return <button onClick={[&]{ job_of(1); tokens(""); database(); models(); queue(); payloads(); keeping(); rights(); unchanged(); sign_in(); see(); }}>x</button>;
 }
 `,
   'ui/Api.lyncpp': `#include <lyn/lyn.hpp>
@@ -45,6 +45,16 @@ lyn::Json database() {
         {"changed", changed}, {"rows", Db::query<Item>("SELECT * FROM items ORDER BY id")}, {"none", Db::one("SELECT * FROM items WHERE id = -1").isNull()},
         {"typed", Db::one<Item>("SELECT * FROM items WHERE id = ?", {two})->name}, {"nothing", !Db::one<Item>("SELECT * FROM items WHERE id = -1")},
         {"count", Db::scalarInt("SELECT COUNT(*) FROM items")}, {"failed", failed}, {"undone", undone}, {"csv", Db::csvFromQuery("SELECT name FROM items ORDER BY id")}});
+}
+
+// @Public
+lyn::Json unchanged() {
+    Db::execScript("CREATE TRIGGER no_more BEFORE INSERT ON lyn_user_roles BEGIN SELECT RAISE(FAIL, 'kept'); END; CREATE TRIGGER no_less BEFORE DELETE ON lyn_user_roles BEGIN SELECT RAISE(FAIL, 'kept'); END");
+    std::string said;
+    try { lyn::Perms::assignRole("8", "staff"); } catch (const std::runtime_error& e) { said += e.what(); }
+    try { lyn::Perms::unassignRole("7", "staff"); } catch (const std::runtime_error& e) { said += std::string(", ") + e.what(); }
+    Db::execScript("DROP TRIGGER no_more; DROP TRIGGER no_less");
+    return lyn::Json::object({{"said", said}, {"roles", lyn::Json::array({lyn::Perms::roles("7"), lyn::Perms::roles("8")})}});
 }
 
 // @Public
@@ -162,6 +172,7 @@ try {
   fs.rmSync(path.join(dir, 'data/revoked-tokens.txt'));
   const r = await call('rights');
   same([r.see, r.edit, r.other, r.visitor, r.inside, Object.keys(r.wrong ?? {})], [true, false, false, false, false, ['mail']], 'roles, rules for input, addresses of the network');
+  same(await call('unchanged'), { said: 'Perms::assignRole failed, Perms::unassignRole failed', roles: [['staff'], []] }, 'a role that the database doesn\'t give or take is no success');
   check([401, 403].includes((await rpc(s, 'see')).status), 'a visitor is refused');
   const inn = await rpc(s, 'sign_in');
   const cookie = [inn.headers['set-cookie']].flat().map(c => c.split(';')[0]).join('; ');

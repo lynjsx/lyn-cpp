@@ -294,7 +294,7 @@ void grantRole(const std::string &r, const std::string &p) { perm_ok(lyn_perms_g
 void grantRole(const std::string &r, std::initializer_list<const char *> l) { for (const char *p : l) grantRole(r, std::string(p)); }
 void denyRole(const std::string &r, const std::string &p) { perm_ok(lyn_perms_deny_role(need()->perms, r.c_str(), p.c_str()), "denyRole"); }
 void assignRole(const std::string &u, const std::string &r) { perm_ok(lyn_perms_assign_user_role(need()->perms, u.c_str(), r.c_str()), "assignRole"); }
-void unassignRole(const std::string &u, const std::string &r) { lyn_perms_unassign_user_role(need()->perms, u.c_str(), r.c_str()); }
+void unassignRole(const std::string &u, const std::string &r) { perm_ok(lyn_perms_unassign_user_role(need()->perms, u.c_str(), r.c_str()), "unassignRole"); }
 void grantUser(const std::string &u, const std::string &p) { perm_ok(lyn_perms_grant_user(need()->perms, u.c_str(), p.c_str()), "grantUser"); }
 void denyUser(const std::string &u, const std::string &p) { perm_ok(lyn_perms_deny_user(need()->perms, u.c_str(), p.c_str()), "denyUser"); }
 bool userCan(const std::string &u, const std::string &p) { return lyn_perms_can(need()->perms, u.c_str(), p.c_str()); }

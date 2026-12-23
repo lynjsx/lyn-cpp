@@ -718,15 +718,22 @@ static void arr_remove_str(LynVal *arr, const char *s) {
     }
 }
 
+/* false when the database didn't take it: then nothing was given or taken away, and whoever asked for it has to hear that */
+static bool rbac_write(LynPermissions *p, const char *sql, LynVal *args) {
+    bool ok = lyn_db_exec(p->db, sql, args) >= 0;
+    lyn_free(args);
+    return ok;
+}
+
 bool lyn_perms_define_role(LynPermissions *p, const char *role, const char *desc) {
     if (!p || !role || !*role) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_str(role));
         lyn_arr_push(a, lyn_str(desc ? desc : ""));
         /* (not INSERT OR REPLACE: the row, and with it the role's number, stays) */
-        lyn_db_exec(p->db, "INSERT INTO lyn_roles (name, description, system) VALUES (?, ?, 1) ON CONFLICT(name) DO UPDATE SET description = excluded.description, system = 1", a);
-        lyn_free(a);
+        ok = rbac_write(p, "INSERT INTO lyn_roles (name, description, system) VALUES (?, ?, 1) ON CONFLICT(name) DO UPDATE SET description = excluded.description, system = 1", a) && ok;
     } else {
         LynVal *r = lyn_obj_get(p->roles, role);
         if (!r) {
@@ -737,44 +744,41 @@ bool lyn_perms_define_role(LynPermissions *p, const char *role, const char *desc
         }
         lyn_obj_set_str(r, "description", desc ? desc : "");
     }
-    rbac_audit(p, "define_role", role, desc);
-    return true;
+    if (ok) rbac_audit(p, "define_role", role, desc);
+    return ok;
 }
 
 bool lyn_perms_define_perm(LynPermissions *p, const char *perm, const char *group, const char *desc) {
     if (!p || !perm || !*perm) return false;
     const char *g = (group && *group) ? group : "general";
+    bool ok = true;
     if (p->db) {
         LynVal *ga = lyn_arr(); lyn_arr_push(ga, lyn_str(g));
-        lyn_db_exec(p->db, "INSERT OR IGNORE INTO lyn_permission_groups (name, description) VALUES (?, '')", ga);
-        lyn_free(ga);
+        ok = rbac_write(p, "INSERT OR IGNORE INTO lyn_permission_groups (name, description) VALUES (?, '')", ga) && ok;
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_str(perm)); lyn_arr_push(a, lyn_str(g)); lyn_arr_push(a, lyn_str(desc ? desc : ""));
-        lyn_db_exec(p->db, "INSERT INTO lyn_permissions (name, group_name, description) VALUES (?, ?, ?) "
-                           "ON CONFLICT(name) DO UPDATE SET group_name = excluded.group_name, description = excluded.description", a);
-        lyn_free(a);
+        ok = rbac_write(p, "INSERT INTO lyn_permissions (name, group_name, description) VALUES (?, ?, ?) "
+                           "ON CONFLICT(name) DO UPDATE SET group_name = excluded.group_name, description = excluded.description", a) && ok;
     } else {
         LynVal *o = lyn_obj();
         lyn_obj_set_str(o, "group", g);
         lyn_obj_set_str(o, "description", desc ? desc : "");
         lyn_obj_set(p->perms, perm, o);
     }
-    return true;
+    return ok;
 }
 
 static bool set_role_perm(LynPermissions *p, const char *role, const char *perm, const char *effect) {
     if (!p || !role || !perm) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *ra = lyn_arr(); lyn_arr_push(ra, lyn_str(role));
-        lyn_db_exec(p->db, "INSERT OR IGNORE INTO lyn_roles (name) VALUES (?)", ra);
-        lyn_free(ra);
+        ok = rbac_write(p, "INSERT OR IGNORE INTO lyn_roles (name) VALUES (?)", ra) && ok;
         LynVal *pa = lyn_arr(); lyn_arr_push(pa, lyn_str(perm));
-        lyn_db_exec(p->db, "INSERT OR IGNORE INTO lyn_permissions (name) VALUES (?)", pa);
-        lyn_free(pa);
+        ok = rbac_write(p, "INSERT OR IGNORE INTO lyn_permissions (name) VALUES (?)", pa) && ok;
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_str(role)); lyn_arr_push(a, lyn_str(perm)); lyn_arr_push(a, lyn_str(effect));
-        lyn_db_exec(p->db, "INSERT OR REPLACE INTO lyn_role_permissions (role_name, permission_name, effect) VALUES (?, ?, ?)", a);
-        lyn_free(a);
+        ok = rbac_write(p, "INSERT OR REPLACE INTO lyn_role_permissions (role_name, permission_name, effect) VALUES (?, ?, ?)", a) && ok;
     } else {
         LynVal *r = lyn_obj_get(p->roles, role);
         if (!r) { lyn_perms_define_role(p, role, ""); r = lyn_obj_get(p->roles, role); }
@@ -786,8 +790,8 @@ static bool set_role_perm(LynPermissions *p, const char *role, const char *perm,
             arr_add_unique(lyn_obj_get(r, "allow"), perm);
         }
     }
-    rbac_audit(p, strcmp(effect, "deny") == 0 ? "deny_role" : "grant_role", role, perm);
-    return true;
+    if (ok) rbac_audit(p, strcmp(effect, "deny") == 0 ? "deny_role" : "grant_role", role, perm);
+    return ok;
 }
 
 bool lyn_perms_grant_role(LynPermissions *p, const char *role, const char *perm) {
@@ -799,10 +803,10 @@ bool lyn_perms_deny_role(LynPermissions *p, const char *role, const char *perm) 
 
 bool lyn_perms_revoke_role_perm(LynPermissions *p, const char *role, const char *perm) {
     if (!p || !role || !perm) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(role)); lyn_arr_push(a, lyn_str(perm));
-        lyn_db_exec(p->db, "DELETE FROM lyn_role_permissions WHERE role_name = ? AND permission_name = ?", a);
-        lyn_free(a);
+        ok = rbac_write(p, "DELETE FROM lyn_role_permissions WHERE role_name = ? AND permission_name = ?", a) && ok;
     } else {
         LynVal *r = lyn_obj_get(p->roles, role);
         if (r) {
@@ -810,46 +814,46 @@ bool lyn_perms_revoke_role_perm(LynPermissions *p, const char *role, const char 
             arr_remove_str(lyn_obj_get(r, "deny"), perm);
         }
     }
-    rbac_audit(p, "revoke_role_perm", role, perm);
-    return true;
+    if (ok) rbac_audit(p, "revoke_role_perm", role, perm);
+    return ok;
 }
 
 bool lyn_perms_assign_user_role(LynPermissions *p, const char *user_id, const char *role) {
     if (!p || !user_id || !role) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(user_id)); lyn_arr_push(a, lyn_str(role));
-        lyn_db_exec(p->db, "INSERT OR IGNORE INTO lyn_user_roles (user_id, role_name) VALUES (?, ?)", a);
-        lyn_free(a);
+        ok = rbac_write(p, "INSERT OR IGNORE INTO lyn_user_roles (user_id, role_name) VALUES (?, ?)", a) && ok;
     } else {
         LynVal *ur = lyn_obj_get(p->u_roles, user_id);
         if (!ur) { ur = lyn_arr(); lyn_obj_set(p->u_roles, user_id, ur); }
         arr_add_unique(ur, role);
     }
-    rbac_audit(p, "assign_role", user_id, role);
-    return true;
+    if (ok) rbac_audit(p, "assign_role", user_id, role);
+    return ok;
 }
 
 bool lyn_perms_unassign_user_role(LynPermissions *p, const char *user_id, const char *role) {
     if (!p || !user_id || !role) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(user_id)); lyn_arr_push(a, lyn_str(role));
-        lyn_db_exec(p->db, "DELETE FROM lyn_user_roles WHERE user_id = ? AND role_name = ?", a);
-        lyn_free(a);
+        ok = rbac_write(p, "DELETE FROM lyn_user_roles WHERE user_id = ? AND role_name = ?", a) && ok;
     } else {
         LynVal *ur = lyn_obj_get(p->u_roles, user_id);
         if (ur) arr_remove_str(ur, role);
     }
-    rbac_audit(p, "unassign_role", user_id, role);
-    return true;
+    if (ok) rbac_audit(p, "unassign_role", user_id, role);
+    return ok;
 }
 
 static bool set_user_perm(LynPermissions *p, const char *user_id, const char *perm, const char *effect) {
     if (!p || !user_id || !perm) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_str(user_id)); lyn_arr_push(a, lyn_str(perm)); lyn_arr_push(a, lyn_str(effect));
-        lyn_db_exec(p->db, "INSERT OR REPLACE INTO lyn_user_permissions (user_id, permission_name, effect) VALUES (?, ?, ?)", a);
-        lyn_free(a);
+        ok = rbac_write(p, "INSERT OR REPLACE INTO lyn_user_permissions (user_id, permission_name, effect) VALUES (?, ?, ?)", a) && ok;
     } else {
         LynVal *up = lyn_obj_get(p->u_perms, user_id);
         if (!up) {
@@ -866,8 +870,8 @@ static bool set_user_perm(LynPermissions *p, const char *user_id, const char *pe
             arr_add_unique(lyn_obj_get(up, "allow"), perm);
         }
     }
-    rbac_audit(p, strcmp(effect, "deny") == 0 ? "deny_user" : "grant_user", user_id, perm);
-    return true;
+    if (ok) rbac_audit(p, strcmp(effect, "deny") == 0 ? "deny_user" : "grant_user", user_id, perm);
+    return ok;
 }
 
 bool lyn_perms_grant_user(LynPermissions *p, const char *user_id, const char *perm) {
@@ -878,10 +882,10 @@ bool lyn_perms_deny_user(LynPermissions *p, const char *user_id, const char *per
 }
 bool lyn_perms_revoke_user_perm(LynPermissions *p, const char *user_id, const char *perm) {
     if (!p || !user_id || !perm) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(user_id)); lyn_arr_push(a, lyn_str(perm));
-        lyn_db_exec(p->db, "DELETE FROM lyn_user_permissions WHERE user_id = ? AND permission_name = ?", a);
-        lyn_free(a);
+        ok = rbac_write(p, "DELETE FROM lyn_user_permissions WHERE user_id = ? AND permission_name = ?", a) && ok;
     } else {
         LynVal *up = lyn_obj_get(p->u_perms, user_id);
         if (up) {
@@ -889,7 +893,7 @@ bool lyn_perms_revoke_user_perm(LynPermissions *p, const char *user_id, const ch
             arr_remove_str(lyn_obj_get(up, "deny"), perm);
         }
     }
-    return true;
+    return ok;
 }
 
 /* Wildcard pattern matcher: supports *, tasks.*, tasks:*, *:read */
