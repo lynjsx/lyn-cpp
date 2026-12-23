@@ -121,7 +121,9 @@ char *lyn_mask_secrets(const LynEnv *env, const char *text) {
     LynVal *secrets = lyn_arr();
     for (size_t i = 0; env && env->vars && env->vars->type == LYN_OBJ && i < env->vars->u.o.len; i++) {
         const char *v = lyn_as_str(env->vars->u.o.entries[i].val, "");
+        struct stat st;
         if (strlen(v) < 4 || !lyn_env_key_is_secret(env->vars->u.o.entries[i].key)) continue; /* (a shorter one is in every text) */
+        if (*v == '/' && stat(v, &st) == 0 && S_ISDIR(st.st_mode)) continue; /* KEYS_FOLDER: the app's own is in every message that names a file */
         lyn_arr_push(secrets, lyn_str(v));
         char *coded = lyn_url_encode(v, strlen(v));
         lyn_arr_push(secrets, lyn_str(coded));

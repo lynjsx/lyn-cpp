@@ -219,7 +219,7 @@ same([sel.type, sel.rows, sel.count, typeof sel.durationMs], ['select', [{ sku: 
 const many = (await post('db/query', { sql: 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) SELECT i FROM n' })).json;
 same([many.rows.length, many.count], [200, 500], 'the first 200 rows, and how many there are');
 const endless = await post('db/query', { sql: 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n' });
-same([endless.status, endless.json.error], [400, 'Stopped: it took more than 10 seconds'], 'a query without an end is stopped');
+same([endless.status, endless.json.error], [500, 'Stopped: it took more than 10 seconds'], 'a query without an end is stopped');
 for (const sql of ["DELETE FROM teas", "SELECT 1; DELETE FROM teas", "WITH x AS (SELECT 1) DELETE FROM teas", "PRAGMA user_version = 5", "PRAGMA user_version(5)", "/*xxx table_info(*/PRAGMA writable_schema=1", "PRAGMA journal_mode(DELETE)", "ATTACH 'x.db' AS x", "BEGIN", "VACUUM", "-- SELECT\nDROP TABLE teas", "INSERT INTO teas (sku) VALUES ('x') RETURNING sku"]) {
   const r = await post('db/query', { sql });
   check(r.status === 403 && /^Not run, because .*\. To run it anyway, enable "Allow write queries"$/s.test(r.json?.error), `not run: ${sql}`, `${r.status} ${r.text}`);
@@ -228,7 +228,7 @@ for (const sql of ['EXPLAIN SELECT * FROM teas', 'PRAGMA table_info(teas)', 'PRA
 same((await post('db/query', { sql: 'SELECT COUNT(*) AS n FROM teas' })).json.rows, [{ n: 2 }], 'nothing was changed');
 const wrote = (await post('db/query', { sql: "UPDATE teas SET stock = 1; UPDATE teas SET stock = 2 WHERE sku = 'assam'", allowWrite: true })).json;
 same([wrote.type, wrote.affected, typeof wrote.durationMs], ['statement', 3, 'number'], 'with "Allow write queries" it runs');
-same([(await post('db/query', { sql: 'SELEC 1' })).status, (await post('db/query', { sql: 'SELECT nope FROM teas' })).status, (await post('db/query', { sql: '' })).status], [403, 400, 400], 'mistakes');
+same([(await post('db/query', { sql: 'SELEC 1' })).status, (await post('db/query', { sql: 'SELECT nope FROM teas' })).status, (await post('db/query', { sql: '' })).status], [403, 500, 400], 'mistakes');
 same([(await post('db/query', { sql: 'SELECT * FROM lyn_sessions' })).status, (await post('db/query', { sql: 'DELETE FROM lyn_sessions', allowWrite: true })).status], [403, 403], 'sessions stay closed');
 check(!(await post('db/query', { sql: 'SELECT * FROM users' })).text.includes('hash-of'), 'stored passwords stay hidden');
 

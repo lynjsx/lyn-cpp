@@ -121,9 +121,16 @@ lyn::Response api_says() { return lyn::Response::text("at ${ADDRESS}"); }
 // @Endpoint("GET", "/api/long")
 void api_long() {
     std::string q = "SELECT ?  AS a, '"; // (an odd number of bytes: the cut is inside a character)
-    while (q.size() < 60000) q += "\\xc3\\xa9";
+    while (q.size() < 300000) q += "\\xc3\\xa9";
     lyn::Db::query(q + "' AS b", {"hunter2"});
     lyn::Db::query("SELECT ? AS a", {q.substr(0, 5001)});
+}
+// @Endpoint("GET", "/api/odd-sql")
+void api_odd_sql() {
+    std::string q = "SELECT ? AS a, '";
+    while (q.size() < 90000) q += "INTO [ ";
+    lyn::Db::query(q + "' AS b", {"hunter2"});
+    lyn::Db::query("SELECT ? AS a, 'INTO somewhere' AS b", {"plain"});
 }
 // @Endpoint("POST", "/api/bytes")
 void api_bytes() {
@@ -409,7 +416,9 @@ try {
     [{ up: [`redis://${HIDDEN}@10.0.0.9:6379`, { q: `password=${HIDDEN}` }], to: 'ann@x.example' }, `redis://${HIDDEN}@10.0.0.9:6379`], 'nor do the answer and the headers of the request, and JSON stays JSON');
   same((await entry('/api/says')).response.preview, `at redis://${HIDDEN}@10.0.0.9:6379`, 'nor an answer that is text');
   seen = (await entry('/api/long')).queries;
-  same(seen.map(q => [q.sql.length < 20001, q.sql.endsWith('é…'), q.bindings[0].length < 100 ? q.bindings[0] : q.bindings[0].length]), [[true, true, '[REDACTED]'], [true, false, 1009]], 'of a long statement and a long value the start is kept, and no value of a statement that isn\'t kept whole');
+  same(seen.map(q => [[...q.sql].length, q.sql.endsWith('é… (cut at 100,000 characters)'), 'cut' in q, q.bindings[0].length < 100 ? q.bindings[0] : q.bindings[0].length]), [[100029, true, false, '[REDACTED]'], [13, false, false, 1009]], 'of a long statement and a long value the start is kept, and no value of a statement that isn\'t kept whole');
+  const began = Date.now();
+  same([(await entry('/api/odd-sql')).queries.map(q => q.bindings[0]), Date.now() - began < 2000], [['[REDACTED]', 'plain'], true], 'a statement that is made to be slow is read in no time, and nothing of it is shown');
   await call('/api/bytes');
   await post('queue/work', {});
   r = await get('queue');
@@ -487,10 +496,14 @@ try {
     "PRAGMA writable_schema = ON; INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES ('table', 'half', 'half', 0, 'CREATE TABLE half (');", 'PRAGMA schema_version = 4242;'], { bin: 'sqlite3' });
   const broken = await get('db/tables');
   same([broken.status, /malformed database schema/.test(broken.json.error)], [500, true], 'a database that can\'t be read isn\'t an empty one');
+  const down = (await get('overview')).json;
+  same([down.dbConnected, down.dbDriver, down.tablesCount, down.pagesCount > 0], [false, 'sqlite', 0, true], 'the overview still comes, and says that the database is not there');
   const why = 'malformed database schema (half) - incomplete input';
   for (const a of ['db/rows?table=users', 'migrations', 'queue', 'impersonation']) { const r = await get(a); same([r.status, r.json.error], [500, why], `nor for ${a}`); }
   for (const [a, body] of [['queue/work', {}], ['queue/retry', { all: true }], ['queue/forget', { id: 1 }], ['impersonation/start', { id: 1 }], ['migrations/run', {}]]) { const r = await post(a, body); same([r.status, r.json.error], [500, why], `nor for ${a}`); }
   for (const a of ['rbac', 'rbac/inspect?userId=1']) { const r = await ask(s, `/_lyn/admin/api/${a}`, { headers: { 'X-Lyn-Admin': '1' } }); same([r.status, r.json.error], [500, `The database can't be read: ${why}`], `nor for ${a} of the console`); }
+  await run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', '.dbconfig defensive off', "PRAGMA writable_schema = ON; DELETE FROM sqlite_master WHERE name = 'half'; PRAGMA schema_version = 4243;"], { bin: 'sqlite3' });
+  same([(await get('overview')).json.dbConnected, (await get('queue')).status, (await ask(s, '/_lyn/admin/api/rbac', { headers: { 'X-Lyn-Admin': '1' } })).status], [true, 200, 200], 'when it is well again, so is all of that, without a restart');
 } finally { await s.stop(); }
 
 // The process of Run now, when the app was broken meanwhile

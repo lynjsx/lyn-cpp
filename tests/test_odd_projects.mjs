@@ -83,7 +83,7 @@ const cards = app('odd-two-ids', { 'ui/pages/Index.lyncpp': INDEX, 'app/boot.cpp
 void lyn_app_bootstrap(lyn::App&) {
     lyn::Db::execScript("CREATE TABLE IF NOT EXISTS members (id TEXT, member_id INTEGER UNIQUE, name TEXT, email TEXT, role TEXT, password TEXT);");
     if (!lyn::Db::scalarInt("SELECT COUNT(*) FROM members")) {
-        lyn::Db::exec("INSERT INTO members VALUES ('card-9', 7, 'Ada', 'ada@example.com', 'admin', ?), ('7', 8, 'Bob', 'bob@example.com', 'member', '')", {lyn::Auth::hash("the right one")});
+        lyn::Db::exec("INSERT INTO members VALUES ('card-9', 7, 'Ada', 'ada@example.com', 'admin', ?), ('7', 8, 'Bob', 'bob@example.com', 'member', ?)", {lyn::Auth::hash("the right one"), lyn::Auth::hash("another one")});
         lyn::Db::exec("INSERT INTO members VALUES ('9', NULL, 'Nobody', 'no@example.com', 'admin', '')");
     }
 }
@@ -93,8 +93,15 @@ try {
   same((await studio('impersonation')).json.accounts.map(u => [u.id, u.name]), [[7, 'Ada'], [8, 'Bob']], 'accounts are listed by the configured column');
   same((await studio('impersonation/start', { id: 7 })).json.currentUser?.name, 'Ada', 'the one that was meant is signed in');
   const signed = await admin('login', { email: 'ada@example.com', password: 'the right one' });
-  same([signed.status, (await admin('schema', undefined, signed.cookie)).json.user?.name], [200, 'Ada'], 'also with a password');
+  const who = (await admin('schema', undefined, signed.cookie)).json;
+  same([signed.status, ...['id', 'name'].map(k => String(who.user?.[k]))], [200, '7', 'Ada'], 'also with a password');
   same((await admin('rbac', undefined, signed.cookie)).json.users.map(u => [u.id, u.name]), [['7', 'Ada'], ['8', 'Bob']], 'and roles are given by it');
+  const change = q => sql(path.join(TMP, 'odd-two-ids'), '.timeout 5000', q), bob = async () => { const r = await admin('login', { email: 'bob@example.com', password: 'another one' }); return [r.status, r.status === 200 ? (await admin('schema', undefined, r.cookie)).status : 0]; };
+  same((await admin('rbac/roles', { name: 'Opener', permissions: ['admin.access'] }, signed.cookie)).status, 200, 'a role that opens the console');
+  await change("INSERT INTO lyn_user_roles VALUES ('7', 'opener')");
+  same(await bob(), [403, 0], 'given to account 7, it opens nothing to the one whose column "id" says 7');
+  await change("INSERT INTO lyn_user_roles VALUES ('8', 'opener')");
+  same(await bob(), [200, 200], 'given to account 8, it does');
 } finally { await s.stop(); }
 
 /* A database that can't be opened is an error with its name, not an app without one */

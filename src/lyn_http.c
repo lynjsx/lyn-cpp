@@ -1292,6 +1292,7 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
             double ms = lyn_obj_get_double(q, "ms", 0.0);
             lyn_obj_set_str(o, "connection", "default");
             lyn_obj_set_str(o, "sql", sql);
+            lyn_obj_set_bool(o, "cut", lyn_obj_get_bool(q, "cut", false)); /* until profile_done */
             lyn_obj_set(o, "bindings", b);
             lyn_obj_set_int(o, "rows", lyn_obj_get_int(q, "rows", 0));
             lyn_obj_set_double(o, "durationMs", round2(ms));
@@ -1354,6 +1355,20 @@ static void profile_done(LynApp *app, LynVal *e, const LynHttpResponse *resp, do
     } else lyn_obj_set(r, "preview", lyn_null());
     forget(r, found);
     forget(lyn_obj_get(e, "error"), found);
+    LynVal *queries = lyn_obj_get(e, "queries");
+    for (size_t i = 0; i < lyn_arr_len(queries); i++) {
+        LynVal *q = lyn_arr_get(queries, i);
+        const LynVal *sql = lyn_obj_get(q, "sql");
+        if (lyn_obj_get_bool(q, "cut", false)) {
+            LynBuf b;
+            lynbuf_init(&b);
+            lynbuf_append(&b, sql->u.s.ptr, lyn_utf8_bytes(sql->u.s.ptr, sql->u.s.len, LYN_SQL_SHOWN));
+            lynbuf_puts(&b, "\xE2\x80\xA6 (cut at 100,000 characters)");
+            lyn_obj_set_str(q, "sql", b.data);
+            lynbuf_free(&b);
+        }
+        lyn_obj_del(q, "cut");
+    }
     lyn_obj_set(e, "response", r);
     lyn_free(found);
     free(shown);

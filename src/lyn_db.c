@@ -152,6 +152,12 @@ static double now_s(void) {
     return (double)t.tv_sec + (double)(t.tv_nsec / 1000000) / 1000.0;
 }
 
+size_t lyn_utf8_bytes(const char *s, size_t len, size_t characters) {
+    size_t i = 0;
+    while (i < len && (((unsigned char)s[i] & 0xC0) == 0x80 || characters-- > 0)) i++;
+    return i;
+}
+
 /* A text, or the start of one that is too long to be kept */
 static LynVal *start_of(const char *s, size_t len, size_t most) {
     if (len <= most) return lyn_strn(s, len);
@@ -166,7 +172,7 @@ static LynVal *start_of(const char *s, size_t len, size_t most) {
 }
 
 /* Studio's profiler: the last statements, with their values and how many rows they gave or changed */
-enum { SQL_KEPT = 20000, VALUE_KEPT = 2000 };
+enum { SQL_KEPT = LYN_SQL_SHOWN + 1000, VALUE_KEPT = 2000 };
 static void record_query(LynDb *db, const char *sql, const LynVal *params, int64_t rows, double elapsed_ms) {
     if (!db->log_queries || !db->query_log) return;
     LynVal *all = db->query_log;
@@ -182,8 +188,8 @@ static void record_query(LynDb *db, const char *sql, const LynVal *params, int64
         lyn_arr_push(values, v && v->type == LYN_STR ? start_of(v->u.s.ptr, v->u.s.len, VALUE_KEPT) : lyn_clone(v));
     }
     size_t len = strlen(sql);
-    lyn_obj_set(entry, "sql", start_of(sql, len, SQL_KEPT));
-    lyn_obj_set_bool(entry, "cut", len > SQL_KEPT); /* what its values are for isn't known then */
+    lyn_obj_set(entry, "sql", lyn_strn(sql, lyn_utf8_bytes(sql, len, SQL_KEPT)));
+    lyn_obj_set_bool(entry, "cut", lyn_utf8_bytes(sql, len, LYN_SQL_SHOWN) < len); /* what its values are for isn't known then */
     lyn_obj_set(entry, "bindings", values);
     lyn_obj_set_int(entry, "rows", rows);
     lyn_obj_set_double(entry, "ms", elapsed_ms);
@@ -400,8 +406,10 @@ static bool has_secret_column(LynDb *db, const char *table) {
 
 bool lyn_db_fills_a_secret(LynDb *db, const char *sql) {
     if (!db || !db->sqlite_handle) return false;
+    int into = 0;
     for (const char *p = sql; *p; p++) {
         if (lyn_strncasecmp(p, "INTO", 4) != 0 || is_ident_char(p[4]) || (p > sql && is_ident_char(p[-1]))) continue;
+        if (++into > 20) return true; /* no statement that somebody wrote: not read any further, so nothing of it is shown */
         const char *s = p + 4;
         LynBuf name;
         lynbuf_init(&name);

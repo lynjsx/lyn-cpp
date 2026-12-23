@@ -196,10 +196,10 @@ try {
     check(r.status === 200 && (want === 'large' ? r.json.items.length === 0 && r.json.page > 1e6 : r.json.page === want && r.json.items.length === 3), `db/rows: ${q}`, r.text);
   }
   for (const [q, status] of [['SELECT 1; -- a comment', 200], ['SELECT 1 /* a */ ; /* b */ -- c', 200], ['/* a */ SELECT 1', 200], ['SELECT 1; /* a */ DELETE FROM users', 403], ['SELECT 1; -- a\nDELETE FROM users', 403], [';;', 403], ['\t\n DELETE FROM users', 403], ['WITH d AS (SELECT 1) INSERT INTO users (name) SELECT 1', 403],
-    ["SELECT load_extension('x')", 400], ["SELECT writefile('x', 'y')", 400], ['PRAGMA query_only = OFF', 403], ['SELECT * FROM pragma_table_info(\'users\')', 200], ["ATTACH DATABASE '/tmp/x' AS y", 403], ['DETACH main', 403], ['REINDEX', 403], ['ANALYZE', 403], ['SAVEPOINT a', 403], ['EXPLAIN DELETE FROM users', 403], ['EXPLAIN QUERY PLAN SELECT * FROM users', 200]])
+    ["SELECT load_extension('x')", 500], ["SELECT writefile('x', 'y')", 500], ['PRAGMA query_only = OFF', 403], ['SELECT * FROM pragma_table_info(\'users\')', 200], ["ATTACH DATABASE '/tmp/x' AS y", 403], ['DETACH main', 403], ['REINDEX', 403], ['ANALYZE', 403], ['SAVEPOINT a', 403], ['EXPLAIN DELETE FROM users', 403], ['EXPLAIN QUERY PLAN SELECT * FROM users', 200]])
     same((await post('db/query', { sql: q })).status, status, `SQL Runner: ${q}`);
   same((await sql(dir, 'SELECT count(*) FROM users')).out.trim(), '3', 'nothing was written');
-  same([(await post('db/query', { sql: 'SELECT * FROM nowhere' })).status, (await post('db/query', { sql: 'DELETE FROM empty_one', allowWrite: true })).status, (await rpc(s, 'nothing')).status !== 500], [400, 200, true], 'after a failed read the connection still writes');
+  same([(await post('db/query', { sql: 'SELECT * FROM nowhere' })).status, (await post('db/query', { sql: 'DELETE FROM empty_one', allowWrite: true })).status, (await rpc(s, 'nothing')).status !== 500], [500, 200, true], 'after a failed read the connection still writes');
 
   /* ---------------- jobs ---------------- */
   await post('db/query', { sql: 'UPDATE lyn_jobs SET max_attempts = 1, available_at = 0; UPDATE lyn_jobs SET id = 9007199254740993 WHERE id = 2', allowWrite: true });

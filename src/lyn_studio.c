@@ -210,7 +210,7 @@ static void api_overview(LynApp *app, LynHttpResponse *resp) {
     lyn_obj_set_int(o, "pagesCount", (int64_t)lyn_arr_len(app->routes));
     lyn_obj_set_int(o, "endpointsCount", (int64_t)lyn_arr_len(app->endpoints));
     lyn_obj_set_int(o, "serverFunctionsCount", (int64_t)server_function_count(app));
-    lyn_obj_set_bool(o, "dbConnected", app->db != NULL);
+    lyn_obj_set_bool(o, "dbConnected", app->db && !lyn_db_unreadable(app->db)); /* (never an error: Studio asks for this first) */
     lyn_obj_set(o, "dbDriver", app->db ? lyn_str("sqlite") : lyn_null());
     lyn_obj_set_int(o, "tablesCount", (int64_t)lyn_arr_len(tables));
     lyn_obj_set_int(o, "recentRequests", (int64_t)reqs);
@@ -587,7 +587,7 @@ static void api_db_query(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
         reply(resp, 200, o);
         return;
     }
-    if (!refused_) { free(sql); fail(app, resp, 400, why); return; }
+    if (!refused_) { free(sql); fail(app, resp, 500, why); return; }
     if (!allow_write) {
         char msg[800];
         snprintf(msg, sizeof(msg), "Not run, because %s. To run it anyway, enable \"Allow write queries\"", why);
@@ -598,7 +598,7 @@ static void api_db_query(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     int64_t affected = 0;
     bool ok = lyn_db_run_sql(app->db, sql, &affected, why, sizeof(why));
     free(sql);
-    if (!ok) { fail(app, resp, 400, why); return; }
+    if (!ok) { fail(app, resp, 500, why); return; }
     LynVal *o = lyn_obj();
     lyn_obj_set_str(o, "type", "statement");
     lyn_obj_set_int(o, "affected", affected);

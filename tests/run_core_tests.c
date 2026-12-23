@@ -405,6 +405,8 @@ int main(void) {
         lyn_obj_set_str(env.vars, "API_TOKEN", "a+b/c d");
         lyn_obj_set_str(env.vars, "LONG_TOKEN", "a+b/c d and more");
         lyn_obj_set_str(env.vars, "PIN_KEY", "123");
+        lyn_obj_set_str(env.vars, "KEYS_FOLDER", "/usr/lib");
+        lyn_obj_set_str(env.vars, "PATH_TOKEN", "/no/such/folder");
         lyn_obj_set_str(env.vars, "APP_NAME", "Little Shop");
         static const char *const T[][2] = {
             {"", ""}, {"nothing here", "nothing here"},
@@ -417,6 +419,7 @@ int main(void) {
             {"password='never closed", "password=" M},
             {"a+b/c d", M}, {"[a+b/c d and more]", "[" M "]"}, {"q=a%2Bb%2Fc%20d.", "q=" M "."},
             {"123 of Little Shop", "123 of Little Shop"},
+            {"/usr/lib/x.pem, /no/such/folder", "/usr/lib/x.pem, " M},
             /* without a scheme, as many clients are given it */
             {"dial app:S3cr/et@1@cache.internal: refused", "dial " M "@cache.internal: refused"},
             {"(app:S3cr/et@1@cache.internal:6379/0)", "(" M "@cache.internal:6379/0)"},

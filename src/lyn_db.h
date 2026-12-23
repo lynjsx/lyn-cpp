@@ -45,6 +45,10 @@ bool    lyn_db_begin(LynDb *db);
 bool    lyn_db_commit(LynDb *db);
 bool    lyn_db_rollback(LynDb *db);
 LynVal *lyn_db_tables(LynDb *db);
+/* Studio's profiler shows so many characters of a statement. A little more is kept: secrets are taken out before it is cut. */
+#define LYN_SQL_SHOWN 100000
+/* The bytes that the first so many characters of a text have */
+size_t  lyn_utf8_bytes(const char *s, size_t len, size_t characters);
 /* No file of SQLite, a schema with a mistake, a disk that fails: db->last_err says why. An empty database can be read. */
 bool    lyn_db_unreadable(LynDb *db);
 LynVal *lyn_db_table_info(LynDb *db, const char *table);

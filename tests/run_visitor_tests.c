@@ -191,7 +191,7 @@ int main(void) {
 
     /* Addresses that a redirect may go to: only of this site */
     static const char *const REFUSED[] = {"//evil.example", "/\\evil.example", "\\\\evil.example", "/\t/evil.example", "/\n/evil.example", "/\r/evil.example", "/\r\n/evil.example", "\t//evil.example",
-        " //evil.example", "/\t\\evil.example", "/a\r\nSet-Cookie: x=1", "/\x7f/evil.example", "https://evil.example", "https:evil.example", "evil.example", "javascript:alert(1)", "http:/evil.example", "https:/\\evil.example", "http:evil.example", "", NULL};
+        " //evil.example", " /inside", "\x01//evil.example", "/a\x01/b", "/\t\\evil.example", "/a\r\nSet-Cookie: x=1", "/\x7f/evil.example", "https://evil.example", "https:evil.example", "evil.example", "javascript:alert(1)", "http:/evil.example", "https:/\\evil.example", "http:evil.example", "", NULL};
     CHECK(!lyn_redirect_is_safe("http:/evil.example", 18, 1) && lyn_redirect_is_safe("https://evil.example", 20, 1), "and with other sites allowed, only whole addresses");
     for (int i = 0; REFUSED[i]; i++) CHECK(!lyn_redirect_is_safe(REFUSED[i], strlen(REFUSED[i]), 0), "no redirect to %s", REFUSED[i]);
     CHECK(!lyn_redirect_is_safe("/\0/evil.example", 15, 0) && lyn_redirect_is_safe("/", 1, 0) && lyn_redirect_is_safe("/a?next=//b", 11, 0), "redirects");
