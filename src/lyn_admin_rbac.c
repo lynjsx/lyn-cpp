@@ -24,10 +24,11 @@ static LynVal *args_v(const char *kinds, va_list ap) {
     return a;
 }
 
+/* NULL when they can't be read */
 static LynVal *rows(LynDb *db, const char *sql, const char *kinds, ...) {
     va_list ap;
     va_start(ap, kinds);
-    LynVal *a = args_v(kinds, ap), *r = lyn_db_query(db, sql, a);
+    LynVal *a = args_v(kinds, ap), *r = lyn_db_try(db, sql, a);
     va_end(ap);
     lyn_free(a);
     return r;
@@ -192,8 +193,9 @@ static LynVal *permissions(LynApp *app) {
  * ========================================================================= */
 
 /* [{id, slug, name, description, isSystem, permissions, denied, permissionCount, groupIds, groupCount}]; id is the row's
- * number, isSystem: code defines it. "denied" is for this file, see shown() */
-static LynVal *roles(LynDb *db) {
+ * number, isSystem: code defines it. "denied" is for this file, see shown(). *read turns
+ * false when one of the tables can't be read: then nothing may be decided with it */
+static LynVal *roles(LynDb *db, bool *read) {
     LynVal *out = lyn_arr();
     LynVal *r = rows(db, "SELECT rowid AS id, name, label, description, system FROM lyn_roles ORDER BY name", "");
     LynVal *p = rows(db, "SELECT role_name, permission_name, effect FROM lyn_role_permissions ORDER BY permission_name", "");
@@ -223,6 +225,7 @@ static LynVal *roles(LynDb *db) {
         lyn_obj_set(o, "groupIds", ids);
         lyn_arr_push(out, o);
     }
+    *read = *read && r && p && g;
     lyn_free(r); lyn_free(p); lyn_free(g);
     return out;
 }
@@ -255,7 +258,7 @@ static LynVal *together(const LynVal *all, const LynVal *role_ids) {
     return out;
 }
 
-static LynVal *groups(LynDb *db, const LynVal *all) {
+static LynVal *groups(LynDb *db, const LynVal *all, bool *read) {
     LynVal *out = lyn_arr();
     LynVal *g = rows(db, "SELECT id, name, slug, description FROM lyn_rbac_groups ORDER BY name, id", "");
     LynVal *r = rows(db, "SELECT gr.group_id, r.rowid AS role_id FROM lyn_rbac_group_roles gr JOIN lyn_roles r ON r.name = gr.role_name ORDER BY r.name", "");
@@ -287,6 +290,7 @@ static LynVal *groups(LynDb *db, const LynVal *all) {
         lyn_obj_set(o, "memberIds", members);
         lyn_arr_push(out, o);
     }
+    *read = *read && g && r && m;
     lyn_free(g); lyn_free(r); lyn_free(m);
     return out;
 }
@@ -338,7 +342,7 @@ static bool holds(LynApp *app, const char *uid, const char *key) {
         "SELECT permission_name FROM lyn_user_permissions WHERE user_id = ? AND effect = 'deny' UNION "
         "SELECT permission_name FROM lyn_role_permissions WHERE effect = 'deny' AND role_name IN (SELECT role_name FROM lyn_user_roles WHERE user_id = ? "
         "UNION SELECT r.role_name FROM lyn_rbac_group_roles r JOIN lyn_rbac_group_members m ON m.group_id = r.group_id WHERE m.user_id = ?)", "sss", uid, uid, uid);
-    bool ok = true;
+    bool ok = d != NULL; /* what can't be read may deny it */
     for (size_t i = 0; i < lyn_arr_len(d) && ok; i++) {
         const char *no = lyn_obj_get_str(lyn_arr_get(d, i), "permission_name", "");
         ok = !lyn_perm_match_pattern(key, no) && !strchr(no, '*'); /* two patterns may meet anywhere: then no */
@@ -462,7 +466,7 @@ static void api_permissions(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, Ly
     } else if (!may_give(app, w, keys, resp)) {
         /* answered */
     } else if (del) { /* one that code defines stays: it would be back at the next start */
-        lyn_db_begin(db);
+        if (!lyn_db_begin(db)) { finish(app, false, resp); goto out; }
         int64_t n = run(db, &ok, "DELETE FROM lyn_permissions WHERE name = ? AND custom = 1", "s", key);
         if (ok && n > 0) {
             run(db, &ok, "DELETE FROM lyn_role_permissions WHERE permission_name = ?", "s", key);
@@ -473,7 +477,7 @@ static void api_permissions(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, Ly
         char *label = body_text(rc, "label"), *cat = body_text(rc, "category"), *desc = body_text(rc, "description");
         LynVal *p = permission_json(key, label, cat, desc, true);
         const char *group = lyn_obj_get_str(p, "category", "General");
-        lyn_db_begin(db);
+        ok = lyn_db_begin(db);
         /* (custom only for a new one: defining one again that code has doesn't make it removable) */
         run(db, &ok, "INSERT INTO lyn_permissions (name, label, group_name, description, custom) VALUES (?, ?, ?, ?, 1) "
                      "ON CONFLICT(name) DO UPDATE SET label = excluded.label, group_name = excluded.group_name, description = excluded.description",
@@ -488,6 +492,7 @@ static void api_permissions(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, Ly
         lyn_free(p);
         free(label); free(cat); free(desc);
     }
+out:
     lyn_free(keys);
     free(given);
 }
@@ -501,14 +506,15 @@ static void not_found(LynHttpResponse *resp, int status, const char *what, int64
 static void api_roles(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
     if (!lyn_admin_method(rc, resp, "POST, DELETE")) return;
     LynDb *db = app->perms->db;
-    bool del = is_method(rc, "DELETE"), ok = true, open = true; /* what is checked is still so when it is changed: one transaction */
+    bool del = is_method(rc, "DELETE"), ok = true, open = true, read = true; /* what is checked is still so when it is changed: one transaction */
     if (!del && !json_body(rc, resp)) return;
     int64_t id = id_of(rc);
     if (del && !id) { lyn_admin_fail(resp, 400, "Role id is required"); return; }
     if (!lyn_db_begin(db)) { finish(app, false, resp); return; }
-    LynVal *all = roles(db), *keys = lyn_arr();
+    LynVal *all = roles(db, &read), *keys = lyn_arr();
     const LynVal *old = id ? with_id(all, id) : NULL;
     const char *was = lyn_obj_get_str(old, "slug", "");
+    if (!read) { open = false; finish(app, false, resp); goto out; }
     if (del) {
         role_keys(old, keys);
         if (old && !may_give(app, w, keys, resp)) goto out;
@@ -516,6 +522,8 @@ static void api_roles(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpR
             static const char *const Q[] = {"DELETE FROM lyn_role_permissions WHERE role_name = ?", "DELETE FROM lyn_rbac_group_roles WHERE role_name = ?",
                                             "DELETE FROM lyn_user_roles WHERE role_name = ?", "DELETE FROM lyn_roles WHERE name = ?", NULL};
             for (int i = 0; Q[i]; i++) run(db, &ok, Q[i], "s", was);
+            run(db, &ok, "INSERT OR IGNORE INTO lyn_role_ids (id) VALUES (?)", "i", id); /* used: no other role gets it */
+            run(db, &ok, "DELETE FROM lyn_role_ids", "");
             audit(app, w, &ok, "delete_role", was, "");
         }
         open = false;
@@ -555,8 +563,10 @@ static void api_roles(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpR
     if (!may_give(app, w, keys, resp)) goto done;
 
     if (!old) {
-        run(db, &ok, "INSERT INTO lyn_roles (name, label, description) VALUES (?, ?, ?)", "sss", slug, name, desc);
+        run(db, &ok, "INSERT INTO lyn_role_ids (id) SELECT 1 + MAX(COALESCE((SELECT MAX(rowid) FROM lyn_roles), 0), COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'lyn_role_ids'), 0))", "");
         id = lyn_db_last_insert_id(db);
+        run(db, &ok, "DELETE FROM lyn_role_ids", "");
+        run(db, &ok, "INSERT INTO lyn_roles (rowid, name, label, description) VALUES (?, ?, ?, ?)", "isss", id, slug, name, desc);
     } else {
         run(db, &ok, "UPDATE lyn_roles SET name = ?, label = ?, description = ? WHERE rowid = ?", "sssi", slug, name, desc, id);
         if (strcmp(slug, was) != 0) {
@@ -576,7 +586,7 @@ static void api_roles(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpR
     audit(app, w, &ok, old ? "update_role" : "create_role", slug, name);
     open = false;
     if (finish(app, ok, resp)) {
-        LynVal *now = roles(db);
+        LynVal *now = roles(db, &read);
         const LynVal *r = with_id(now, id);
         lyn_admin_reply(resp, 200, ok_with("role", shown(r)));
         lyn_free(now);
@@ -593,13 +603,14 @@ out:
 static void api_groups(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
     if (!lyn_admin_method(rc, resp, "POST, DELETE")) return;
     LynDb *db = app->perms->db;
-    bool del = is_method(rc, "DELETE"), ok = true, open = true; /* what is checked is still so when it is changed: one transaction */
+    bool del = is_method(rc, "DELETE"), ok = true, open = true, read = true; /* what is checked is still so when it is changed: one transaction */
     if (!del && !json_body(rc, resp)) return;
     int64_t id = id_of(rc);
     if (del && !id) { lyn_admin_fail(resp, 400, "User group id is required"); return; }
     if (!lyn_db_begin(db)) { finish(app, false, resp); return; }
-    LynVal *all = roles(db), *list = groups(db, all), *keys = lyn_arr();
+    LynVal *all = roles(db, &read), *list = groups(db, all, &read), *keys = lyn_arr();
     const LynVal *old = id ? with_id(list, id) : NULL, *had = lyn_obj_get(old, "roleIds");
+    if (!read) { open = false; finish(app, false, resp); goto out; }
     for (size_t i = 0; i < lyn_arr_len(had); i++) role_keys(with_id(all, lyn_arr_get(had, i)->u.i), keys);
     if (del) {
         if (old && !may_give(app, w, keys, resp)) goto out;
@@ -665,7 +676,7 @@ static void api_groups(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
     audit(app, w, &ok, old ? "update_group" : "create_group", slug, name);
     open = false;
     if (finish(app, ok, resp)) {
-        LynVal *now = groups(db, all);
+        LynVal *now = groups(db, all, &read);
         const LynVal *g = with_id(now, id);
         lyn_admin_reply(resp, 200, ok_with("group", g ? lyn_clone(g) : lyn_null()));
         lyn_free(now);
@@ -704,7 +715,9 @@ static void api_inspect(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     lyn_obj_set_str(user, "email", lyn_obj_get_str(row, "email", ""));
     lyn_obj_set_str(user, "role", lyn_obj_get_str(row, "role", ""));
 
-    LynVal *all = roles(db), *list = groups(db, all), *direct = rows(db, "SELECT role_name FROM lyn_user_roles WHERE user_id = ?", "s", id);
+    bool read = true;
+    LynVal *all = roles(db, &read), *list = groups(db, all, &read), *direct = rows(db, "SELECT role_name FROM lyn_user_roles WHERE user_id = ?", "s", id);
+    read = read && direct;
     for (size_t i = 0; i < lyn_arr_len(list); i++) {
         const LynVal *g = lyn_arr_get(list, i);
         if (!has_text(lyn_obj_get(g, "memberIds"), id)) continue;
@@ -745,7 +758,8 @@ static void api_inspect(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
         lyn_obj_set_bool(c, "allowed", lyn_perms_can(app->perms, id, check));
         lyn_obj_set(out, "check", c);
     }
-    lyn_admin_reply(resp, 200, out);
+    if (read) lyn_admin_reply(resp, 200, out);
+    else { lyn_free(out); failed(app, "The roles can't be read", resp); }
     lyn_free(all); lyn_free(list); lyn_free(direct); lyn_free(want); lyn_free(row);
     free(id); free(check);
 }
@@ -755,7 +769,10 @@ void lyn_admin_rbac(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, const char
     if (strcmp(action, "rbac") == 0) {
         if (!lyn_admin_method(rc, resp, "GET")) return;
         if (db && lyn_db_unreadable(app->perms->db)) { failed(app, "The database can't be read", resp); return; }
-        LynVal *all = db ? roles(app->perms->db) : lyn_arr(), *r = lyn_arr(), *g = db ? groups(app->perms->db, all) : lyn_arr(), *out = ok_with("dbAvailable", lyn_bool(db));
+        bool read = true;
+        LynVal *all = db ? roles(app->perms->db, &read) : lyn_arr(), *g = db ? groups(app->perms->db, all, &read) : lyn_arr();
+        if (!read) { lyn_free(all); lyn_free(g); failed(app, "The roles can't be read", resp); return; }
+        LynVal *r = lyn_arr(), *out = ok_with("dbAvailable", lyn_bool(db));
         for (size_t i = 0; i < lyn_arr_len(all); i++) lyn_arr_push(r, shown(lyn_arr_get(all, i)));
         lyn_free(all);
         lyn_obj_set(out, "permissions", permissions(app));

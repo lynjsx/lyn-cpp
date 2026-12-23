@@ -65,6 +65,7 @@ static bool parse_dotenv(LynVal *vars, const char *path) {
         line = nl ? nl + 1 : NULL;
     }
     free(txt);
+    return true;
 }
 
 void lyn_env_init(LynEnv *e, const char *project_dir) { lyn_env_init_in(e, project_dir, NULL); }
@@ -125,11 +126,11 @@ bool lyn_env_is_prod(const LynEnv *e) {
 
 bool lyn_env_validate_app_key(const LynEnv *e, char *err_buf, size_t err_cap) {
     if (!e) return false;
-    if (e->is_prod) {
     if (e->unreadable) {
         if (err_buf && err_cap) snprintf(err_buf, err_cap, ".env is there and can't be read: is it text, and may this user read it? Without it the app would run with other settings");
         return false;
     }
+    if (e->is_prod) {
         const char *k = lyn_env_get(e, "APP_KEY", "");
         if (!k || strlen(k) < 32) {
             if (err_buf && err_cap) {
@@ -601,6 +602,7 @@ static const char *RBAC_SCHEMA_SQL =
     "CREATE TABLE IF NOT EXISTS lyn_role_permissions (role_name TEXT NOT NULL, permission_name TEXT NOT NULL, effect TEXT NOT NULL DEFAULT 'allow', PRIMARY KEY (role_name, permission_name));"
     "CREATE TABLE IF NOT EXISTS lyn_user_roles (user_id TEXT NOT NULL, role_name TEXT NOT NULL, PRIMARY KEY (user_id, role_name));"
     "CREATE TABLE IF NOT EXISTS lyn_user_permissions (user_id TEXT NOT NULL, permission_name TEXT NOT NULL, effect TEXT NOT NULL DEFAULT 'allow', PRIMARY KEY (user_id, permission_name));"
+    "CREATE TABLE IF NOT EXISTS lyn_role_ids (id INTEGER PRIMARY KEY AUTOINCREMENT);" /* empty: SQLite remembers which ids were used */
     "CREATE TABLE IF NOT EXISTS lyn_rbac_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '');"
     "CREATE TABLE IF NOT EXISTS lyn_rbac_group_roles (group_id INTEGER NOT NULL, role_name TEXT NOT NULL, PRIMARY KEY (group_id, role_name));"
     "CREATE TABLE IF NOT EXISTS lyn_rbac_group_members (group_id INTEGER NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (group_id, user_id));"
@@ -886,17 +888,19 @@ bool lyn_perm_match_pattern(const char *pat, const char *target) {
     return *p == '\0';
 }
 
-LynVal *lyn_perms_user_roles(LynPermissions *p, const char *user_id) {
+/* *read: false when the database can't say it */
+static LynVal *user_roles(LynPermissions *p, const char *user_id, bool *read) {
     LynVal *out = lyn_arr();
     if (!p || !user_id) return out;
     if (p->db) {
         /* assigned to the account, or to a group it is in */
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(user_id)); lyn_arr_push(a, lyn_str(user_id));
-        LynVal *rows = lyn_db_query(p->db,
+        LynVal *rows = lyn_db_try(p->db,
             "SELECT role_name FROM lyn_user_roles WHERE user_id = ? UNION "
             "SELECT r.role_name FROM lyn_rbac_group_roles r JOIN lyn_rbac_group_members m ON m.group_id = r.group_id "
             "JOIN lyn_rbac_groups g ON g.id = r.group_id WHERE m.user_id = ? ORDER BY role_name", a);
         lyn_free(a);
+        *read = rows != NULL;
         for (size_t i = 0; i < lyn_arr_len(rows); i++) {
             lyn_arr_push(out, lyn_str(lyn_obj_get_str(lyn_arr_get(rows, i), "role_name", "")));
         }
@@ -910,19 +914,25 @@ LynVal *lyn_perms_user_roles(LynPermissions *p, const char *user_id) {
     return out;
 }
 
-/* Evaluate a single atomic permission with deny precedence and detailed trace */
+LynVal *lyn_perms_user_roles(LynPermissions *p, const char *user_id) {
+    bool read = true;
+    return user_roles(p, user_id, &read);
+}
+
+/* Evaluate a single atomic permission with deny precedence and detailed trace. A list that can't be read may deny it: no */
 static bool eval_single_perm(LynPermissions *p, const char *user_id, const char *perm,
                              LynVal *trace, char *matched_src, size_t mcap) {
     bool allowed = false;
-    bool denied = false;
+    bool denied = false, read = true;
     char allow_src[128] = "";
     char deny_src[128] = "";
 
     /* 1. Direct user permissions */
     if (p->db) {
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(user_id));
-        LynVal *rows = lyn_db_query(p->db, "SELECT permission_name, effect FROM lyn_user_permissions WHERE user_id = ?", a);
+        LynVal *rows = lyn_db_try(p->db, "SELECT permission_name, effect FROM lyn_user_permissions WHERE user_id = ?", a);
         lyn_free(a);
+        read = rows != NULL;
         for (size_t i = 0; i < lyn_arr_len(rows); i++) {
             LynVal *r = lyn_arr_get(rows, i);
             const char *pn = lyn_obj_get_str(r, "permission_name", "");
@@ -968,13 +978,16 @@ static bool eval_single_perm(LynPermissions *p, const char *user_id, const char 
     }
 
     /* 2. Role permissions */
-    LynVal *roles = lyn_perms_user_roles(p, user_id);
+    bool said = true;
+    LynVal *roles = user_roles(p, user_id, &said);
+    read = read && said;
     for (size_t ri = 0; ri < lyn_arr_len(roles); ri++) {
         const char *rname = lyn_as_str(lyn_arr_get(roles, ri), "");
         if (p->db) {
             LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(rname));
-            LynVal *rows = lyn_db_query(p->db, "SELECT permission_name, effect FROM lyn_role_permissions WHERE role_name = ? AND role_name IN (SELECT name FROM lyn_roles)", a);
+            LynVal *rows = lyn_db_try(p->db, "SELECT permission_name, effect FROM lyn_role_permissions WHERE role_name = ? AND role_name IN (SELECT name FROM lyn_roles)", a);
             lyn_free(a);
+            read = read && rows != NULL;
             for (size_t i = 0; i < lyn_arr_len(rows); i++) {
                 LynVal *r = lyn_arr_get(rows, i);
                 const char *pn = lyn_obj_get_str(r, "permission_name", "");
@@ -1023,6 +1036,10 @@ static bool eval_single_perm(LynPermissions *p, const char *user_id, const char 
     /* Deny always takes precedence (H-13) */
     if (denied) {
         if (matched_src) snprintf(matched_src, mcap, "DENY (%s)", deny_src);
+        return false;
+    }
+    if (!read) {
+        if (matched_src) snprintf(matched_src, mcap, "DENY (the permissions can't be read)");
         return false;
     }
     if (allowed) {

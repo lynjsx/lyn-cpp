@@ -246,8 +246,9 @@ static void db_failed(LynDb *db, const char *msg, const char *sql) {
     lynbuf_free(&b);
 }
 
-LynVal *lyn_db_query(LynDb *db, const char *sql, const LynVal *params) {
-    if (!db || !db->sqlite_handle || !sql) return lyn_arr();
+/* *ok turns false when it fails; then the rows are those read before */
+static LynVal *query(LynDb *db, const char *sql, const LynVal *params, bool *ok) {
+    if (!db || !db->sqlite_handle || !sql) { *ok = false; return lyn_arr(); }
     pthread_mutex_lock(&db->mu);
     double t0 = now_ms();
     sqlite3 *h = (sqlite3 *)db->sqlite_handle;
@@ -257,6 +258,7 @@ LynVal *lyn_db_query(LynDb *db, const char *sql, const LynVal *params) {
 
     if (sqlite3_prepare_v2(h, sql, -1, &stmt, NULL) != SQLITE_OK) {
         db_failed(db, sqlite3_errmsg(h), sql);
+        *ok = false;
         pthread_mutex_unlock(&db->mu);
         return rows;
     }
@@ -278,12 +280,25 @@ LynVal *lyn_db_query(LynDb *db, const char *sql, const LynVal *params) {
         }
         lyn_arr_push(rows, row);
     }
-    if (step != SQLITE_DONE) db_failed(db, sqlite3_errmsg(h), sql);
+    if (step != SQLITE_DONE) { db_failed(db, sqlite3_errmsg(h), sql); *ok = false; }
     sqlite3_finalize(stmt);
     record_query(db, sql, params, (int64_t)lyn_arr_len(rows), now_ms() - t0);
     pthread_mutex_unlock(&db->mu);
     detect_tables(db, sql);
     return rows;
+}
+
+LynVal *lyn_db_query(LynDb *db, const char *sql, const LynVal *params) {
+    bool ok = true;
+    return query(db, sql, params, &ok);
+}
+
+LynVal *lyn_db_try(LynDb *db, const char *sql, const LynVal *params) {
+    bool ok = true;
+    LynVal *rows = query(db, sql, params, &ok);
+    if (ok) return rows;
+    lyn_free(rows);
+    return NULL;
 }
 
 LynVal *lyn_db_query_one(LynDb *db, const char *sql, const LynVal *params) {
@@ -418,8 +433,9 @@ LynVal *lyn_db_tables(LynDb *db) {
 }
 
 bool lyn_db_unreadable(LynDb *db) {
-    lyn_free(lyn_db_query(db, "SELECT 1 FROM sqlite_master LIMIT 1", NULL));
-    return db && db->last_err[0];
+    LynVal *r = db ? lyn_db_try(db, "SELECT 1 FROM sqlite_master LIMIT 1", NULL) : NULL;
+    lyn_free(r);
+    return db && !r;
 }
 
 LynVal *lyn_db_table_info(LynDb *db, const char *table) {

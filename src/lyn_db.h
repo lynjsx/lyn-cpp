@@ -33,6 +33,8 @@ void    lyn_db_set_hook(LynDb *db, LynDbTableHook hook, void *ud);
 
 /* Parameterized Queries */
 LynVal *lyn_db_query(LynDb *db, const char *sql, const LynVal *params);
+/* The same, but NULL when it fails: for a list whose absence decides something, as one of denials does */
+LynVal *lyn_db_try(LynDb *db, const char *sql, const LynVal *params);
 LynVal *lyn_db_query_one(LynDb *db, const char *sql, const LynVal *params);
 int64_t lyn_db_exec(LynDb *db, const char *sql, const LynVal *params);
 bool    lyn_db_exec_script(LynDb *db, const char *sql);

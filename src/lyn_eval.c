@@ -218,10 +218,10 @@ int lyn_app_accounts(const LynApp *app, char out[97]) {
     out[0] = '\0';
     if (!app || !app->db) return LYN_ACCOUNTS_NONE;
     const char *set = app->config ? lyn_obj_get_str(lyn_obj_get(app->config, "auth"), "table", "") : "";
-    LynVal *tables = lyn_db_tables(app->db);
-    bool unread = app->db->last_err[0] != '\0';
+    LynVal *tables = lyn_db_try(app->db, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", NULL);
+    bool unread = !tables;
     for (size_t i = 0; i < lyn_arr_len(tables); i++) {
-        const char *t = lyn_as_str(lyn_arr_get(tables, i), "");
+        const char *t = lyn_obj_get_str(lyn_arr_get(tables, i), "name", "");
         bool it = *set ? strcmp(t, set) == 0 : strcmp(t, "users") == 0 || (strcmp(t, "members") == 0 && !out[0]);
         if (it && strlen(t) < 97) snprintf(out, 97, "%s", t);
     }
@@ -229,8 +229,9 @@ int lyn_app_accounts(const LynApp *app, char out[97]) {
     if (!unread && out[0]) { /* a table that is there and can't be read says nothing about who is an administrator */
         char *name = lyn_db_name(out), *sql = malloc(strlen(name) + 32);
         sprintf(sql, "SELECT 1 FROM %s LIMIT 1", name);
-        lyn_free(lyn_db_query(app->db, sql, NULL));
-        unread = app->db->last_err[0] != '\0';
+        LynVal *one = lyn_db_try(app->db, sql, NULL);
+        unread = !one;
+        lyn_free(one);
         free(sql); free(name);
     }
     return unread ? LYN_ACCOUNTS_UNKNOWN : out[0] ? LYN_ACCOUNTS_THERE : LYN_ACCOUNTS_NONE;

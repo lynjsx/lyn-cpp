@@ -342,6 +342,15 @@ try {
   other.stdin.end('COMMIT;\n');
   same([(await late).status, (await late).json?.error, (await get('rbac', ada)).json.groups], [422, `Role #${doomed} not found.`, before], 'a role is looked up and given in one transaction');
   same((await group({ id: g1.json.group.id, name: 'Night Shift', roleIds: [String(big.id)], memberIds: ['2'] })).json?.group?.roleIds, [big.id], 'an id as text is one');
+  // Without one of the tables nothing can be said about who may what, and nothing is changed
+  for (const table of ['lyn_role_permissions', 'lyn_rbac_group_roles', 'lyn_rbac_groups', 'lyn_rbac_group_members', 'lyn_roles']) {
+    const was = (await sql('SELECT * FROM lyn_roles ORDER BY name; SELECT * FROM lyn_rbac_groups')).out;
+    await sql(`ALTER TABLE ${table} RENAME TO away`);
+    const got = [await get('rbac', ada), await get('rbac/inspect?userId=2', ada), await group({ id: g1.json.group.id, name: 'Changed' }), await send('DELETE', 'rbac/groups', { id: g1.json.group.id }, ada)];
+    if (!/group/.test(table) || table === 'lyn_rbac_group_roles') got.push(await role({ id: rid, name: 'Changed' }), await send('DELETE', 'rbac/roles', { id: rid }, ada));
+    await sql(`ALTER TABLE away RENAME TO ${table}`);
+    same([got.map(r => [r.status, r.json?.ok, typeof r.json?.error]), (await sql('SELECT * FROM lyn_roles ORDER BY name; SELECT * FROM lyn_rbac_groups')).out], [got.map(() => [500, false, 'string']), was], `${table} can't be read`);
+  }
   const custom = await post('rbac/permissions', { key: ' Billing.Export_Invoices ', category: 'Money' }, ada);
   same([custom.json.permission.key, custom.json.permission.label, custom.json.permission.category, custom.json.permission.isCustom, custom.json.permission.sources[0].kind], ['billing.export_invoices', 'Billing — Export Invoices', 'Money', true, 'custom'], 'a permission of its own');
   for (const key of ['', 'has space', '*', '.x', 'a|b', '<b>', 'x'.repeat(200)]) same((await post('rbac/permissions', { key }, ada)).status, 422, `no permission: ${key.slice(0, 12) || 'nothing'}`);
@@ -364,11 +373,19 @@ try {
   same(await names(asOps('POST', 'rbac/roles', { name: 'Teas', permissions: ['teas.*'] })), [200, undefined], 'a pattern it holds it can give');
   await sql("INSERT INTO lyn_user_permissions VALUES ('4','teas.burn','deny')");
   same(await names(asOps('POST', 'rbac/roles', { name: 'Teas 2', permissions: ['teas.*'] })), [403, 'teas.*'], 'but not with something in it that it is denied');
+  await sql("INSERT INTO lyn_role_permissions VALUES ('keeper','*','allow')");
+  same(await names(asOps('POST', 'rbac/roles', { name: 'Teas 3', permissions: ['teas.*'] })), [200, undefined], 'an account that holds everything (*) hands out everything');
+  await sql("DELETE FROM lyn_role_permissions WHERE role_name = 'keeper' AND permission_name = '*'");
   await sql("DELETE FROM lyn_role_permissions WHERE role_name = 'keeper' AND permission_name = 'admin.rbac'");
   for (const [m, a] of ALL.filter(x => x[1].startsWith('rbac'))) same((await send(m, a, {}, ops)).json?.error, "Access Control is for administrators and accounts with the 'admin.rbac' permission.", `${m} ${a} without admin.rbac`);
   same([(await send('DELETE', 'rbac/groups', { id: g1.json.group.id }, ada)).json, (await send('DELETE', 'rbac/groups', { id: g1.json.group.id }, ada)).json, (await send('DELETE', 'rbac/roles', { id: rid }, ada)).json, (await send('DELETE', `rbac/roles?id=${big.id}`, {}, ada)).json,
     (await send('DELETE', 'rbac/roles', {}, ada)).status, (await send('DELETE', 'rbac/groups', {}, ada)).status], [{ ok: true, deleted: true }, { ok: true, deleted: false }, { ok: true, deleted: true }, { ok: true, deleted: true }, 400, 400], 'deleting');
   same((await inspect(2)).roles, [], 'and nobody has the role any more');
+  // A page that is still open names a role by its id: the next one made gets another
+  const first = (await role({ name: 'First' })).json.role.id;
+  await send('DELETE', 'rbac/roles', { id: first }, ada);
+  const next = (await role({ name: 'Next' })).json.role.id, all = (await get('rbac', ada)).json.roles;
+  same([next > first, (await role({ id: first, name: 'Changed' })).json, all.find(r => r.id === next)?.slug], [true, { ok: false, error: `Role #${first} not found.` }, 'next'], 'the id of a deleted role is not used again');
   check((await sql("SELECT actor || ' ' || action || ' ' || target FROM lyn_permission_audit")).out.includes('ada@example.com delete_role auditor'), 'who changed what is written down');
 
   /* ---------------- docs ---------------- */
@@ -506,6 +523,9 @@ try {
   same((await get('schema')).status, 401, 'well again');
   await run(['-batch', file, '.timeout 5000', '.dbconfig defensive off', "PRAGMA writable_schema = ON; INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES ('table', 'half', 'half', 0, 'CREATE TABLE half (');", 'PRAGMA schema_version = 4242;'], { bin: 'sqlite3' });
   await closed('a schema that can\'t be read');
+  const crud = await ask(s, '/_lyn/studio/api/ui/crud', { method: 'POST', headers: { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' }, body: '{"model":"Gadget","fields":"name:string"}' });
+  same([crud.status, fs.readdirSync(path.join(dir, 'ui/pages')), fs.existsSync(path.join(dir, 'database/migrations'))], [500, ['Index.lyncpp'], false], 'the generator doesn\'t take the table for one that isn\'t there');
+  same([(await ask(s, '/')).status, (await ask(s, '/', { headers: { Cookie: was } })).status], [200, 200], 'the app\'s own page is there, for one who was signed in too');
 } finally { await s.stop(); }
 s = await serve(dir, PORT, at({ LYN_JOBS: 'off', LYN_ADMIN_PASSWORD: 'long-enough-password' }));
 try {
