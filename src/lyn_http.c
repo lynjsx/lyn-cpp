@@ -780,7 +780,7 @@ bool lyn_http_stream_next(LynApp *app, const LynHttpResponse *resp, int64_t *sin
         free(js);
     }
     lyn_free(events);
-    if (latest > *since) *since = latest;
+    *since = latest; /* also down, when the clock was set back: "read again" is said once, not at every look */
     return true;
 }
 

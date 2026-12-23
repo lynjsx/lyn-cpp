@@ -68,6 +68,29 @@ static bool parse_dotenv(LynVal *vars, const char *path) {
     return true;
 }
 
+/* Production, unless LYN_ENV or APP_ENV says development in a word that Lyn knows, or neither says anything. A name of
+ * somebody's own ("staging", a typing error) may well be a live site: that is said once. */
+static bool says_production(const LynEnv *e) {
+    static const char *const NAMES[] = {"LYN_ENV", "APP_ENV", NULL}, *const KNOWN[] = {"development", "dev", "local", "test", "testing", "production", "prod", NULL};
+    static char told[80];
+    for (int i = 0; NAMES[i]; i++) {
+        char *name = lyn_trim_alloc(lyn_env_get(e, NAMES[i], ""));
+        if (!*name) { free(name); continue; } /* (LYN_ENV= says nothing) */
+        int k = 0;
+        while (KNOWN[k] && lyn_strcasecmp(name, KNOWN[k]) != 0) k++;
+        if (!KNOWN[k]) {
+            char shown[80];
+            snprintf(shown, sizeof(shown), "%.60s", name);
+            for (char *p = shown; *p; p++) if ((unsigned char)*p < 0x20 || *p == 0x7f) *p = ' ';
+            if (strcmp(told, shown) != 0) fprintf(stderr, "[lyn] %s is \"%s\", a name Lyn doesn't know: this counts as production. For development write \"local\"\n", NAMES[i], shown);
+            snprintf(told, sizeof(told), "%s", shown);
+        }
+        free(name);
+        return k >= 5;
+    }
+    return false;
+}
+
 void lyn_env_init(LynEnv *e, const char *project_dir) { lyn_env_init_in(e, project_dir, NULL); }
 
 void lyn_env_init_in(LynEnv *e, const char *project_dir, const char *cache_dir) {
@@ -78,9 +101,7 @@ void lyn_env_init_in(LynEnv *e, const char *project_dir, const char *cache_dir) 
         snprintf(p, sizeof(p), "%s/.env", project_dir);
         e->unreadable = !parse_dotenv(e->vars, p);
     }
-    const char *app_env = lyn_env_get(e, "LYN_ENV", "");
-    if (!*app_env) app_env = lyn_env_get(e, "APP_ENV", "development"); /* (LYN_ENV= says nothing) */
-    e->is_prod = (e->unreadable || lyn_strcasecmp(app_env, "production") == 0 || lyn_strcasecmp(app_env, "prod") == 0);
+    e->is_prod = says_production(e) || e->unreadable;
     const char *key = lyn_env_get(e, "APP_KEY", "");
     if (key && *key) {
         e->app_key = lyn_strdup(key);
@@ -464,15 +485,25 @@ char *lyn_token_sign(const char *secret, const char *typ, const char *aud,
     return lynbuf_steal(&msg);
 }
 
+/* The tokens that were revoked, {id: until}. NULL: the file is there and can't be read, so nobody knows which they are */
+static LynVal *revoked_tokens(const char *file) {
+    struct stat st;
+    char *raw = lyn_read_file_alloc(file, NULL);
+    if (!raw) return lstat(file, &st) != 0 && (errno == ENOENT || errno == ENOTDIR) ? lyn_obj() : NULL;
+    LynVal *map = lyn_json_parse(raw, NULL, 0);
+    free(raw);
+    if (map && map->type == LYN_OBJ) return map;
+    lyn_free(map);
+    return NULL;
+}
+
 bool lyn_token_revoke(const char *revocation_file, const char *jti, int64_t exp_ts) {
     if (!revocation_file || !jti || !*jti) return false;
-    LynVal *map = NULL;
-    char *raw = lyn_read_file_alloc(revocation_file, NULL);
-    if (raw) {
-        map = lyn_json_parse(raw, NULL, 0);
-        free(raw);
+    LynVal *map = revoked_tokens(revocation_file);
+    if (!map) { /* writing a new one would bring the others back */
+        fprintf(stderr, "[lyn] %s can't be read: the token isn't revoked, and every token that can be is refused\n", revocation_file);
+        return false;
     }
-    if (!map || map->type != LYN_OBJ) { lyn_free(map); map = lyn_obj(); }
     int64_t now = (int64_t)time(NULL);
     /* Prune expired revocations */
     LynVal *clean = lyn_obj();
@@ -489,11 +520,8 @@ bool lyn_token_revoke(const char *revocation_file, const char *jti, int64_t exp_
 
 bool lyn_token_is_revoked(const char *revocation_file, const char *jti) {
     if (!revocation_file || !jti || !*jti) return false;
-    char *raw = lyn_read_file_alloc(revocation_file, NULL);
-    if (!raw) return false;
-    LynVal *map = lyn_json_parse(raw, NULL, 0);
-    free(raw);
-    bool rev = (map && map->type == LYN_OBJ && lyn_obj_has(map, jti));
+    LynVal *map = revoked_tokens(revocation_file);
+    bool rev = !map || lyn_obj_has(map, jti);
     lyn_free(map);
     return rev;
 }

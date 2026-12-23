@@ -144,6 +144,23 @@ int main(void) {
     char eb[128] = "";
     LynVal *ver = lyn_token_verify("0123456789abcdef0123456789abcdef", tok, "access", "api", NULL, eb, sizeof(eb));
     CHECK(ver && strcmp(lyn_obj_get_str(ver, "sub", ""), "u42") == 0, "Signed token verify");
+    {   /* revoked tokens: when the list is there and can't be read, none counts, and the list isn't replaced by a new one */
+        char list[] = "build/revoked-XXXXXX";
+        close(mkstemp(list));
+        unlink(list);
+        const char *id = lyn_obj_get_str(ver, "jti", "");
+        CHECK(*id && !lyn_token_is_revoked(list, id), "Without a list no token is revoked");
+        CHECK(lyn_token_revoke(list, "another", 0) && !lyn_token_is_revoked(list, id) && lyn_token_revoke(list, id, 0) && lyn_token_is_revoked(list, id) && lyn_token_is_revoked(list, "another"), "Revoked tokens");
+        CHECK(lyn_write_file_atomic(list, "{\"anoth", 8, 0600) && lyn_token_is_revoked(list, id) && !lyn_token_revoke(list, "third", 0), "A list that is cut off");
+        LynVal *none = lyn_token_verify("0123456789abcdef0123456789abcdef", tok, "access", "api", list, eb, sizeof(eb));
+        CHECK(none == NULL && strstr(eb, "revoked"), "lets no token in");
+        size_t left = 0;
+        char *now = lyn_read_file_alloc(list, &left);
+        CHECK(left == 8, "and stays as it is");
+        free(now);
+        unlink(list);
+        CHECK(mkdir(list, 0700) == 0 && lyn_token_is_revoked(list, id) && rmdir(list) == 0, "nor does one that is a folder");
+    }
     lyn_free(ver);
     LynVal *bad_aud = lyn_token_verify("0123456789abcdef0123456789abcdef", tok, "access", "other", NULL, eb, sizeof(eb));
     CHECK(bad_aud == NULL, "Token wrong audience rejected");
@@ -251,6 +268,16 @@ int main(void) {
     CHECK(lyn_queue_progress(&q, jid, lyn_obj_get_str(job, "lease", ""), 50, "Halfway"), "Queue progress");
     CHECK(!lyn_queue_progress(&q, jid, "wrong-lease", 90, "Fake"), "Queue wrong lease rejected");
     CHECK(lyn_queue_complete(&q, jid, lyn_obj_get_str(job, "lease", ""), NULL), "Queue complete");
+    lyn_free(job);
+    /* a worker that stopped before its job was done: pages read that it failed, Studio why */
+    jid = lyn_queue_push(&q, "lost", NULL, 0, 0, NULL, NULL, 1);
+    lyn_free(lyn_queue_pop(&q, -1));
+    CHECK(lyn_queue_pop(&q, 60) == NULL, "Queue: no attempt is left");
+    job = lyn_queue_get_job(&q, jid, NULL, true);
+    CHECK(strcmp(lyn_obj_get_str(job, "last_error", ""), "The job failed") == 0 && strcmp(lyn_obj_get_str(job, "error", ""), "The job failed") == 0 && !lyn_obj_has(job, "failure"), "Queue: what a page reads of it");
+    lyn_free(job);
+    job = lyn_db_query_one(q.db, "SELECT failure FROM lyn_jobs WHERE type = 'lost'", NULL);
+    CHECK(strstr(lyn_obj_get_str(job, "failure", ""), "the worker stopped") != NULL, "Queue: and why");
     lyn_free(job);
     lyn_queue_free(&q);
 
@@ -467,6 +494,10 @@ int main(void) {
             {"APP_ENV=production", NULL, true}, {"APP_ENV=\"production\" # live", NULL, true}, {"APP_ENV='production'\t# live", NULL, true}, {"APP_ENV=production # live", NULL, true},
             {"APP_ENV=production\t# live", NULL, true}, {"\xEF\xBB\xBF" "APP_ENV=production", NULL, true}, {"export APP_ENV=Production\r", NULL, true}, {"LYN_ENV=\nAPP_ENV=production", NULL, true},
             {"LYN_ENV=production\nAPP_ENV=development", NULL, true}, {"LYN_ENV=development\nAPP_ENV=production", NULL, false}, {"APP_ENV=development # production", NULL, false}, {"", NULL, false}, {"# APP_ENV=production", NULL, false},
+            /* a name that Lyn doesn't know may be a live site */
+            {"APP_ENV=staging", NULL, true}, {"APP_ENV=docker", NULL, true}, {"APP_ENV=\"production", NULL, true}, {"APP_ENV=developement", NULL, true}, {"LYN_ENV=live\nAPP_ENV=local", NULL, true}, {"APP_ENV=prod uction", NULL, true},
+            {"APP_ENV=PROD", NULL, true}, {"APP_ENV=dev", NULL, false}, {"APP_ENV=Local", NULL, false}, {"APP_ENV=\" TEST \"", NULL, false}, {"APP_ENV=testing", NULL, false}, {"APP_ENV=DEVELOPMENT", NULL, false}, {"APP_ENV=", NULL, false}, {"APP_ENV=\"  \"", NULL, false},
+            {"LYN_ENV=\" \"\nAPP_ENV=staging", NULL, true},
             {"V=a#b", "a#b", false}, {"V=#fff", "#fff", false}, {"V= # nothing", "", false}, {"V=\"a # b\" # c", "a # b", false}, {"V='a' # it's", "a", false}, {"V=\"say \"hi\" now\"", "say \"hi\" now", false},
             {"V=\"a\"#b", "\"a\"#b", false}, {"V=\"open", "\"open", false}, {"V=\"\"", "", false}, {"V=\"", "\"", false}, {"V=  two words  ", "two words", false}, {"V=\"  kept  \"", "  kept  ", false}, {"V=a=b", "a=b", false}};
         for (size_t i = 0; i < sizeof(LINES) / sizeof(*LINES); i++) {

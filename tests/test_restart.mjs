@@ -1,6 +1,7 @@
 // What must not be lost or done twice: live events when the server starts again, and jobs while a request has a
 // transaction open.   node tests/test_restart.mjs
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { app, ask, check, done, run, same, serve, sleep, PORT } from './lib.mjs';
 
@@ -66,6 +67,9 @@ try {
   same((await news(s, 0)).events.map(e => e.payload), [{ n: 1 }], 'who says no number gets what there is');
   const ahead = next.cursor + 60000; // the clock was set back
   same((await news(s, ahead)).events.map(e => [e.channel, e.payload]).at(0), ['news', null], 'a number that doesn\'t exist yet: the page reads again');
+  let stream = '';
+  await new Promise(ok => { const r = http.get(`${s.base}/_lyn/live?channels=news&stream=1&since=${ahead}`, res => res.on('data', d => stream += d)); r.on('error', () => {}); setTimeout(() => { r.destroy(); ok(); }, 1500); });
+  same(stream.match(/^data: .*/gm)?.length, 1, 'in a stream it is told once, not at every look');
 } finally { await s.stop(); }
 
 /* ---------------- a job while a request has a transaction open ---------------- */
