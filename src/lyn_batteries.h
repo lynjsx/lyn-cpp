@@ -156,6 +156,7 @@ bool    lyn_live_has_rule(LynLive *l, const char *channel);
 LynVal *lyn_live_overview(LynLive *l, size_t max_channels, size_t max_events);
 
 /* ---------------- Queue (lyn_queue.c): priority, delay, unique key, leases, attempts, owner ---------------- */
+#define LYN_JOB_FAILED "The job failed" /* what pages read of a job, unless its error was written for visitors (lyn::RpcError) */
 #define LYN_QUEUE_LEASE 300 /* seconds without a sign of life after which another worker takes the job over */
 
 typedef struct {

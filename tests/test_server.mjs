@@ -191,7 +191,8 @@ try {
   check(workers.every(w => w.code === 0), 'three queue:work processes', workers.map(w => w.out));
   same(await sql("SELECT COUNT(*), COUNT(DISTINCT n) FROM runs"), '60|60', 'every job ran once');
   same(await sql("SELECT status, COUNT(*), MAX(attempts) FROM lyn_jobs WHERE type='note' GROUP BY status"), 'completed|60|1', 'and is done');
-  check(/nobody|handler|function/i.test(await sql("SELECT last_error FROM lyn_jobs WHERE type='nobody'")), 'a job nobody does says so');
+  same(await sql("SELECT last_error, failure FROM lyn_jobs WHERE type='nobody'"), 'The job failed|std::exception: No @Job handler for nobody', 'a job nobody does says so in Studio, and to pages that it failed');
+  check(workers.some(w => w.out.includes('No @Job handler for nobody')), 'and on the terminal', workers.map(w => w.out));
 } finally { await s.stop(); }
 await sql("DELETE FROM runs; DELETE FROM lyn_jobs;");
 s = await serve(dir, PORT);

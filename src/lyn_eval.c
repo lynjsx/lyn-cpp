@@ -486,8 +486,11 @@ LynVal *lyn_run_job(LynReqCtx *rc, const LynVal *job, char *err, size_t cap) {
     const char *jtype = lyn_obj_get_str(job, "type", "");
     const char *fn_name = lyn_obj_get_str(rc->app->jobs, jtype, jtype);
     LynJobFn fn = lyn_app_find_job(rc->app, fn_name);
-    if (!fn) {
-        snprintf(err, cap, "No @Job handler for %s", jtype);
+    if (!fn || lyn_obj_has(job, "unreadable")) {
+        no_error(rc);
+        snprintf(rc->err_what, sizeof(rc->err_what), "std::exception: %s %s", fn ? "The payload can't be read as JSON, so this wasn't run:" : "No @Job handler for", jtype);
+        fprintf(stderr, "[lyn] %s\n", rc->err_what + sizeof("std::exception: ") - 1);
+        snprintf(err, cap, "%s", LYN_JOB_FAILED);
         return NULL;
     }
     LynReqCtx *prev = lyn_cur_rc();
@@ -496,7 +499,7 @@ LynVal *lyn_run_job(LynReqCtx *rc, const LynVal *job, char *err, size_t cap) {
     LynVal *res = fn(rc, lyn_obj_get(job, "payload"), lyn_obj_get_int(job, "id", 0), lyn_obj_get_str(job, "lease", ""));
     lyn_set_cur_rc(prev);
     if (rc->err_status) {
-        snprintf(err, cap, "%s", rc->err_msg[0] ? rc->err_msg : "Job failed");
+        snprintf(err, cap, "%s", rc->err_unexpected || !rc->err_msg[0] ? LYN_JOB_FAILED : rc->err_msg);
         lyn_free(res);
         return NULL;
     }

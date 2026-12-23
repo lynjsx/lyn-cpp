@@ -20,7 +20,7 @@ void lyn_app_bootstrap() {
   'ui/pages/Index.lyncpp': `#include <lyn/lyn.hpp>
 // Only what browser code calls can be called from outside
 lyn::Node Index() {
-    return <button onClick={[&]{ job_of(1); tokens(""); database(); models(); queue(); keeping(); rights(); sign_in(); see(); }}>x</button>;
+    return <button onClick={[&]{ job_of(1); tokens(""); database(); models(); queue(); payloads(); keeping(); rights(); sign_in(); see(); }}>x</button>;
 }
 `,
   'ui/Api.lyncpp': `#include <lyn/lyn.hpp>
@@ -64,6 +64,17 @@ std::string shout(const lyn::Job& job) {
     if (job.payload.str("text").empty()) throw std::runtime_error("nothing to shout");
     job.progress(50, "half");
     return lyn::upper(job.payload.str("text"));
+}
+static std::string got;
+// @Job("what")
+void what(const lyn::Json& payload) { got += payload.stringify() + ";"; }
+// @Public
+lyn::Json payloads() {
+    for (const lyn::Json& p : {lyn::Json("hi"), lyn::Json(5), lyn::Json(), lyn::Json::array({1, "2"}), lyn::Json(std::string(1200000, 'x'))}) lyn::Queue::push("what", p, {.priority = 20});
+    Db::exec("INSERT INTO lyn_jobs (type, payload, priority, max_attempts, available_at, created_at, updated_at) VALUES ('what', '{\\\"cut', 19, 1, 0, 0, 0)");
+    const int ran = lyn::Queue::work(6);
+    const auto broken = Db::one("SELECT status, last_error, failure FROM lyn_jobs WHERE payload = '{\\\"cut'");
+    return lyn::Json::object({{"ran", ran}, {"got", got.substr(0, 30)}, {"length", static_cast<int64_t>(got.size())}, {"broken", broken}});
 }
 // @Public
 lyn::Json queue() {
@@ -135,7 +146,8 @@ try {
   const q = await call('queue');
   same([q.ran, q.good?.status, q.same, q.notMine], [2, 'completed', true, true], 'jobs run in the request, once per unique key, and belong to somebody');
   check(String(q.good?.result).includes('HI') && q.bad?.status === 'dead', 'what a job gives, and one that failed', q);
-  check(q.bad?.last_error === 'Server error' && /nothing to shout/.test(s.log), 'why it failed is in the log of the server only', q.bad?.last_error + s.log);
+  same((await rpc(s, 'payloads')).json?.result, { ran: 6, got: '"hi";5;null;[1,"2"];"xxxxxxxxx', length: 1200023, broken: { status: 'dead', last_error: 'The job failed', failure: "std::exception: The payload can't be read as JSON, so this wasn't run: what" } }, 'a job gets what was pushed, whatever it is; one that can\'t be read doesn\'t run with nothing');
+  check(q.bad?.last_error === 'The job failed' && /nothing to shout/.test(s.log), 'why it failed is in the log of the server only', q.bad?.last_error + s.log);
   const k = await call('keeping');
   same([k.cached, k.left, k.same, k.escapes, k.url, k.gone, k.odd, k.seen], [[1, 2], true, true, false, true, true, false, 1], 'cache, files, session; no way out of the storage folder, no second header in a mail');
   check(JSON.stringify(k.mails).includes('shop@example.org') && k.mails.length === 1, 'mail with its sender', k.mails);

@@ -331,7 +331,7 @@ int work(int most) {
         LynVal *res = lyn_run_job(here, job, why, sizeof(why));
         here->err_status = 0;
         here->err_msg[0] = '\0';
-        if (res) lyn_queue_complete(&a->queue, id, lease, res); else lyn_queue_fail(&a->queue, id, lease, why[0] ? why : "Job failed", here->err_what);
+        if (res) lyn_queue_complete(&a->queue, id, lease, res); else lyn_queue_fail(&a->queue, id, lease, why, here->err_what);
         here->err_what[0] = '\0';
         lyn_free(res);
         lyn_free(job);

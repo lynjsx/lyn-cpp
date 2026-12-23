@@ -155,13 +155,19 @@ int64_t lyn_queue_push(LynQueue *q, const char *job_type, const LynVal *payload,
     return id;
 }
 
+/* What pages may read of a failed job. Until 0.3.1 the table was given these texts, too */
+static void hide_reason(LynVal *j) {
+    const char *said = lyn_obj_get_str(j, "last_error", "");
+    if (strcmp(said, "Server error") == 0 || strcmp(said, "the worker stopped before the job was done") == 0 || strncmp(said, "No @Job handler for ", 20) == 0)
+        lyn_obj_set_str(j, "last_error", LYN_JOB_FAILED);
+}
+
 static void normalize_job_row(LynVal *j) {
     if (!j || j->type != LYN_OBJ) return;
-    LynVal *pl = lyn_obj_get(j, "payload");
-    if (pl && pl->type == LYN_STR && pl->u.s.ptr && (pl->u.s.ptr[0] == '{' || pl->u.s.ptr[0] == '[')) {
-        LynVal *parsed = lyn_json_parse(pl->u.s.ptr, NULL, 0);
-        if (parsed) lyn_obj_set(j, "payload", parsed);
-    }
+    hide_reason(j);
+    LynVal *pl = lyn_obj_get(j, "payload"), *read = pl && pl->type == LYN_STR ? lyn_json_parse_ex(pl->u.s.ptr, pl->u.s.len, pl->u.s.len + 1, LYN_JSON_MAX_DEPTH, NULL, 0) : NULL;
+    if (read) lyn_obj_set(j, "payload", read); /* also a text or a number */
+    else lyn_obj_set_bool(j, "unreadable", true); /* lyn_run_job doesn't run it */
     LynVal *res = lyn_obj_get(j, "result");
     if (res && res->type == LYN_STR && res->u.s.ptr && (res->u.s.ptr[0] == '{' || res->u.s.ptr[0] == '[')) {
         LynVal *parsed = lyn_json_parse(res->u.s.ptr, NULL, 0);
@@ -187,7 +193,7 @@ LynVal *lyn_queue_pop(LynQueue *q, int lease_seconds) {
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_int(now));
         lyn_arr_push(a, lyn_int(now));
-        lyn_db_exec(q->db, "UPDATE lyn_jobs SET status='dead', lease='', last_error='the worker stopped before the job was done', updated_at=? "
+        lyn_db_exec(q->db, "UPDATE lyn_jobs SET status='dead', lease='', last_error='" LYN_JOB_FAILED "', failure='std::exception: the worker stopped before the job was done', updated_at=? "
                            "WHERE status='running' AND lease_until<=? AND attempts>=max_attempts", a);
         lyn_free(a);
         a = lyn_arr();
@@ -210,7 +216,7 @@ LynVal *lyn_queue_pop(LynQueue *q, int lease_seconds) {
             if (late && lyn_obj_get_int(j, "attempts", 0) >= lyn_obj_get_int(j, "max_attempts", 3)) {
                 lyn_obj_set_str(j, "status", "dead");
                 lyn_obj_set_str(j, "lease", "");
-                lyn_obj_set_str(j, "last_error", "the worker stopped before the job was done");
+                lyn_obj_set_str(j, "last_error", LYN_JOB_FAILED);
                 continue;
             }
             if (!late && (strcmp(st, "pending") != 0 || lyn_obj_get_int(j, "available_at", 0) > now)) continue;
@@ -315,7 +321,8 @@ bool lyn_queue_complete(LynQueue *q, int64_t job_id, const char *lease, const Ly
     return ok;
 }
 
-/* Tries again after 10, 20, 40 ... seconds; after the last attempt the job is "dead" and stays for a look */
+/* Tries again after 10, 20, 40 ... seconds; after the last attempt the job is "dead" and stays for a look. error: for the
+ * pages; what: the reason, for Studio */
 bool lyn_queue_fail(LynQueue *q, int64_t job_id, const char *lease, const char *error, const char *what) {
     if (!q) return false;
     const char *why = error && *error ? error : "failed";
@@ -367,6 +374,7 @@ LynVal *lyn_queue_get_job(LynQueue *q, int64_t job_id, const char *requester_id,
     lyn_obj_del(j, "lease"); /* the worker's, nobody else's */
     lyn_obj_del(j, "failure"); /* Studio's */
     normalize_job_row(j);
+    lyn_obj_del(j, "unreadable");
     return j;
 }
 
@@ -403,6 +411,7 @@ LynVal *lyn_queue_list(LynQueue *q, int limit) {
         lyn_obj_del(row, "lease");
         lyn_obj_del(row, "failure");
         normalize_job_row(row);
+        lyn_obj_del(row, "unreadable");
     }
     return out;
 }
