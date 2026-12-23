@@ -241,6 +241,20 @@ try {
     await ask(s, '/_lyn/rpc', { method: 'POST', body, headers: { 'Content-Type': type, 'X-Lyn-Rpc': '1' } });
   const seen = await get('profiler');
   same([seen.json.entries.length > 1, seen.text.includes(SECRET), seen.json.entries.some(e => e.uri.includes('q=tea'))], [true, false, true], 'in addresses, headers, arguments and bodies, whole or not');
+  /* An address inside an address, however often it is encoded, also in headers and in what a form sends */
+  await post('profiler/clear');
+  const NEXT = ['/reset?token=nest-nest-1', '%2Freset%3Ftoken%3Dnest-nest-2', '%252Freset%253Fa%253D1%2526token%253Dnest-nest-3', '%2Freset%3Fa%3D1%26api_key%3Dnest-nest-4'];
+  for (const n of NEXT) await ask(s, `/?next=${n}&b=2`, { headers: { 'X-Forwarded-Uri': `/?next=${n}`, 'X-Came-From': `/login?next=${n}`, Referer: `http://localhost/login?next=${n}` } });
+  await ask(s, '/_lyn/rpc', { method: 'POST', body: `next=${encodeURIComponent('/reset?token=nest-nest-5')}&note=kept-note`, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Lyn-Rpc': '1' } });
+  await ask(s, '/?next=%2Fteas%3Fpage%3D2&q=100%25', { headers: { 'X-Came-From': '/login?next=%2Fteas%3Fpage%3D3' } });
+  const nested = await get('profiler');
+  same([nested.json.entries.length, nested.text.match(/nest-nest-\d/g), ['page%3D2', 'page%3D3', '100%25', 'b=2', 'kept-note'].filter(t => !nested.text.includes(t))], [6, null, []], 'an address inside an address keeps its secret to itself, and the rest is shown');
+  /* Thousands of secrets in one request: nobody waits for them to be looked for */
+  await post('profiler/clear');
+  const secrets = Array.from({ length: 5000 }, (_, i) => `{"password":"many-many-${i}"}`), t2 = Date.now();
+  await ask(s, '/_lyn/rpc', { method: 'POST', body: `{"fn":"a","args":[${secrets}],"text":"${'many words '.repeat(28000)}"}`, headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' } });
+  const took = Date.now() - t2, lots = await get('profiler');
+  same([took < 1500, lots.json.entries.length, /many-many-/.test(lots.text)], [true, 1, false], `5,000 secrets in ${took} ms`);
   /* In a path too, where the route calls it one: also as somebody else writes it, short, in Referer and in Location */
   await post('profiler/clear');
   const echo = [];

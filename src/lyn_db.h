@@ -24,7 +24,7 @@ typedef struct {
     const void     *mask_with;
     bool            quiet;         /* no log line for a failing statement (tests that mean it to fail) */
     char            last_err[512];
-    size_t          query_count; /* all that were logged; query_log keeps the last ones */
+    size_t          query_count; /* all that were logged; query_log keeps the last ones. Both under mu: other threads add to them */
 } LynDb;
 
 LynDb  *lyn_db_open(const char *path);
@@ -41,7 +41,14 @@ int64_t lyn_db_changes(LynDb *db);
 bool    lyn_db_end_request(LynDb *db);
 bool    lyn_db_is_secret_column(const char *name);
 /* INSERT INTO accounts VALUES (?, ?): it names no column, and one of the table's is a secret. Not in the query log. */
+size_t  lyn_db_logged(LynDb *db);
+/* The first `most` of the statements that were logged after `from`, how many there were in all, and the time of all */
+LynVal *lyn_db_log_since(LynDb *db, size_t from, size_t most, size_t *made, double *ms);
 bool    lyn_db_fills_a_secret(LynDb *db, const char *sql);
+bool    lyn_db_names_a_secret(const char *sql); /* a column or table whose values the profiler doesn't show */
+/* SELECT 1 WHERE (SELECT * FROM accounts) = ?: it doesn't name the column either, and its values may be the secret's. Not in
+ * the query log. SELECT * FROM accounts WHERE id = ? says what its value is for. */
+bool    lyn_db_reads_a_secret(LynDb *db, const char *sql);
 void    lyn_db_drop_secrets(LynVal *row_or_rows);
 bool    lyn_db_begin(LynDb *db);
 bool    lyn_db_commit(LynDb *db);

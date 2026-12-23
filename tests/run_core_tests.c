@@ -57,6 +57,14 @@ static bool masks(const LynEnv *env, const char *text, const char *want) {
     return same;
 }
 
+static bool url_is(const char *url, const char *want) {
+    char *got = lyn_mask_url(url);
+    bool same = strcmp(got, want) == 0;
+    if (!same) fprintf(stderr, "  \"%s\"\n  is \"%s\"\n", url, got);
+    free(got);
+    return same;
+}
+
 /* The first minute that matches, looked for one by one */
 static int64_t next_by_minute(const char *expr, int64_t now, int days) {
     for (int64_t m = (now / 60 + 1) * 60; m < now + days * (int64_t)86400; m += 60) {
@@ -345,7 +353,27 @@ int main(void) {
         if (lyn_db_fills_a_secret(db, FILLS[i].sql) != FILLS[i].secret) fprintf(stderr, "%s\n", FILLS[i].sql);
         CHECK(lyn_db_fills_a_secret(db, FILLS[i].sql) == FILLS[i].secret, "A statement that fills a secret");
     }
-    CHECK(db->query_count == asked && !lyn_db_fills_a_secret(NULL, FILLS[0].sql), "Asking about it is no query of the app");
+    CHECK(lyn_db_exec_script(db, "CREATE TABLE one (secret TEXT); CREATE TABLE pairs (a TEXT, b TEXT); CREATE VIEW renamed AS SELECT secret AS a FROM one; CREATE VIEW starred (k) AS SELECT * FROM one; CREATE VIEW again AS SELECT k AS z FROM starred; CREATE VIEW fine AS SELECT a, COUNT(*) AS n FROM pairs GROUP BY a; CREATE TEMP VIEW for_now (q) AS SELECT * FROM vault"), "tables");
+    static const struct { const char *sql; bool secret; } READS[] = {
+        {"SELECT 1 WHERE (SELECT * FROM one) = ?", true}, {"SELECT 1 WHERE ? IN (SELECT o.* FROM one o)", true}, {"SELECT 1 WHERE ? IN one", true}, {"SELECT 1 WHERE ? in\n\"one\"", true}, {"SELECT 1 WHERE ? IN /* all */ one", true},
+        {"INSERT INTO pairs (a, b) SELECT o.*, ? FROM one o", true}, {"SELECT * FROM one UNION SELECT ?", true}, {"WITH t (k) AS (SELECT * FROM one) SELECT 1 FROM t WHERE k = ?", true}, {"SELECT 1 WHERE (SELECT * /* x */ FROM \"my \"\"vault\") = ?", true}, {"SELECT 'it''s' WHERE (SELECT -- all of it\n * FROM [one]) = ?", true},
+        {"SELECT a FROM renamed WHERE a = ?", true}, {"SELECT k FROM starred WHERE k = ?", true}, {"SELECT z FROM Again WHERE z = ?", true}, {"SELECT q FROM for_now WHERE q = ?", true},
+        {"SELECT * FROM vault WHERE id = ?", false}, {"SELECT v.*, 1 FROM vault v WHERE v.id = ?", false}, {"SELECT COUNT(*) FROM vault WHERE (id * ?) > 2", false}, {"SELECT 1 WHERE (SELECT COUNT( * ) FROM one) = ?", false}, {"SELECT 1 FROM vault WHERE id IN (?, ?)", false}, {"SELECT 1 WHERE ? IN pairs", false}, {"SELECT 1 WHERE (SELECT * FROM pairs) = ?", false},
+        {"SELECT a FROM fine WHERE a = ?", false}, {"SELECT ' (SELECT * FROM one) ' = ?", false}, {"SELECT ? -- (SELECT * FROM one)", false}, {"SELECT ? /* (SELECT * FROM one) */", false}, {"SELECT ? /* never closed (SELECT * FROM one)", false}, {"INSERT INTO pairs SELECT * FROM pairs WHERE a = ?", false}, {"", false}};
+    for (size_t i = 0; i < sizeof READS / sizeof *READS; i++) {
+        bool got = lyn_db_reads_a_secret(db, READS[i].sql);
+        if (got != READS[i].secret) fprintf(stderr, "%s\n", READS[i].sql);
+        CHECK(got == READS[i].secret, "A statement that reads a secret without naming it");
+    }
+    {   /* names without end: hidden, and in no time */
+        LynBuf many;
+        lynbuf_init(&many);
+        lynbuf_puts(&many, "SELECT a");
+        for (int i = 0; i < 50000; i++) lynbuf_puts(&many, ", a");
+        CHECK(lyn_db_reads_a_secret(db, many.data), "More names than anybody writes");
+        lynbuf_free(&many);
+    }
+    CHECK(db->query_count == asked && !lyn_db_fills_a_secret(NULL, FILLS[0].sql) && !lyn_db_reads_a_secret(NULL, READS[0].sql), "Asking about it is no query of the app");
 
     /* 10. A job's payload is JSON in a table: every byte of a text comes back */
     char bytes[256];
@@ -435,6 +463,17 @@ int main(void) {
         };
         for (size_t i = 0; i < sizeof(T) / sizeof(*T); i++) CHECK(masks(&env, T[i][0], T[i][1]), "What is masked");
         CHECK(masks(NULL, "a+b/c d", "a+b/c d") && masks(&env, NULL, ""), "Without an app, and without a text");
+        static const char *const QUOTED[][2] = {
+            {"dsn=\":secretpw@host\"", "dsn=\"" M "@host\""}, {"dsn=':secretpw@host'", "dsn='" M "@host'"}, {"\":secretpw@host\"", "\"" M "@host\""}, {"{\"dsn\":\":secretpw@host\"}", "{\"dsn\":\"" M "@host\"}"},
+            {"{\"id\":7,\"to\":\"ann@x.example\"}", "{\"id\":7,\"to\":\"ann@x.example\"}"}, {"{\\\"id\\\":7,\\\"to\\\":\\\"ann@x.example\\\"}", "{\\\"id\\\":7,\\\"to\\\":\\\"ann@x.example\\\"}"},
+            {"GET /login?next=%2Freset%3Ftoken%3Dabc failed", "GET /login?next=" M " failed"}};
+        for (size_t i = 0; i < sizeof(QUOTED) / sizeof(*QUOTED); i++) CHECK(masks(NULL, QUOTED[i][0], QUOTED[i][1]), "A quote before the colon, and an address in a message");
+        static const char *const URLS[][2] = {
+            {"/a?page=1#token=x", "/a?page=1#token=x"}, {"/a?api_key=1&x=1&reset%5Ftoken=2", "/a?api_key=" M "&x=1&reset%5Ftoken=" M}, {"/a?token=&b", "/a?token=&b"}, {"/a?X-Api-Key=1;b=2", "/a?X-Api-Key=" M ";b=2"}, {"", ""}, {"?", "?"}, {"?=x&token", "?=x&token"},
+            {"/login?next=/x?token=abc&b=2", "/login?next=" M "&b=2"}, {"/login?next=%2Fx%3Ftoken%3Dabc&b=2", "/login?next=" M "&b=2"}, {"/login?next=%252Fx%253Fa%253D1%2526token%253Dabc&b=2", "/login?next=" M "&b=2"}, {"/login?next=/x?a=1%26token=abc&b=2", "/login?next=" M "&b=2"},
+            {"/login?next=/x?page=2&b=2", "/login?next=/x?page=2&b=2"}, {"/login?next=%2Fx%3Fpage%3D2&b=2", "/login?next=%2Fx%3Fpage%3D2&b=2"}, {"/login?next=100%25&b=2", "/login?next=100%25&b=2"}, {"/login?next=a%&b=2", "/login?next=a%&b=2"}, {"/login?next=%2Ftoken%3Dabc&b=2", "/login?next=%2Ftoken%3Dabc&b=2"}, {"/login?next=/x?token=&b=2", "/login?next=/x?token=&b=2"},
+            {"/login?next=%2525252541", "/login?next=" M}};
+        for (size_t i = 0; i < sizeof(URLS) / sizeof(*URLS); i++) CHECK(url_is(URLS[i][0], URLS[i][1]), "An address without its secrets");
         /* Long words take no time */
         static const char *const ODD[][2] = {{"a:", ""}, {"a-", "@"}, {"\":\"", "@"}, {"@", ""}, {"://", "@"}};
         clock_t t0 = clock();

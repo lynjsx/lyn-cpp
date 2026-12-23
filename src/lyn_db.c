@@ -198,6 +198,31 @@ static void record_query(LynDb *db, const char *sql, const LynVal *params, int64
     db->query_count++;
 }
 
+size_t lyn_db_logged(LynDb *db) {
+    if (!db) return 0;
+    pthread_mutex_lock(&db->mu);
+    size_t n = db->query_count;
+    pthread_mutex_unlock(&db->mu);
+    return n;
+}
+
+LynVal *lyn_db_log_since(LynDb *db, size_t from, size_t most, size_t *made, double *ms) {
+    LynVal *out = lyn_arr();
+    *made = 0;
+    *ms = 0;
+    if (!db) return out;
+    pthread_mutex_lock(&db->mu);
+    *made = db->log_queries ? db->query_count - from : 0;
+    size_t len = lyn_arr_len(db->query_log), first = *made < len ? len - *made : 0;
+    for (size_t i = first; *made && i < len; i++) {
+        const LynVal *q = lyn_arr_get(db->query_log, i);
+        *ms += lyn_obj_get_double(q, "ms", 0.0);
+        if (i < first + most) lyn_arr_push(out, lyn_clone(q));
+    }
+    pthread_mutex_unlock(&db->mu);
+    return out;
+}
+
 /* A failed statement is always in the server's log; the visitor never sees its text */
 static void db_failed(LynDb *db, const char *msg, const char *sql) {
     snprintf(db->last_err, sizeof(db->last_err), "%s", msg);
@@ -442,6 +467,128 @@ bool lyn_db_fills_a_secret(LynDb *db, const char *sql) {
         if (secret) return true;
     }
     return false;
+}
+
+bool lyn_db_names_a_secret(const char *sql) {
+    for (const char *p = sql; *p;) {
+        size_t n = 0;
+        while (is_ident_char(p[n])) n++;
+        if (n) {
+            char word[96];
+            snprintf(word, sizeof(word), "%.*s", (int)(n < 95 ? n : 95), p);
+            if (lyn_db_is_secret_column(word) || lyn_strcasecmp(word, "lyn_sessions") == 0) return true;
+        }
+        p += n ? n : 1;
+    }
+    return false;
+}
+
+/* The next name in a statement, with or without quotes; not in 'texts' and comments. false: there is no more */
+static bool next_name(const char **at, LynBuf *name) {
+    const char *s = *at;
+    lynbuf_clear(name);
+    for (; *s; s++) {
+        if (*s == '\'') { while (*++s && *s != '\'') {} if (!*s) break; continue; }
+        if (*s == '-' && s[1] == '-') { while (*s && *s != '\n') s++; if (!*s) break; continue; }
+        if (*s == '/' && s[1] == '*') { const char *e = strstr(s + 2, "*/"); if (!e) break; s = e + 1; continue; }
+        char end = *s == '"' || *s == '`' ? *s : *s == '[' ? ']' : '\0';
+        if (end) {
+            for (s++; *s && (*s != end || (end != ']' && s[1] == end)); s++) { if (*s == end) s++; lynbuf_putc(name, *s); }
+            *at = *s ? s + 1 : s;
+            return true;
+        }
+        if (is_ident_char(*s) || (unsigned char)*s >= 0x80) {
+            while (is_ident_char(*s) || (unsigned char)*s >= 0x80) lynbuf_putc(name, *s++);
+            *at = s;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Is there a place that takes all columns of a table, and nothing says which one a value is for: a * in brackets (not
+ * COUNT(*)), in INSERT ... SELECT * and in UNION, or x IN accounts? */
+static bool takes_all_columns(const char *sql) {
+    int deep = 0;
+    bool star = false, other = false; /* a * outside of brackets; what makes that one count */
+    LynBuf name;
+    lynbuf_init(&name);
+    for (const char *p = sql; *p;) {
+        if (*p == '(') { deep++; p++; continue; }
+        if (*p == ')') { deep--; p++; continue; }
+        if (*p == '*') {
+            const char *a = p, *b = p + 1;
+            while (a > sql && isspace((unsigned char)a[-1])) a--;
+            while (isspace((unsigned char)*b)) b++;
+            /* a list of columns, and no product */
+            bool list = a > sql && (a[-1] == '.' || a[-1] == ',' || a[-1] == '/' || isalpha((unsigned char)a[-1])) && (!*b || strchr(",);/", *b) || lyn_strncasecmp(b, "FROM", 4) == 0);
+            if (list && deep) { lynbuf_free(&name); return true; }
+            star = star || list;
+            p++;
+            continue;
+        }
+        const char *next = p;
+        if (*p != '\'' && *p != '"' && *p != '`' && *p != '[' && !(*p == '-' && p[1] == '-') && !(*p == '/' && p[1] == '*') && !is_ident_char(*p) && (unsigned char)*p < 0x80) { p++; continue; }
+        if (!next_name(&next, &name)) break;
+        /* (a text or a comment was skipped: what stands behind it is read next, and not only its name) */
+        if (*p == '\'' || (*p == '-' && p[1] == '-') || (*p == '/' && p[1] == '*')) {
+            if (*p == '\'') { while (*++p && *p != '\'') {} if (*p) p++; }
+            else if (*p == '-') while (*p && *p != '\n') p++;
+            else { p = strstr(p + 2, "*/"); if (!p) break; p += 2; }
+            continue;
+        }
+        static const char *const MORE[] = {"INSERT", "REPLACE", "UNION", "INTERSECT", "EXCEPT", "WITH", NULL};
+        for (int i = 0; MORE[i]; i++) other = other || (is_ident_char(*p) && lyn_strcasecmp(name.data, MORE[i]) == 0);
+        if (is_ident_char(*p) && lyn_strcasecmp(name.data, "IN") == 0) {
+            while (isspace((unsigned char)*next)) next++;
+            if (*next && *next != '(') { lynbuf_free(&name); return true; }
+        }
+        p = next;
+    }
+    lynbuf_free(&name);
+    return star && other;
+}
+
+static bool reads_a_secret(LynDb *db, const char *sql, bool all, int deep) {
+    all = all || takes_all_columns(sql);
+    LynBuf name;
+    lynbuf_init(&name);
+    bool yes = false;
+    int names = 0;
+    for (const char *p = sql; !yes && next_name(&p, &name);) {
+        if (!name.len) continue;
+        if (++names > 2000 || deep > 5) { yes = true; break; } /* no statement that somebody wrote */
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2((sqlite3 *)db->sqlite_handle, "SELECT type, sql FROM (SELECT * FROM sqlite_master UNION ALL SELECT * FROM sqlite_temp_master) WHERE type IN ('table', 'view') AND name = ? COLLATE NOCASE", -1, &st, NULL) != SQLITE_OK) { yes = true; break; }
+        sqlite3_bind_text(st, 1, name.data, -1, SQLITE_TRANSIENT);
+        char *view = NULL;
+        bool table = false;
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const char *type = (const char *)sqlite3_column_text(st, 0), *text = (const char *)sqlite3_column_text(st, 1);
+            if (type && *type == 'v') view = lyn_strdup(text ? text : ""); else table = true;
+        }
+        sqlite3_finalize(st);
+        if (table) yes = all && has_secret_column(db, name.data);
+        else if (view) { /* it may give the secret another name, also with CREATE VIEW v (a, b) AS SELECT * */
+            const char *as = view, *q = view;
+            LynBuf w;
+            lynbuf_init(&w);
+            while (next_name(&q, &w)) if (lyn_strcasecmp(w.data, "AS") == 0) { as = q; break; } /* not its own name: that is a view again */
+            lynbuf_free(&w);
+            yes = lyn_db_names_a_secret(view) || reads_a_secret(db, as, all || strchr(as, '*') != NULL, deep + 1);
+        }
+        free(view);
+    }
+    lynbuf_free(&name);
+    return yes;
+}
+
+bool lyn_db_reads_a_secret(LynDb *db, const char *sql) {
+    if (!db || !db->sqlite_handle) return false;
+    pthread_mutex_lock(&db->mu);
+    bool yes = reads_a_secret(db, sql, false, 0);
+    pthread_mutex_unlock(&db->mu);
+    return yes;
 }
 
 char *lyn_db_name(const char *name) {
