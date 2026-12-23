@@ -756,6 +756,7 @@ static char *jparse_string_raw(JsonParser *p, size_t *out_len) {
                             cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
                         }
                     }
+                    if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xFFFD; /* half of a pair is no character, and no UTF-8 */
                     append_utf8(&b, cp);
                     break;
                 }

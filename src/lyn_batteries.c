@@ -70,6 +70,7 @@ char *lyn_csv_from_rows(const LynVal *rows) {
 
 static bool is_valid_email(const char *s) {
     if (!s || !*s) return false;
+    for (const char *p = s; *p; p++) if ((unsigned char)*p <= ' ' || *p == 0x7f || strchr("<>,;\"", *p)) return false; /* one address, nothing else */
     const char *at = strchr(s, '@');
     if (!at || at == s || strchr(at + 1, '@')) return false;
     const char *dot = strchr(at + 1, '.');
@@ -268,6 +269,25 @@ static bool ip_in_csv(const char *ip, const char *csv) {
     return match;
 }
 
+void lyn_visitor_key(const char *ip, char out[64]) {
+    char host[64];
+    struct in_addr a4;
+    struct in6_addr a6;
+    static const unsigned char MAPPED[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    const char *from = ip && *ip == '[' ? ip + 1 : ip ? ip : "", *colon = strchr(from, ':');
+    size_t n = from != ip && *from ? strcspn(from, "]") : colon && !strchr(colon + 1, ':') ? (size_t)(colon - from) : strlen(from);
+    snprintf(host, sizeof(host), "%.*s", (int)(n < sizeof(host) ? n : sizeof(host) - 1), from);
+    host[strcspn(host, "%")] = '\0'; /* fe80::1%en0 */
+    if (inet_pton(AF_INET, host, &a4) == 1) snprintf(out, 64, "%s", host);
+    else if (inet_pton(AF_INET6, host, &a6) != 1) snprintf(out, 64, "%.63s", ip && *ip ? ip : "?");
+    else if (memcmp(a6.s6_addr, MAPPED, 12) == 0) snprintf(out, 64, "%d.%d.%d.%d", a6.s6_addr[12], a6.s6_addr[13], a6.s6_addr[14], a6.s6_addr[15]);
+    else {
+        memset(a6.s6_addr + 8, 0, 8);
+        inet_ntop(AF_INET6, &a6, host, sizeof(host));
+        snprintf(out, 64, "%.58s/64", host);
+    }
+}
+
 char *lyn_resolve_client_ip(const char *remote_addr, const char *xff_hdr, const char *trusted_proxies_csv) {
     const char *rem = remote_addr ? remote_addr : "";
     if (!*rem) return lyn_strdup(""); /* nobody knows who it is: not this computer, and no proxy that somebody trusts */
@@ -275,27 +295,19 @@ char *lyn_resolve_client_ip(const char *remote_addr, const char *xff_hdr, const 
     if (!xff_hdr || !*xff_hdr || !ip_in_csv(rem, trusted_proxies_csv)) {
         return lyn_strdup(rem);
     }
-    /* Right-to-left scan: pick rightmost IP not in trusted proxies */
-    char *cp = lyn_strdup(xff_hdr);
-    char *parts[64];
-    int n = 0;
-    char *tok = cp;
-    while (tok && n < 64) {
-        char *cm = strchr(tok, ',');
-        if (cm) *cm = '\0';
-        parts[n++] = lyn_trim_alloc(tok);
-        tok = cm ? cm + 1 : NULL;
-    }
-    free(cp);
+    /* From the right: each proxy adds the address it saw at the end, and what stands before that anybody can write. The last
+     * one that is no proxy of ours is the visitor; when all of them are, the first. */
     char *chosen = NULL;
-    for (int i = n - 1; i >= 0; i--) {
-        if (parts[i][0] && !ip_in_csv(parts[i], trusted_proxies_csv)) {
-            chosen = lyn_strdup(parts[i]);
-            break;
-        }
+    for (const char *end = xff_hdr + strlen(xff_hdr); end;) {
+        const char *from = end;
+        while (from > xff_hdr && from[-1] != ',') from--;
+        char *raw = lyn_strndup(from, (size_t)(end - from)), *one = lyn_trim_alloc(raw);
+        free(raw);
+        end = from > xff_hdr ? from - 1 : NULL;
+        bool visitor = *one && !ip_in_csv(one, trusted_proxies_csv);
+        if (visitor || (!end && *one)) chosen = one; else free(one);
+        if (visitor) break;
     }
-    if (!chosen && n > 0 && parts[0][0]) chosen = lyn_strdup(parts[0]);
-    for (int i = 0; i < n; i++) free(parts[i]);
     return chosen ? chosen : lyn_strdup(rem);
 }
 
@@ -737,7 +749,7 @@ bool lyn_disk_resolve_safe(const LynDisk *d, const char *rel_path, char *out_abs
     if (lyn_path_has_dotfile(rel_path, strlen(rel_path))) return false;
 
     char candidate[PATH_MAX];
-    snprintf(candidate, sizeof(candidate), "%s/%s", d->root_dir, rel_path);
+    if ((size_t)snprintf(candidate, sizeof(candidate), "%s/%s", d->root_dir, rel_path) >= sizeof(candidate)) return false; /* not a shorter one */
 
     /* H-10: Check realpath of existing target OR its parent directory to block symlink escapes */
     char resolved[PATH_MAX];
@@ -864,13 +876,19 @@ bool lyn_mime_is_safe_upload(const char *mime) {
     return true;
 }
 
+/* All of the path and the time are signed, however long they are */
+static void sign_path(const LynDisk *d, const char *rel_path, int64_t until, char sig[65]) {
+    LynBuf m;
+    lynbuf_init(&m);
+    lynbuf_appendf(&m, "%s:%lld", rel_path, (long long)until);
+    lyn_hmac_sha256_hex((const uint8_t *)d->signing_secret, strlen(d->signing_secret), (const uint8_t *)m.data, m.len, sig);
+    lynbuf_free(&m);
+}
+
 char *lyn_disk_signed_url(const LynDisk *d, const char *rel_path, int ttl_sec) {
     int64_t exp = (int64_t)time(NULL) + (ttl_sec > 0 ? ttl_sec : 300);
-    char msg[1024];
-    snprintf(msg, sizeof(msg), "%s:%lld", rel_path, (long long)exp);
     char sig[65];
-    lyn_hmac_sha256_hex((const uint8_t *)d->signing_secret, strlen(d->signing_secret),
-                        (const uint8_t *)msg, strlen(msg), sig);
+    sign_path(d, rel_path, exp, sig);
     char *enc = lyn_url_encode(rel_path, strlen(rel_path));
     LynBuf b; lynbuf_init(&b);
     lynbuf_appendf(&b, "/_lyn/storage?path=%s&exp=%lld&sig=%s", enc, (long long)exp, sig);
@@ -880,11 +898,8 @@ char *lyn_disk_signed_url(const LynDisk *d, const char *rel_path, int ttl_sec) {
 
 bool lyn_disk_verify_signed_url(const LynDisk *d, const char *rel_path, int64_t exp_ts, const char *sig) {
     if (!d || !rel_path || !sig || (int64_t)time(NULL) > exp_ts) return false;
-    char msg[1024];
-    snprintf(msg, sizeof(msg), "%s:%lld", rel_path, (long long)exp_ts);
     char expected[65];
-    lyn_hmac_sha256_hex((const uint8_t *)d->signing_secret, strlen(d->signing_secret),
-                        (const uint8_t *)msg, strlen(msg), expected);
+    sign_path(d, rel_path, exp_ts, expected);
     return lyn_ct_equal(expected, 64, sig, strlen(sig));
 }
 
@@ -997,10 +1012,9 @@ char *lyn_smtp_format_message(const char *from, const char *to, const char *subj
     bool at_sol = true;
     while (*p) {
         if (at_sol && *p == '.') lynbuf_putc(&b, '.');
-        if (*p == '\r' && p[1] == '\n') {
-            lynbuf_puts(&b, "\r\n"); p += 2; at_sol = true;
-        } else if (*p == '\n') {
-            lynbuf_puts(&b, "\r\n"); p++; at_sol = true;
+        if (*p == '\r' || *p == '\n') { /* (a CR alone too: some mail servers take it for the end of a line) */
+            p += *p == '\r' && p[1] == '\n' ? 2 : 1;
+            lynbuf_puts(&b, "\r\n"); at_sol = true;
         } else {
             lynbuf_putc(&b, *p++); at_sol = false;
         }
@@ -1011,10 +1025,18 @@ char *lyn_smtp_format_message(const char *from, const char *to, const char *subj
 
 /* "Ann <ann@example.com>" -> "ann@example.com"; "" when it can't stand in an SMTP command */
 static void mail_address(const char *s, char *out, size_t cap) {
-    const char *lt = strchr(s, '<'), *from = lt ? lt + 1 : s, *end = lt ? strchr(from, '>') : s + strlen(s);
+    const char *from = s, *end;
+    bool quoted = false, name = false;
     out[0] = '\0';
+    for (const char *p = s; *p && !name; p++) { /* (a < in the quoted name begins no address) */
+        if (quoted && *p == '\\' && p[1]) p++;
+        else if (*p == '"') quoted = !quoted;
+        else if (*p == '<' && !quoted) { from = p + 1; name = true; }
+    }
+    end = name ? strchr(from, '>') : s + strlen(s);
     if (!end || end == from || (size_t)(end - from) >= cap) return;
-    for (const char *p = from; p < end; p++) if ((unsigned char)*p <= ' ' || *p == '<' || *p == '>') return;
+    for (const char *p = from; p < end; p++) if ((unsigned char)*p <= ' ' || strchr("<>\"", *p)) return;
+    if (name && end[1 + strspn(end + 1, " \t")]) return; /* more than one address */
     memcpy(out, from, (size_t)(end - from));
     out[end - from] = '\0';
     if (!strchr(out, '@')) out[0] = '\0';

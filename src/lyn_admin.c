@@ -378,7 +378,8 @@ static LynVal *find_account(LynApp *app, const char *table, const char *identity
 
 static void api_login(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     if (!lyn_admin_method(rc, resp, "POST")) return;
-    const char *ip = lyn_obj_get_str(rc->req, "ip", "?");
+    char ip[64];
+    lyn_visitor_key(lyn_obj_get_str(rc->req, "ip", ""), ip);
     char bucket[200], account[120], known[320], hex[65];
     int retry = 0;
     snprintf(bucket, sizeof(bucket), "admin-login|%s", ip);

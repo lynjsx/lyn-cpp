@@ -375,8 +375,10 @@ static void clean_file_name(char *name) {
     if (!*name) return;
     char *from = name, *to = name;
     for (char *p = name; *p; p++) if (*p == '/' || *p == '\\') from = p + 1;
-    while (*from == '.' || *from == ' ') from++;
-    for (; *from; from++) if ((unsigned char)*from >= 0x20 && *from != 0x7f && !strchr("\"<>|:*?", *from)) *to++ = *from;
+    for (; *from; from++) {
+        if ((unsigned char)*from < 0x20 || *from == 0x7f || strchr("\"<>|:*?", *from)) continue;
+        if (to > name || (*from != '.' && *from != ' ')) *to++ = *from; /* (the first that stays: "<.htaccess" is .htaccess too) */
+    }
     *to = '\0';
     if (!*name) memcpy(name, "file", 5);
 }

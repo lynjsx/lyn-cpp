@@ -279,6 +279,9 @@ try {
   for (let i = 1; i <= 24; i++) codes.push((await from(`10.9.0.${i}`, `guess ${i}`)).status);
   same([codes[0], codes.slice(-3)], [401, [429, 429, 429]], `24 addresses, one guess each: ${codes}`);
   same([(await from('10.9.1.1', 'the right one')).status, (await from('10.1.0.1', 'the right one')).status], [429, 200], 'someone new has to wait, the owner still gets in from where they were before');
+  const v6 = [];
+  for (let i = 1; i <= 12; i++) v6.push((await ask(s, '/_lyn/admin/api/login', { method: 'POST', headers: { 'X-Lyn-Admin': '1', 'Content-Type': 'application/json', 'X-Forwarded-For': `2001:db8:1:2::${i}` }, body: JSON.stringify({ email: `nobody${i}@example.com`, password: 'x' }) })).status);
+  same([v6[0], v6[9], v6[10], v6[11]], [401, 401, 429, 429], `one visitor with twelve of his IPv6 addresses: ${v6}`);
 } finally { await s.stop(); }
 
 // ---------------------------------------------------------------------------------------------------------------------

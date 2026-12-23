@@ -68,7 +68,7 @@ location / {
 ```
 
 `TRUSTED_PROXIES` has the address of that server. Without it every visitor seems to come from there, and `@RateLimit`
-counts them together.
+counts them together. An IPv6 visitor is counted by the first half of the address: a customer of a provider has all of the other.
 
 ## 5. A new version
 

@@ -249,8 +249,10 @@ int lyn_guard(LynReqCtx *rc, const LynVal *anns, const char *what, char *err, si
         const LynVal *a = ann_args(anns, "RateLimit");
         int max = (int)lyn_as_int(lyn_arr_get(a, 0), 0);
         int win = (int)lyn_as_int(lyn_arr_get(a, 1), 60);
+        char who[64];
         LynBuf b; lynbuf_init(&b);
-        lynbuf_appendf(&b, "%s|%s", what ? what : "", lyn_obj_get_str(rc->req, "ip", "?"));
+        lyn_visitor_key(lyn_obj_get_str(rc->req, "ip", ""), who);
+        lynbuf_appendf(&b, "%s|%s", what ? what : "", who);
         int retry = 0;
         bool ok = max > 0 && win > 0 && lyn_rl_allow(&rc->app->rl, b.data, max, win, &retry);
         lynbuf_free(&b);

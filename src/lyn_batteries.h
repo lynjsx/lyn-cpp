@@ -38,6 +38,8 @@ bool  lyn_rl_allow(LynRateLimiter *rl, const char *key, int max_hits, int window
 int   lyn_rl_hits(LynRateLimiter *rl, const char *key, int window_sec);
 void  lyn_rl_clear(LynRateLimiter *rl, const char *key);
 char *lyn_resolve_client_ip(const char *remote_addr, const char *xff_hdr, const char *trusted_proxies_csv);
+/* What limits count a visitor by: the address without a port, of an IPv6 one its first 64 bits, as a customer has all the rest */
+void  lyn_visitor_key(const char *ip, char out[64]);
 
 /* ---------------- Cache (Memory / File / Redis RESP2) ---------------- */
 typedef enum { LYN_CACHE_MEM = 0, LYN_CACHE_FILE, LYN_CACHE_REDIS } LynCacheKind;
