@@ -62,7 +62,7 @@ lyn::Json api_keep(const lyn::Request& r) {
     return lyn::Json::object();
 }
 // @Endpoint("POST", "/api/fail")
-lyn::Json api_fail() { lyn::Db::query("SELECT name FROM users WHERE password_hash = ?", {"hush-hush"}); throw lyn::RpcError("It broke", 500); }
+lyn::Json api_fail(const lyn::Request& r) { for (int i = r.query("many") == "yes" ? 60 : 0; i > 0; i--) lyn::Db::query("SELECT 1"); lyn::Db::query("SELECT name FROM users WHERE password_hash = ?", {"hush-hush"}); throw lyn::RpcError("It broke", 500); }
 // @Job("letter")
 std::string letter(const lyn::Json& payload, const lyn::Job& job) { job.progress(40, "Writing"); return payload.str("to"); }
 // @Job("broken")
@@ -287,7 +287,10 @@ const failed = prof.entries[2];
 shape(failed.queries, [{ sql: 'string', bindings: 'object', rows: 'any', durationMs: 'number' }], 'queries');
 same([failed.queryCount, failed.queries[0].sql.startsWith('SELECT name FROM users'), typeof failed.error], [1, true, 'string'], 'its query and what went wrong');
 check(!JSON.stringify(prof).includes('hush-hush'), 'no secret of a request, a header or a query', JSON.stringify(failed));
-same([(await get('overview')).json.recentErrors, (await post('profiler/clear')).json, (await get('profiler')).json.entries], [1, { ok: true }, []], 'cleared');
+await ask(s, '/api/fail?many=yes', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });
+const long = (await get('profiler')).json.entries[0];
+same([long.queryCount, long.queries.length], [61, 50], 'of many queries the first 50 are kept, and all counted');
+same([(await get('overview')).json.recentErrors, (await post('profiler/clear')).json, (await get('profiler')).json.entries], [2, { ok: true }, []], 'cleared');
 
 /* ---------------- the kit and the generator ---------------- */
 const cat = (await get('ui/catalog')).json;
@@ -318,7 +321,7 @@ check(r.status === 200 && JSON.stringify(r.json).includes('Mug'), 'it adds one',
 r = await rpc(s, 'app.pages.teas_delete', ['1', 1]);
 check(r.status === 200 && !JSON.stringify(r.json).includes('Assam'), 'and deletes one', r.text);
 same((await post('ui/crud', { model: 'teas' })).status, 409, 'not twice');
-const made = (await post('ui/crud', { model: 'OrderItem', fields: 'title:string, count:int, class:string, paid:bool', virtual: true, auth: true })).json;
+const made = (await post('ui/crud', { model: 'OrderItem', fields: 'title:string, count:int, class:string, paid:bool, requires:string', virtual: true, auth: true })).json;
 same([made.ok, made.path, made.component, made.table, made.route], [true, 'ui/pages/OrderItems.lyncpp', 'OrderItems', 'order_items', '/order-items'], 'a page for a table that isn\'t there yet');
 check(/^database\/migrations\/.*_create_order_items\.sql$/.test(made.migration) && fs.existsSync(path.join(dir, made.migration)), 'with a migration', made);
 check(await settle('/teas'), 'the app goes on');
@@ -326,9 +329,9 @@ for (let i = 0; i < 100 && (await ask(s, '/order-items').catch(() => ({ status: 
 same([(await post('migrations/run')).json.applied.length, (await ask(s, '/order-items')).status], [2, 401], 'for who is signed in');
 const ben = await post('impersonation/start', { id: 2 });
 same((await ask(s, '/order-items', { headers: { Cookie: ben.cookie } })).status, 200, 'and it works');
-r = await rpc(s, 'app.pages.order_items_create', ['A box', 2, 'x', true], ben.cookie);
+r = await rpc(s, 'app.pages.order_items_create', ['A box', 2, 'x', true, 'y'], ben.cookie);
 check(r.status === 200 && JSON.stringify(r.json).includes('A box'), 'with a field that is a word of C++', r.text);
-same((await rpc(s, 'app.pages.order_items_create', ['A box', 2, 'x', true])).status, 401, 'nobody else adds one');
+same((await rpc(s, 'app.pages.order_items_create', ['A box', 2, 'x', true, 'y'])).status, 401, 'nobody else adds one');
 same([(await post('ui/crud', {})).status, (await post('ui/crud', { model: 'a b' })).status, (await post('ui/crud', { model: 'Thing' })).status, (await post('ui/crud', { model: 'Thing', fields: 'x y' })).status, (await post('ui/crud', { model: 'lyn_jobs' })).status], [400, 422, 422, 422, 422], 'mistakes');
 
 /* ---------------- the Online Explorer ---------------- */
@@ -346,9 +349,12 @@ same([(await get('ui/remote?repo=../x', X)).status, (await get('ui/remote?branch
 const pre = (await get('ui/remote/preview?file=price/PriceTag.lyncpp', X)).json;
 same([pre.file, pre.kind, pre.source, pre.bundle], ['price/PriceTag.lyncpp', 'lyn', CARD, null], 'its source');
 same([(await get('ui/remote/preview?file=price/README.md', X)).json.kind, (await get('ui/remote/preview', X)).status, (await get('ui/remote/preview?file=../x.lyncpp', X)).status], ['markdown', 400, 502], 'its text');
+const demos = path.join(dir, '.lyn-cache/studio-demos'), twoDaysAgo = Date.now() / 1000 - 2 * 86400;
+for (const [name, old] of [['studio_demo_old', true], ['studio_demo_new', false], ['mine', true]]) { fs.mkdirSync(path.join(demos, name, 'ui'), { recursive: true }); if (old) fs.utimesSync(path.join(demos, name), twoDaysAgo, twoDaysAgo); }
 const demo = await get(`ui/remote/demo?file=price/PriceTag.lyncpp&demo=price/Demo.lyncpp`, { 'Sec-Fetch-Site': 'same-origin' });
 same([demo.status, demo.headers['x-frame-options'], demo.text.includes('<b class="price-tag">42</b>')], [200, 'SAMEORIGIN', true], 'its demo, compiled');
 const drawn = async f => { const r = await get(`ui/remote/demo?file=price/PriceTag.lyncpp&demo=price/${f}.lyncpp`, { 'Sec-Fetch-Site': 'same-origin' }); return [r.status, r.text]; };
+same(fs.readdirSync(demos).filter(n => ['studio_demo_old', 'studio_demo_new', 'mine'].includes(n)).sort(), ['mine', 'studio_demo_new'], 'a demo nobody opened for a day is deleted, and nothing else');
 const [es, et] = await drawn('Env');
 check(es === 200 && et.includes('data-secret="none"') && !et.includes('said aloud'), "a demo doesn't get the environment of the app, and what it prints isn't in its page", et.slice(0, 400));
 const [cs, ct] = await drawn('Crash');
