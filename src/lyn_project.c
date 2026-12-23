@@ -595,7 +595,7 @@ static int bootstrap_in(const char *t) {
     return like;
 }
 
-/* Old builds and files that a killed process left; the newest ones stay */
+/* What no start used for a week, and files that a killed process left */
 static void clean_cache(const char *cache) {
     char dir[PATH_MAX];
     if (snprintf(dir, sizeof(dir), "%s/bin", cache) >= (int)sizeof(dir)) return;
@@ -781,7 +781,6 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
     if (strlen(app->root_dir) > PATH_MAX - 200 || strlen(app->paths->cache) > PATH_MAX - 200) { add_error(errors, "FILE", NULL, 0, "The path of this folder is too long"); return false; }
     snprintf(gen_dir, sizeof(gen_dir), "%s/gen", app->paths->cache);
     lyn_mkdir_p(gen_dir);
-    clean_cache(app->paths->cache);
 
     LynVal *lync = lyn_arr(), *helpers = lyn_arr(), *headers = lyn_arr();
     lyn_project_sources(app->paths, lync);
@@ -950,6 +949,7 @@ static bool compile_and_load(LynApp *app, bool load_runtime, LynVal *errors) {
             if (!texts[i]) { texts[i] = lyn_strdup(""); lens[i] = 0; }
         }
         ok = build_native_bundle(app, (const char *const *)all_c, lens, texts, nc, same, hash, lib, sizeof(lib), errors);
+        if (ok) clean_cache(app->paths->cache); /* after what this app uses was marked as used */
         for (size_t i = 0; i < nc; i++) free(texts[i]);
         free(texts);
         free(lens);

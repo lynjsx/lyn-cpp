@@ -47,6 +47,16 @@ fs.writeFileSync(path.join(target, 'keep'), 'x');
 fs.mkdirSync(path.join(own, '.lyn-cache/gen'), { recursive: true });
 fs.symlinkSync(target, path.join(own, '.lyn-cache/gen/link'));
 same([(await run(['clear', own])).code, fs.existsSync(path.join(target, 'keep')), fs.existsSync(path.join(own, '.lyn-cache'))], [0, true, false], 'a link in it is deleted, not what it points at');
+{
+  /* What was compiled more than a week ago and is still the app stays: a server starts again without compiling */
+  const dir = app('odd-week', { 'ui/pages/Index.lyncpp': INDEX }), bin = path.join(dir, '.lyn-cache/bin'), old = new Date(Date.now() - 10 * 86400000);
+  await run(['build', dir]);
+  const [lib] = fs.readdirSync(bin).filter(f => f.startsWith('app_')), made = fs.statSync(path.join(bin, lib)).ino;
+  fs.writeFileSync(path.join(bin, 'app_0123456789abcdef.so'), 'another');
+  for (const f of [lib, 'app_0123456789abcdef.so']) fs.utimesSync(path.join(bin, f), old, old);
+  const again = await run(['build', dir]);
+  same([again.code, fs.readdirSync(bin).filter(f => f.startsWith('app_')), fs.statSync(path.join(bin, lib)).ino === made], [0, [lib], true], `compiled a week ago: ${again.out}`);
+}
 check((await run(['clear', path.join(TMP, 'odd-nowhere')])).code !== 0, 'a folder that isn\'t there');
 
 // ---------------------------------------------------------------------------------------------------------------------
