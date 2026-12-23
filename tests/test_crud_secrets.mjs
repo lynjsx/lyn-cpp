@@ -1,0 +1,56 @@
+// A page that Studio makes from a table leaves out secrets and what says who may do what: in the list, in the form, in what
+// it saves and in what it asks the database for.   node tests/test_crud_secrets.mjs
+import fs from 'node:fs';
+import path from 'node:path';
+import { app, ask, check, done, rpc, run, same, serve, sleep, PORT } from './lib.mjs';
+
+const dir = app('crud-secrets', {
+  'app/boot.cpp': `#include <lyn/lyn.hpp>
+void lyn_app_bootstrap(lyn::App&) {
+    lyn::Db::execScript("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT NOT NULL, password_hash TEXT NOT NULL DEFAULT 'none', remember_token TEXT, apiKey TEXT, pwd TEXT, user_ssn TEXT, joined_by TEXT, role TEXT NOT NULL DEFAULT 'member', isAdmin INTEGER, is_staff INTEGER, permissions TEXT, administrator TEXT, role_since TEXT);"
+        "CREATE TABLE IF NOT EXISTS admins (id INTEGER PRIMARY KEY, name TEXT, password TEXT NOT NULL, roles TEXT NOT NULL DEFAULT '', is_superuser INTEGER NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS keys (id INTEGER PRIMARY KEY, api_key TEXT, client_secret TEXT);"
+        "CREATE TABLE IF NOT EXISTS invites (token TEXT PRIMARY KEY, email TEXT) WITHOUT ROWID");
+    lyn::Db::exec("INSERT OR IGNORE INTO users VALUES (1,'Ada','ada@example.com','THEHASH','THETOKEN','THEKEY','THEPWD','THESSN','Olga','THEROLE',1,0,'THEPERMISSION','no','2026')");
+    lyn::Db::exec("INSERT OR IGNORE INTO invites VALUES ('THEINVITE','ben@example.com')");
+}
+`,
+  'ui/pages/Index.lyncpp': '#include <lyn/lyn.hpp>\nlyn::Node Index() { return <p>home</p>; }\n',
+});
+const HIDDEN = ['THEHASH', 'THETOKEN', 'THEKEY', 'THEPWD', 'THESSN', 'THEROLE', 'THEPERMISSION'], shown = r => HIDDEN.filter(w => r.text.includes(w));
+const sql = async q => (await run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' })).out.trim();
+const s = await serve(dir, PORT);
+const crud = async (model, more = {}) => { const r = await ask(s, '/_lyn/studio/api/ui/crud', { method: 'POST', headers: { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ model, ...more }) }); return { status: r.status, ...r.json, source: r.status === 200 ? fs.readFileSync(path.join(dir, r.json.path), 'utf8') : '' }; };
+const page = async (url, want) => { let r; for (let i = 0; i < 600; i++) { r = await ask(s, url).catch(() => ({})); if (r.status === 200 && want(r.text)) break; await sleep(100); } return r; };
+const fields = src => [...src.matchAll(/<input [^>]*name="(\w+)"/g)].map(m => m[1]);
+try {
+  for (const virtual of [false, true]) {
+    const how = virtual ? 'a virtual list' : 'pages of 25', made = await crud('users', { virtual, force: virtual });
+    same([made.status, fields(made.source)], [200, ['name', 'email', 'joined_by', 'administrator', 'role_since']], `${how}: the fields`);
+    check(made.source.includes('// Left out, as they hold secrets or rights: password_hash, remember_token, apiKey, pwd, user_ssn, role, isAdmin, is_staff, permissions.\n'), 'its author reads what is left out', made.source.slice(0, 600));
+    check(!made.source.includes("can't be empty") && !/SELECT \*/.test(made.source), 'and it asks for its own columns only');
+    const list = await page('/users', t => t.includes('ada@example.com') && t.includes('"rows"') && t.includes('LIMIT') === false && (virtual ? t.includes('crud-rows') : t.includes('pager')));
+    same([list.status, list.text.includes('ada@example.com'), shown(list)], [200, true, []], 'the page has the row, and no secret or right anywhere in it');
+    const more = await rpc(s, 'app.pages.users_create', ['Ben', 'ben@example.com', 'Ada', '', '', 'mine', 'admin', 1]);
+    const after = await rpc(s, 'app.pages.users_delete', virtual ? ['9'] : ['9', 1]);
+    same([after.status, after.text.includes('ada@example.com'), shown(more), shown(after)], [200, true, [], []], 'nor has an answer of its functions');
+    same(await sql("SELECT DISTINCT password_hash, role, isAdmin, is_staff FROM users WHERE name = 'Ben'"), more.status === 200 ? 'none|member||' : '', 'nobody sets one from there');
+    same(await sql('SELECT password_hash, role FROM users WHERE id = 1'), 'THEHASH|THEROLE', 'and those of the old row stay');
+  }
+
+  const named = await crud('users', { fields: 'email:string, Remember_Token:string, role', force: true });
+  same([named.status, fields(named.source), named.source.includes('Left out')], [200, ['email', 'remember_token', 'role'], false], 'what the developer names is on the page');
+  const admins = await crud('admins');
+  same([admins.status, fields(admins.source)], [200, ['name']], 'a table that needs one of them');
+  check(admins.source.includes("password (can't be empty), roles, is_superuser (can't be empty).\n") && admins.source.includes('set them in admins_create.\n'), 'says so in the page', admins.source.slice(0, 500));
+  const keys = await crud('keys');
+  same([keys.status, /api_key, client_secret/.test(keys.error), fs.existsSync(path.join(dir, 'ui/pages/Keys.lyncpp'))], [422, true, false], 'a table of secrets only: told, and nothing written');
+  same((await crud('keys', { fields: 'client_secret' })).status, 200, 'unless they are named');
+  const invites = await crud('invites');
+  same([invites.status, /found by token only/.test(invites.error)], [422, true], 'nor is a secret what a row is found by');
+  same((await crud('invites', { fields: 'token, email' })).status, 200, 'unless it is named');
+  same([(await crud('users', { fields: 'nothing', force: true })).status, (await crud('users', { fields: 'id', force: true })).status], [422, 422], 'a column that isn\'t there, and no column');
+  check((await page('/admins', () => true)).status === 200, 'all of them compile', s.log.slice(-1500));
+} finally { await s.stop(); }
+same((await run(['check', dir])).code, 0, 'and lyncpp check finds nothing');
+done('crud-secrets');

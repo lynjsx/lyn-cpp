@@ -220,6 +220,8 @@ const many = (await post('db/query', { sql: 'WITH RECURSIVE n(i) AS (SELECT 1 UN
 same([many.rows.length, many.count], [200, 500], 'the first 200 rows, and how many there are');
 const endless = await post('db/query', { sql: 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n' });
 same([endless.status, endless.json.error], [500, 'Stopped: it took more than 10 seconds'], 'a query without an end is stopped');
+const flood = await post('db/query', { allowWrite: true, sql: "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) INSERT INTO teas (name) SELECT 'flood' FROM n" });
+same([flood.status, flood.json?.error, JSON.stringify((await get('db/rows?table=teas')).json).includes('flood'), (await ask(s, '/')).status], [500, 'Stopped: it took more than 10 seconds', false, 200], 'one that writes, too: nothing of it stays, and the app goes on');
 for (const sql of ["DELETE FROM teas", "SELECT 1; DELETE FROM teas", "WITH x AS (SELECT 1) DELETE FROM teas", "PRAGMA user_version = 5", "PRAGMA user_version(5)", "/*xxx table_info(*/PRAGMA writable_schema=1", "PRAGMA journal_mode(DELETE)", "ATTACH 'x.db' AS x", "BEGIN", "VACUUM", "-- SELECT\nDROP TABLE teas", "INSERT INTO teas (sku) VALUES ('x') RETURNING sku"]) {
   const r = await post('db/query', { sql });
   check(r.status === 403 && /^Not run, because .*\. To run it anyway, enable "Allow write queries"$/s.test(r.json?.error), `not run: ${sql}`, `${r.status} ${r.text}`);

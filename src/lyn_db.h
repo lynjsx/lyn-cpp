@@ -42,6 +42,7 @@ int64_t lyn_db_last_insert_id(LynDb *db);
 int64_t lyn_db_changes(LynDb *db);
 bool    lyn_db_end_request(LynDb *db);
 bool    lyn_db_is_secret_column(const char *name);
+bool    lyn_db_is_kept_off_pages(const char *name);
 /* INSERT INTO accounts VALUES (?, ?): it names no column, and one of the table's is a secret. Not in the query log. */
 size_t  lyn_db_logged(LynDb *db);
 /* The first `most` of the statements that were logged after `from`, how many there were in all, and the time of all */

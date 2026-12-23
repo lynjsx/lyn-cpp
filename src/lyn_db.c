@@ -607,6 +607,22 @@ bool lyn_db_reads_a_secret(LynDb *db, const char *sql) {
     return yes;
 }
 
+/* Columns that a generated page leaves out, unless its developer names them: secrets, also under more names than the ones
+ * above, and what says who may do what */
+bool lyn_db_is_kept_off_pages(const char *name) {
+    static const char *const PARTS[] = {"pwd", "passphrase", "apikey", "privatekey", "credential", "authorization", "creditcard", "cardnumber", "cvv", NULL},
+        *const ALL[] = {"ssn", "role", "roles", "isadmin", "isstaff", "issuperuser", "admin", NULL};
+    char low[128]; /* apiKey, api_key and API-Key: apikey */
+    size_t n = 0;
+    for (const char *p = name; p && *p && n + 1 < sizeof(low); p++) if (isalnum((unsigned char)*p)) low[n++] = (char)tolower((unsigned char)*p);
+    low[n] = '\0';
+    bool yes = lyn_db_is_secret_column(name);
+    for (int i = 0; PARTS[i]; i++) yes = yes || strstr(low, PARTS[i]);
+    for (int i = 0; ALL[i]; i++) yes = yes || strcmp(low, ALL[i]) == 0;
+    if (n && low[n - 1] == 's') low[--n] = '\0';
+    return yes || (n >= 10 && strcmp(low + n - 10, "permission") == 0) || (name && strlen(name) > 4 && lyn_strcasecmp(name + strlen(name) - 4, "_ssn") == 0);
+}
+
 char *lyn_db_name(const char *name) {
     if (!name) name = "";
     size_t n = 0;
@@ -932,6 +948,9 @@ static const char *pragma_problem(const char *p, char *buf, size_t cap) {
     return NULL;
 }
 
+/* The app waits for a statement of Studio's SQL Runner: one without an end doesn't stop it for good */
+#define RUNNER_SECONDS 10
+static const char STOPPED[] = "Stopped: it took more than 10 seconds";
 static int too_late(void *until) { return time(NULL) > *(time_t *)until; }
 
 LynVal *lyn_db_query_readonly(LynDb *db, const char *sql, size_t keep, int64_t *count, char *why, size_t cap, bool *refused) {
@@ -955,7 +974,7 @@ LynVal *lyn_db_query_readonly(LynDb *db, const char *sql, size_t keep, int64_t *
     if (!sqlite3_stmt_readonly(stmt)) { *refused = true; snprintf(why, cap, "it isn't read-only"); goto out; }
     rows = lyn_arr();
     int ncols = sqlite3_column_count(stmt), step;
-    time_t until = time(NULL) + 10; /* the app waits for it: a query without an end doesn't stop it for good */
+    time_t until = time(NULL) + RUNNER_SECONDS;
     sqlite3_progress_handler(h, 100000, too_late, &until);
     sqlite3_exec(h, "PRAGMA query_only = ON", NULL, NULL, NULL); /* whatever it is, it changes nothing */
     while ((step = sqlite3_step(stmt)) == SQLITE_ROW) {
@@ -975,7 +994,7 @@ LynVal *lyn_db_query_readonly(LynDb *db, const char *sql, size_t keep, int64_t *
         lyn_arr_push(rows, row);
     }
     if (step != SQLITE_DONE) {
-        snprintf(why, cap, "%s", step == SQLITE_INTERRUPT ? "Stopped: it took more than 10 seconds" : sqlite3_errmsg(h));
+        snprintf(why, cap, "%s", step == SQLITE_INTERRUPT ? STOPPED : sqlite3_errmsg(h));
         lyn_free(rows);
         rows = NULL;
     }
@@ -996,8 +1015,12 @@ bool lyn_db_run_sql(LynDb *db, const char *sql, int64_t *affected, char *why, si
     sqlite3 *h = (sqlite3 *)db->sqlite_handle;
     int64_t before = sqlite3_total_changes64(h);
     char *msg = NULL;
-    bool ok = sqlite3_exec(h, sql, NULL, NULL, &msg) == SQLITE_OK;
-    if (!ok) snprintf(why, cap, "%s", msg ? msg : sqlite3_errmsg(h));
+    time_t until = time(NULL) + RUNNER_SECONDS;
+    sqlite3_progress_handler(h, 100000, too_late, &until);
+    int rc = sqlite3_exec(h, sql, NULL, NULL, &msg);
+    sqlite3_progress_handler(h, 0, NULL, NULL);
+    bool ok = rc == SQLITE_OK;
+    if (!ok) snprintf(why, cap, "%s", rc == SQLITE_INTERRUPT ? STOPPED : msg ? msg : sqlite3_errmsg(h));
     sqlite3_free(msg);
     *affected = sqlite3_total_changes64(h) - before;
     pthread_mutex_unlock(&db->mu);

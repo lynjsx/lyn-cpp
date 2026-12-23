@@ -519,7 +519,7 @@ static void crud_cells(LynBuf *out, const CrudKey *key, const CrudField *f, int 
 }
 
 /* var: what the page calls a field (the field's own name, or f_<name> when that means something else there) */
-static char *crud_source(const char *comp, const char *fn, const char *name, const char *slug, const char *route, const CrudKey *key, const CrudField *f, int nf, bool virt, bool auth) {
+static char *crud_source(const char *comp, const char *fn, const char *name, const char *slug, const char *route, const CrudKey *key, const CrudField *f, int nf, const char *left, bool virt, bool auth) {
     const char *guard = auth ? "// @Auth\n" : "// @Public\n", *part = virt ? "List" : "Page", *make = virt ? "all" : "page";
     char title[96], var[32][72], *table = sql_in_cpp(name), *idcol = sql_in_cpp(key->column), order[160];
     label_of(slug, title, sizeof(title));
@@ -539,8 +539,10 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
 
     P("#include <lyn/lyn.hpp>\n\n"
       "// The rows of the table %s, a form that adds one and Delete on each row.\n"
-      "// Made by Lyn Studio's CRUD generator: it is the app's own file now, change it as you like.\n"
-      "namespace app::pages {\n\n", slug);
+      "// Made by Lyn Studio's CRUD generator: it is the app's own file now, change it as you like.\n", slug);
+    if (*left) P("// Left out, as they hold secrets or rights: %s.\n", left);
+    if (strstr(left, "(can't be empty)")) P("// A row can't be added without the ones that can't be empty: set them in %s_create.\n", fn);
+    P("namespace app::pages {\n\n");
     P("// A row as the page shows it. Numbers are text here: NULL stays empty, and the browser rounds none\n"
       "struct %sRow {\n    std::string %s", comp, key->as);
     for (int i = 0; i < nf; i++) if (strcmp(f[i].type, "bool") != 0) P(", %s", var[i]);
@@ -647,9 +649,17 @@ static const char *free_name(const LynVal *cols, const char *const *names) {
     return NULL;
 }
 
+/* The field called name, or -1 */
+static int field_at(const CrudField *f, int n, const char *name) {
+    for (int i = 0; i < n; i++) if (lyn_strcasecmp(f[i].name, name) == 0) return i;
+    return -1;
+}
+
 /* The columns of a table that is there, as fields, and how a row is found again: by a whole number that is its primary
- * key id, else by the number SQLite gives each row, else (WITHOUT ROWID) by its primary key. -1 with err: by none. */
-static int table_fields(LynApp *app, const char *table, CrudField *out, int max, CrudKey *key, char *err, size_t cap) {
+ * key id, else by the number SQLite gives each row, else (WITHOUT ROWID) by its primary key. -1 with err: by none.
+ * given: the columns that the developer named, or none; those are taken as they are. Else secrets and what says who may do
+ * what stay out of the page: *left names them for its author. */
+static int table_fields(LynApp *app, const char *table, const CrudField *given, int ng, CrudField *out, int max, CrudKey *key, LynBuf *left, char *err, size_t cap) {
     LynVal *cols = lyn_db_table_info(app->db, table);
     const LynVal *pk = NULL;
     int n = 0, npk = 0;
@@ -670,6 +680,10 @@ static int table_fields(LynApp *app, const char *table, CrudField *out, int max,
         bool refused = false;
         LynVal *row = rowid ? lyn_db_query_readonly(app->db, sql.data, 1, &count, why, sizeof(why), &refused) : NULL;
         if (row) snprintf(key->column, sizeof(key->column), "%s", rowid);
+        else if (npk == 1 && ident(pk_name) && lyn_db_is_kept_off_pages(pk_name) && field_at(given, ng, pk_name) < 0) { /* it would be in every row, and in the address of Delete */
+            n = -1;
+            snprintf(err, cap, "The rows of %.200s are found by %.80s only, which holds a secret or a right by its name: name the columns of the page in Fields, with this one if it may be seen", table, pk_name);
+        }
         else if (npk == 1 && ident(pk_name)) { snprintf(key->column, sizeof(key->column), "%s", pk_name); key->text = !pk_whole; }
         else { n = -1; snprintf(err, cap, "The rows of %.200s have no key of one column, so a page can't say which one to delete", table); }
         if (as) snprintf(key->as, sizeof(key->as), "%s", as);
@@ -682,7 +696,15 @@ static int table_fields(LynApp *app, const char *table, CrudField *out, int max,
         const char *name = lyn_obj_get_str(c, "name", ""), *t = lyn_obj_get_str(c, "type", "");
         bool whole = lyn_strncasecmp(t, "INT", 3) == 0 || lyn_strncasecmp(t, "BIGINT", 6) == 0;
         if (lyn_strcasecmp(name, key->column) == 0 && !key->text) continue;
-        if (!ident(name) || n >= max || lyn_db_is_secret_column(name) || strcmp(name, "created_at") == 0 || strcmp(name, "updated_at") == 0) continue;
+        const bool named = field_at(given, ng, name) >= 0;
+        if (ng && !named) continue;
+        if (!ng && ident(name) && lyn_db_is_kept_off_pages(name)) {
+            const LynVal *d = lyn_obj_get(c, "dflt_value");
+            const bool needed = lyn_obj_get_int(c, "notnull", 0) && (!d || d->type == LYN_NULL);
+            lynbuf_appendf(left, "%s%s%s", left->len ? ", " : "", name, needed ? " (can't be empty)" : "");
+            continue;
+        }
+        if (!ident(name) || n >= max || (!ng && (strcmp(name, "created_at") == 0 || strcmp(name, "updated_at") == 0))) continue;
         snprintf(out[n].name, sizeof(out[n].name), "%s", name);
         snprintf(out[n].type, sizeof(out[n].type), "%s", lyn_strncasecmp(t, "BOOL", 4) == 0 ? "bool" : whole ? "int"
                  : lyn_strncasecmp(t, "REAL", 4) == 0 || lyn_strncasecmp(t, "FLO", 3) == 0 || lyn_strncasecmp(t, "DOU", 3) == 0
@@ -775,15 +797,22 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
     for (const char *p = table; *p; p++) if ((unsigned char)*p < 0x20) { fail(app, resp, 422, "The table has a line break or another control character in its name: rename it first"); return; }
     CrudField fields[32], given[32];
     CrudKey key = {"id", "id", false};
-    int nf = exists ? table_fields(app, table, fields, 32, &key, err, sizeof(err)) : 0;
-    if (nf < 0) { fail(app, resp, 422, err); return; }
+    int ng = *spec ? parse_fields(spec, given, 32, err, sizeof(err)) : 0;
+    if (ng < 0) { fail(app, resp, 422, err); return; }
+    LynBuf left;
+    lynbuf_init(&left);
+    lynbuf_puts(&left, "");
+    int nf = exists ? table_fields(app, table, given, ng, fields, 32, &key, &left, err, sizeof(err)) : 0;
+    if (nf == 0 && left.len && !ng) snprintf(err, sizeof(err), "The columns of %.100s hold secrets or rights by their names (%.300s): name the ones the page shows in Fields", table, left.data);
+    char left_out[2400];
+    snprintf(left_out, sizeof(left_out), "%s", ng ? "" : left.data);
+    lynbuf_free(&left);
+    if (nf < 0 || *err) { fail(app, resp, 422, err); return; }
     if (*spec) {
-        int ng = parse_fields(spec, given, 32, err, sizeof(err));
-        if (ng < 0) { fail(app, resp, 422, err); return; }
         for (int i = 0; exists && i < ng; i++) {
-            bool there = false;
-            for (int k = 0; k < nf; k++) if (lyn_strcasecmp(fields[k].name, given[i].name) == 0) { there = true; snprintf(given[i].name, sizeof(given[i].name), "%s", fields[k].name); }
-            if (!there) { snprintf(err, sizeof(err), "The table %.200s has no column %s to edit", table, given[i].name); fail(app, resp, 422, err); return; }
+            int k = field_at(fields, nf, given[i].name);
+            if (k >= 0) snprintf(given[i].name, sizeof(given[i].name), "%s", fields[k].name);
+            else { snprintf(err, sizeof(err), "The table %.200s has no column %s to edit", table, given[i].name); fail(app, resp, 422, err); return; }
         }
         memcpy(fields, given, sizeof(fields));
         nf = ng;
@@ -827,7 +856,7 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
         fail(app, resp, 409, err);
         return;
     }
-    char *src = crud_source(comp, file, table, slug, route, &key, fields, nf, virt, auth);
+    char *src = crud_source(comp, file, table, slug, route, &key, fields, nf, left_out, virt, auth);
     LynVal *names = components_of(src, "crud" LYN_EXT, err, sizeof(err));
     int status = 500;
     bool ok = names != NULL && write_new(app->paths->pages, comp, app->paths->ext, src, force, path, sizeof(path), &status, err, sizeof(err));
