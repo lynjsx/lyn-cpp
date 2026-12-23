@@ -95,6 +95,7 @@ const THROWN = {
   odd: ['int', 'no std::exception', ...at('ui/pages/Odd.lyncpp', 'throw')],
   caught: ['std::logic_error', 'second', ...at('ui/pages/Caught.lyncpp', 'second')],
 };
+const [file, line] = at('ui/pages/Form.lyncpp', 'the disk is full');
 dir = app('error-thrown', { '.env': `API_TOKEN=${KEY}\n`, ...PAGES });
 s = await serve(dir, PORT);
 try {
@@ -117,7 +118,7 @@ try {
   const said = await ask(s, '/said'), saidAway = await ask(s, '/said', { headers: AWAY['behind a proxy'] });
   same([said.status, said.text.includes('Somebody else has it'), said.text], [409, true, saidAway.text], 'what the app says to its visitors is the same for all');
 
-  const [file, line] = at('ui/pages/Form.lyncpp', 'the disk is full'), failed = { error: 'the disk is full', exception: 'std::runtime_error', file, line };
+  const failed = { error: 'the disk is full', exception: 'std::runtime_error', file, line };
   const call = await rpc(s, 'save', ['x']), batch = await ask(s, '/_lyn/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' }, body: JSON.stringify({ batch: [{ fn: 'save', args: ['said'] }, { fn: 'save', args: ['x'] }] }) });
   same([call.status, call.json], [500, { ok: false, ...failed }], 'a server function: the developer gets all of it');
   same(batch.json?.results, [{ ok: false, status: 409, error: 'Somebody else has it' }, { ok: false, status: 500, ...failed }], 'several in one request');
@@ -128,6 +129,33 @@ try {
     same([c.status, c.json, a.status, a.json], [500, { ok: false, error: 'Server error' }, 500, { ok: false, error: 'Server error' }], `${who}: only that it failed`);
   }
 } finally { await s.stop(); }
+
+/* ---------------- the app and its cache folder reached through links, as releases of a site are ---------------- */
+const link = `${dir}-link`, kept = `${dir}-shared`, config = fs.readFileSync(path.join(dir, 'lyn.json'), 'utf8');
+for (const f of [link, kept]) fs.rmSync(f, { recursive: true, force: true });
+fs.mkdirSync(kept);
+fs.symlinkSync(dir, link);
+fs.symlinkSync(kept, path.join(dir, 'var'));
+fs.writeFileSync(path.join(dir, 'lyn.json'), JSON.stringify({ ...JSON.parse(config), cache: 'var/cache' }));
+s = await serve(link, PORT);
+try {
+  check(fs.readdirSync(path.join(kept, 'cache')).includes('bin'), 'the cache is behind the link');
+  for (const url of ['torn', 'late']) {
+    const [type, message, file, line] = THROWN[url], p = await ask(s, `/${url}`);
+    same([p.status, p.text.includes(`${file}:${line}\n`), p.text.includes(type), p.text.includes(message)], [500, true, true, true], `/${url} through links: file, line, type and message`);
+  }
+  const c = await rpc(s, 'save', ['x']);
+  same([c.json?.file, c.json?.line], [file, line], 'in JSON too');
+  fs.writeFileSync(path.join(dir, 'ui/pages/Odd.lyncpp'), `${H}lyn::Node Odd() {\n  return <p>{nowhere}</p>;\n}\n`);
+  let text = '';
+  for (let i = 0; i < 400 && !/doesn't compile/.test(text); i++) { await sleep(50); text = (await ask(s, '/odd').catch(() => null))?.text ?? ''; }
+  check(/ui\/pages\/Odd\.lyncpp:3: There is no nowhere here/.test(text), 'and a mistake of the compiler', text);
+} finally { await s.stop(); }
+fs.unlinkSync(link);
+fs.unlinkSync(path.join(dir, 'var'));
+fs.rmSync(kept, { recursive: true });
+fs.writeFileSync(path.join(dir, 'lyn.json'), config);
+fs.writeFileSync(path.join(dir, 'ui/pages/Odd.lyncpp'), PAGES['ui/pages/Odd.lyncpp']);
 
 /* ---------------- a live site ---------------- */
 fs.writeFileSync(path.join(dir, '.env'), 'APP_ENV=production\nAPP_KEY=0123456789abcdef0123456789abcdef0123456789abcdef\n');
