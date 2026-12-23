@@ -255,7 +255,15 @@ try {
   // -------------------------------------------------------------------------------------------------------------------
   const tasks = async () => (await get('schedules')).json.tasks;
   const task = async name => (await tasks()).find(t => t.name === `app.tasks.${name}`);
-  const go = async name => (await post('schedules/run', { id: (await task(name)).id })).json;
+  const go = async name => {
+    const r = (await post('schedules/run', { id: (await task(name)).id })).json;
+    if (r.status !== 'running' || name === 'longer') return r;
+    // (Studio waits three seconds: on a computer with a lot to do, the end of a short task comes later)
+    let t = await task(name);
+    for (let i = 0; i < 300 && t.running; i++) { await sleep(200); t = await task(name); }
+    const { status, durationMs, error } = t.lastRun ?? {};
+    return { ok: status === 'ran', status, durationMs, error };
+  };
   const effects = what => sql(dir, `SELECT COUNT(*) FROM effects WHERE what LIKE '${what}'`);
   let list = (await get('schedules')).json;
   same(list.scope, 'shared', 'runs are in files, so other processes\' are there too');

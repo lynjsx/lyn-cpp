@@ -1028,7 +1028,7 @@ bool lyn_db_run_sql(LynDb *db, const char *sql, int64_t *affected, bool *left_op
     *affected = sqlite3_total_changes64(h) - before;
     if (!was_open && !sqlite3_get_autocommit(h)) {
         sqlite3_exec(h, "ROLLBACK", NULL, NULL, NULL);
-        if (ok) snprintf(why, cap, "Nothing was kept: this began a transaction and didn't end it, so it was rolled back");
+        if (ok) snprintf(why, cap, "This began a transaction and didn't end it, so what it did since then was rolled back");
         *left_open = ok;
         ok = false;
     }
