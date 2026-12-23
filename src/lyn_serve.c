@@ -280,8 +280,7 @@ int lyn_schedule_run(const char *dir, const char *id, int out) {
         int lock = -2;
         if (!lyn_activity_find_task(app, id, &index, &name)) snprintf(err, sizeof(err), "No task has this id");
         else if ((lock = lyn_activity_run_lock(app, index)) == -1) { status = "skipped"; snprintf(err, sizeof(err), "Not run: it is still running"); }
-        else if (lyn_run_task(app, index, name, &ms, err, sizeof(err))) status = "ran";
-        if (lock >= 0) close(lock);
+        else if (lyn_run_task(app, index, name, lock, &ms, err, sizeof(err))) status = "ran";
         lyn_app_free(app);
     }
     lyn_free(errors);

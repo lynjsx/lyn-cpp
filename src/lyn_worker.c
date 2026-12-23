@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 static void begin(LynReqCtx *rc, LynApp *app, LynVal **req, const char *path) {
     *req = lyn_obj();
@@ -51,7 +52,7 @@ bool lyn_work_one_job(LynApp *app) {
     return true;
 }
 
-bool lyn_run_task(LynApp *app, size_t index, const char *name, double *ms, char *err, size_t cap) {
+bool lyn_run_task(LynApp *app, size_t index, const char *name, int lock, double *ms, char *err, size_t cap) {
     LynReqCtx rc;
     LynVal *req;
     int status = 200;
@@ -67,8 +68,14 @@ bool lyn_run_task(LynApp *app, size_t index, const char *name, double *ms, char 
     clock_gettime(CLOCK_MONOTONIC, &b);
     *ms = (double)(int64_t)(((b.tv_sec - a.tv_sec) * 1000.0 + (b.tv_nsec - a.tv_nsec) / 1e6) * 100 + 0.5) / 100;
     if (!r && !*err) snprintf(err, cap, "The task failed");
+    if (lock >= 0) close(lock);
+    lyn_schedule_release(&app->schedule, index); /* before it shows as ended: "Run now" would still say that it is running */
     lyn_activity_run_end(app, mark, *ms, r ? NULL : err);
-    if (!r) fprintf(stderr, "[lyn] @Scheduled %s: %s\n", name, err);
+    if (!r) {
+        char *said_so = lyn_mask_message(&app->env, err);
+        fprintf(stderr, "[lyn] @Scheduled %s: %s\n", name, said_so);
+        free(said_so);
+    }
     lyn_free(r);
     return r != NULL;
 }
@@ -78,8 +85,7 @@ bool lyn_work_one_task(LynApp *app, int64_t now) {
     char *name = lyn_schedule_due(&app->schedule, now, &index), err[512];
     double ms = 0;
     if (!name) return false;
-    lyn_run_task(app, index, name, &ms, err, sizeof(err));
-    lyn_schedule_release(&app->schedule, index);
+    lyn_run_task(app, index, name, -1, &ms, err, sizeof(err));
     free(name);
     return true;
 }
