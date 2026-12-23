@@ -482,6 +482,7 @@ int main(void) {
         clock_t c = clock();
         CHECK(lyn_cron_next("0 0 31 2 *", 1767225600) == 0 && lyn_cron_next("0 0 30 2 *", 1767225600) == 0, "A day that never comes");
         CHECK((double)(clock() - c) / CLOCKS_PER_SEC < 1, "is known at once");
+        CHECK(!lyn_cron_valid("4294967297 * * * *") && !lyn_cron_valid("1/2147483647 * * * *") && !lyn_cron_valid("0-4294967300 * * * *") && !lyn_cron_valid("5- * * * *") && !lyn_cron_valid("5/ * * * *") && lyn_cron_valid("0001/9999 * * * *"), "Numbers that no field has");
         CHECK(lyn_cron_next("not a cron", 1767225600) == 0 && lyn_cron_next("", 1767225600) == 0 && lyn_cron_next("60 * * * *", 1767225600) == 0, "What can't be read has no next time");
         if (was) setenv("TZ", was, 1); else unsetenv("TZ");
         tzset();

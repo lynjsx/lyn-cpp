@@ -11,28 +11,25 @@
  * them is enough, as cron does it. */
 
 /* One of the five: lists, ranges, steps. *star: it begins with "*". false = it isn't written right */
+static bool number(const char **f, int *n) { /* (four digits are enough for all of them, and fit an int in every sum) */
+    int len = 0;
+    for (*n = 0; isdigit((unsigned char)**f); (*f)++) { if (++len > 4) return false; *n = *n * 10 + (**f - '0'); }
+    return len > 0;
+}
+
 static bool cron_field(const char *f, int val, int lo, int hi, bool *match, bool *star) {
     *match = false;
     *star = *f == '*';
     while (true) {
         int a = lo, b = hi, step = 1;
-        char *e;
         if (*f == '*') f++;
         else {
-            if (!isdigit((unsigned char)*f)) return false;
-            a = b = (int)strtol(f, &e, 10);
-            f = e;
-            if (*f == '-') {
-                if (!isdigit((unsigned char)f[1])) return false;
-                b = (int)strtol(f + 1, &e, 10);
-                f = e;
-            } else if (*f == '/') b = hi;
+            if (!number(&f, &a)) return false;
+            b = a;
+            if (*f == '-') { f++; if (!number(&f, &b)) return false; }
+            else if (*f == '/') b = hi;
         }
-        if (*f == '/') {
-            if (!isdigit((unsigned char)f[1])) return false;
-            step = (int)strtol(f + 1, &e, 10);
-            f = e;
-        }
+        if (*f == '/') { f++; if (!number(&f, &step)) return false; }
         if (a < lo || b > hi || a > b || step < 1) return false;
         for (int v = a; v <= b; v += step) if (v == val || (hi == 7 && v == 7 && val == 0)) *match = true;
         if (*f == '\0') return true;
