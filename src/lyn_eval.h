@@ -72,6 +72,7 @@ struct LynApp {
     LynQueue        queue;
     LynSchedule     schedule;
     LynReplayCache  replay;
+    bool            keeps_activity; /* lyn_activity_keep: this process is one of lync's own commands */
 
     /* Compiled native C11 shared library bundle */
     void           *native_dl;

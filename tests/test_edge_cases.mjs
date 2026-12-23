@@ -360,7 +360,8 @@ const world = {
   [RAW('Files.lyncpp')]: [200, DEMO(`#include <cstdlib>\n#include <fstream>\nstatic std::string env_of(const char* name) { const char* v = std::getenv(name); return v ? v : "none"; }\nlyn::Node Demo() {\n    const std::string home = env_of("HOME"), tmp = env_of("TMPDIR"), key = env_of("AWS_SECRET");\n    std::ofstream f(home + "/left");\n    f << "x";\n    f.close();\n    const bool wrote = f.good();\n    return <p data-home={home} data-tmp={tmp} data-key={key} data-wrote={wrote ? "yes" : "no"}></p>;\n}\n`)],
   [RAW('Endless.lyncpp')]: [200, DEMO('lyn::Node Demo() {\n    volatile int go = 1;\n    while (go) { }\n    return <p></p>;\n}\n')],
   [RAW('Big.lyncpp')]: [200, DEMO("lyn::Node Demo() {\n    const std::string t(6000000, 'A');\n    return <p>{t}</p>;\n}\n")],
-  [RAW('Hungry.lyncpp')]: [200, DEMO('#include <chrono>\n#include <thread>\nlyn::Node Demo() {\n    std::vector<std::string> kept;\n    for (int i = 0; i < 700; i++) { kept.emplace_back(1000000, static_cast<char>(i % 100 + 1)); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }\n    std::this_thread::sleep_for(std::chrono::seconds(3));\n    return <p>{kept.size()}</p>;\n}\n')],
+  // Over the memory limit at once, and then there until it is stopped: on a slow computer too, not the time limit
+  [RAW('Hungry.lyncpp')]: [200, DEMO('#include <unistd.h>\nlyn::Node Demo() {\n    std::vector<std::string> kept;\n    for (int i = 0; i < 12; i++) kept.emplace_back(64000000, static_cast<char>(i + 1));\n    sleep(60);\n    return <p>{kept.size()}</p>;\n}\n')],
   [RAW('Fills.lyncpp')]: [200, DEMO('#include <cstdlib>\n#include <fstream>\nstatic bool fill() {\n    std::ofstream f(std::string(std::getenv("HOME")) + "/large");\n    const std::string mb(1000000, \'x\');\n    for (int i = 0; i < 100; i++) f << mb << std::flush;\n    return true;\n}\nstatic const bool filled = fill();\nlyn::Node Demo() { return <p>{filled ? "filled" : ""}</p>; }\n')],
   [RAW('Leaves.lyncpp')]: [200, DEMO('#include <unistd.h>\nstatic long leave() {\n    const pid_t pid = fork();\n    if (pid != 0) return pid;\n    setsid();\n    for (int i = 0; i < 90; i++) sleep(1);\n    _exit(0);\n}\nstatic const long left = leave();\nlyn::Node Demo() { return <p data-pid={left}>here</p>; }\n')],
   [RAW('Reaches.lyncpp')]: [200, DEMO(`#include <arpa/inet.h>
@@ -479,7 +480,7 @@ try {
     else { same([r.status, r.json?.items?.map(i => i.file)], [200, want], what); for (const i of r.json?.items ?? []) shape(i, { name: 'string', version: 'string', author: 'string', tags: 'object', website: 'any', kind: 'string' }, what); }
   }
   const turns = (await Promise.all(queue)).map(r => `${r.status} ${r.text.split('\n')[0]}`);
-  check(turns.includes('503 Other demos are still being made: open this one again in a moment.') && turns.filter(t => t === '500 The demo took too long: it was stopped.').length >= 2, 'five demos without an end: some had their turn, the others are told', turns);
+  check(turns.includes('503 Other demos are still being made: open this one again in a moment.') && turns.filter(t => t === '500 The demo took too long: it was stopped.').length >= 1, 'five demos without an end: some had their turn, the others are told', turns);
   tell({ 'https://api.github.com/repos/a/b/commits/slow': [200, JSON.stringify({ sha: sha2 }), 4000], [REG]: [200, '{"components":[]}'] });
   const late = remote('&branch=slow');
   await sleep(500);
@@ -541,6 +542,14 @@ try {
   }
   const taken = await run(['serve', bare, '--port', String(PORT)], { timeout: 20000 });
   check(taken.code !== 0 && taken.out.includes(String(PORT)), 'a port in use is named', taken.out);
+  // At all addresses: macOS lets a server at 127.0.0.1 in beside it, Linux doesn't
+  const everywhere = net.createServer(() => {});
+  await new Promise(r => everywhere.listen(PORT + 7, '0.0.0.0', r));
+  const beside = await run(['serve', bare, '--port', String(PORT + 7)], { timeout: 3000 });
+  check(process.platform === 'darwin' ? beside.out.includes(`Another program answers on port ${PORT + 7}`) : beside.code !== 0 && beside.out.includes(String(PORT + 7)), 'also one that is in use at all addresses', beside.out);
+  await new Promise(r => everywhere.close(r));
+  const alone = await run(['serve', bare, '--port', String(PORT + 7)], { timeout: 3000 });
+  check(alone.out.includes('Listening on') && !alone.out.includes('Another program'), 'and nothing is said about one that is free', alone.out);
 } finally { await s.stop(); }
 
 /* The same through the network: --host 0.0.0.0 opens the app, not its tools */

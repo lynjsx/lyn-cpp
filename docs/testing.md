@@ -41,6 +41,7 @@ try {
 This one passes in a new app made with `lyncpp new`.
 
 - Give the tests a database of their own: a copy of the app with `"database": ":memory:"` in `lyn.json`.
+- `MAIL_DRIVER=fake` sends no mail, and none is kept for Studio.
 - A wrong answer for a function: `{"ok": false, "error": "..."}`, with the status of `@Auth` (401, 403), `@RateLimit` (429) or
   `lyn::RpcError`.
 - For clicks, use a browser tool such as Playwright.

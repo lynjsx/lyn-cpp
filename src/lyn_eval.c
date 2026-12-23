@@ -111,6 +111,11 @@ void lyn_req_init(LynReqCtx *rc, LynApp *app, LynVal *req_obj) {
 
 static void password_mark(const LynVal *row, char out[17]);
 
+/* "id" is what the configured key column has, also in a table with a column "id" that is something else */
+static void key_as_id(LynVal *row, const char *col) {
+    if (row && strcmp(col, "id") != 0 && lyn_obj_has(row, col)) lyn_obj_set(row, "id", lyn_clone(lyn_obj_get(row, col)));
+}
+
 static LynVal *user_row(LynReqCtx *rc, const LynVal *id) {
     LynVal *cfg = rc->app && rc->app->config ? lyn_obj_get(rc->app->config, "auth") : NULL;
     const char *table = lyn_obj_get_str(cfg, "table", "");
@@ -122,6 +127,7 @@ static LynVal *user_row(LynReqCtx *rc, const LynVal *id) {
     lyn_arr_push(p, lyn_clone(id));
     LynVal *row = lyn_db_query_one(rc->app->db, sql, p);
     lyn_free(p);
+    key_as_id(row, col);
     return row;
 }
 
@@ -141,6 +147,7 @@ LynVal *lyn_account_row(LynApp *app, const LynVal *id, char mark[17]) {
     LynVal *row = lyn_db_query_one(app->db, sql, p);
     lyn_free(p);
     if (row && mark) password_mark(row, mark);
+    key_as_id(row, col);
     return row;
 }
 

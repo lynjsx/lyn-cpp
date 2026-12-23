@@ -7,6 +7,7 @@
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_serve.h"
+#include "lyn_activity.h"
 #include "lyn_core.h"
 #include "lyn_devtools.h"
 #include "lyn_project.h"
@@ -118,6 +119,8 @@ static int worker(const char *dir, int listen_fd, int ready, int alive, bool aga
         if (!app) return EXIT_NO_START;
     } else lyn_free(errors);
     bool dev = !lyn_env_is_prod(&app->env);
+    lyn_activity_keep(app);
+    if (dev) { lyn_activity_renew(app); lyn_activity_prune(app); }
     LynServer *srv = lyn_server_start_fd(app, listen_fd);
     if (!srv) return EXIT_NO_START;
     LynWorker *jobs = app->error_page || !strcmp(lyn_env_get(&app->env, "LYN_JOBS", "on"), "off") ? NULL : lyn_worker_start(app);
@@ -156,8 +159,10 @@ int lyn_serve(const char *root_dir, const char *host, int port) {
     char dir[PATH_MAX], err[256], why[96];
     int actual = 0, alive[2];
     if (!realpath(root_dir, dir)) { fprintf(stderr, "There is no folder %s\n", root_dir); return 1; }
+    bool shared = lyn_server_port_is_shared(host, port);
     int fd = lyn_server_listen(host, port, &actual, err, sizeof(err));
     if (fd < 0) { fprintf(stderr, "%s\n", err); return 1; }
+    if (shared) fprintf(stderr, "Another program answers on port %d at this computer's other addresses. Use --port to have one of your own\n", port);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_stop;
@@ -242,6 +247,7 @@ int lyn_queue_work(const char *dir, bool once) {
         lyn_app_free(app);
         return 1;
     }
+    lyn_activity_keep(app);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_stop;
@@ -256,4 +262,38 @@ int lyn_queue_work(const char *dir, bool once) {
     printf("%d job%s done\n", done, done == 1 ? "" : "s");
     lyn_app_free(app);
     return 0;
+}
+
+int lyn_schedule_run(const char *dir, const char *id, int out) {
+    LynVal *errors = NULL, *said = lyn_obj();
+    LynApp *app = lyn_app_load(dir, &errors);
+    char *name = NULL, err[512] = "";
+    const char *status = "failed";
+    size_t index = 0;
+    double ms = -1;
+    fcntl(out, F_SETFD, FD_CLOEXEC); /* not for a program that the task starts */
+    if (!app) {
+        lyn_print_errors(errors);
+        snprintf(err, sizeof(err), "The app doesn't compile: %.400s", lyn_obj_get_str(lyn_arr_get(errors, 0), "message", ""));
+    } else {
+        lyn_activity_keep(app);
+        int lock = -2;
+        if (!lyn_activity_find_task(app, id, &index, &name)) snprintf(err, sizeof(err), "No task has this id");
+        else if ((lock = lyn_activity_run_lock(app, index)) == -1) { status = "skipped"; snprintf(err, sizeof(err), "Not run: it is still running"); }
+        else if (lyn_run_task(app, index, name, &ms, err, sizeof(err))) status = "ran";
+        if (lock >= 0) close(lock);
+        lyn_app_free(app);
+    }
+    lyn_free(errors);
+    free(name);
+    lyn_obj_set_str(said, "status", status);
+    lyn_obj_set(said, "durationMs", ms < 0 ? lyn_null() : lyn_double(ms));
+    lyn_obj_set_str(said, "error", err);
+    char *js = lyn_json_stringify(said);
+    size_t len = strlen(js), at = 0;
+    for (ssize_t n; at < len && (n = write(out, js + at, len - at)) > 0;) at += (size_t)n;
+    free(js);
+    lyn_free(said);
+    close(out);
+    return at == len ? 0 : 1;
 }

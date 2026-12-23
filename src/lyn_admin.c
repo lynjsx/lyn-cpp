@@ -1,9 +1,10 @@
 /* The Admin Console (/_lyn/admin): the pages every Lyn port serves (runtime/ui/admin*.html, the same files as
  * lyn-php's) and their API, as lyn-php's docs/studio-api.md says. What it shows are the functions and endpoints with
- * // @Admin, those that look like they are for administrators, and what app/boot.cpppp gives lyn::Admin::add(). The Access
+ * // @Admin, those that look like they are for administrators, and what app/boot.cpp gives lyn::Admin::add(). The Access
  * Control tab is in lyn_admin_rbac.c. */
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_admin.h"
+#include "lyn_activity.h"
 #include "lyn_core.h"
 #include "lyn_crypto.h"
 #include "lyn_devtools.h"
@@ -31,8 +32,10 @@ void lyn_admin_reply(LynHttpResponse *resp, int status, LynVal *v) { lyn_dev_rep
 
 void lyn_admin_fail(LynHttpResponse *resp, int status, const char *msg) {
     LynVal *e = lyn_obj();
+    char *m = lyn_mask_message(NULL, msg); /* (one of the app or the database is masked with the app's secrets before) */
     lyn_obj_set_bool(e, "ok", false);
-    lyn_obj_set_str(e, "error", msg);
+    lyn_obj_set_str(e, "error", m);
+    free(m);
     lyn_admin_reply(resp, status, e);
 }
 
@@ -418,7 +421,7 @@ static void api_login(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
         if (!*hash) lyn_password_dummy_verify(password); /* as long as for an account that exists */
         else if (lyn_password_verify(password, hash)) {
             const char *idc = lyn_obj_get_str(lyn_obj_get(app->config, "auth"), "id", "id");
-            if (!lyn_obj_has(row, "id") && lyn_obj_has(row, idc)) lyn_obj_set(row, "id", lyn_clone(lyn_obj_get(row, idc)));
+            if (strcmp(idc, "id") != 0 && lyn_obj_has(row, idc)) lyn_obj_set(row, "id", lyn_clone(lyn_obj_get(row, idc)));
             if (!is_administrator(app, row)) {
                 status = 403;
                 why = "This account isn't an administrator's (a role of admin, super, superadmin, super_admin, owner, or the permission admin.access).";
@@ -827,16 +830,16 @@ static Items discover(LynApp *app) {
     for (size_t i = 0; i < lyn_arr_len(app->endpoints); i++) {
         const LynVal *e = lyn_arr_get(app->endpoints, i), *anns = lyn_obj_get(e, "annotations");
         const char *fn = lyn_obj_get_str(e, "fn", "");
-        bool said = lyn_obj_has(anns, "Admin");
-        if (said || all || (guess && by_convention(fn, lyn_obj_get_str(e, "path", ""), anns))) add_item(&items, app, "endpoint", fn, e, -1, said ? "attribute" : "convention");
+        bool said = lyn_obj_has(anns, "Admin"), guessed = guess && by_convention(fn, lyn_obj_get_str(e, "path", ""), anns);
+        if (said || all || guessed) add_item(&items, app, "endpoint", fn, e, -1, said ? "attribute" : guessed ? "convention" : "all");
     }
     for (size_t i = 0; app->functions && i < app->functions->u.o.len; i++) {
         const char *fn = app->functions->u.o.entries[i].key;
         const LynVal *f = app->functions->u.o.entries[i].val, *anns = lyn_obj_get(f, "annotations");
         if (lyn_obj_has(anns, "Endpoint")) continue;
         bool said = lyn_obj_has(anns, "Admin"), browser = lyn_obj_get_bool(f, "browser", false);
-        /* a function no browser calls is never guessed */
-        if (said || (browser && (all || (guess && by_convention(fn, NULL, anns))))) add_item(&items, app, browser ? "rpc" : "admin_rpc", fn, f, -1, said ? "attribute" : "convention");
+        bool guessed = browser && guess && by_convention(fn, NULL, anns); /* a function no browser calls is never guessed */
+        if (said || guessed || (browser && all)) add_item(&items, app, browser ? "rpc" : "admin_rpc", fn, f, -1, said ? "attribute" : guessed ? "convention" : "all");
     }
     for (size_t i = 0; i < lyn_arr_len(app->admin_own); i++) {
         const char *id = lyn_obj_get_str(lyn_arr_get(app->admin_own, i), "id", "");
@@ -1090,7 +1093,7 @@ static void api_invoke(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
     else if (it->own >= 0) {
         LynReqCtx *prev = lyn_cur_rc();
         rc->err_status = 0;
-        rc->err_msg[0] = '\0';
+        rc->err_msg[0] = rc->err_what[0] = '\0';
         lyn_set_cur_rc(rc);
         const LynAdminCall *call = &app->admin_runs[it->own];
         LynVal *r = call->run_with ? call->run_with(call->with, args) : call->run(args);
@@ -1128,9 +1131,15 @@ done:;
         lyn_free(res);
         res = NULL;
     }
+    if (!res && status == 500 && !lyn_env_is_prod(&app->env)) { /* the exception itself, for the developer */
+        const char *said = strstr(rc->err_what, ": ");
+        if (said && said[2]) snprintf(err, sizeof(err), "%s", said + 2);
+    }
     if (res) lyn_obj_set(out, "result", res);
     else {
-        lyn_obj_set_str(out, "error", *err ? err : "The function failed");
+        char *m = lyn_mask_message(&app->env, *err ? err : "The function failed");
+        lyn_obj_set_str(out, "error", m);
+        free(m);
         if (errors->u.o.len) lyn_obj_set(out, "errors", lyn_clone(errors));
     }
     lyn_obj_set_double(out, "durationMs", (double)(int64_t)(ms * 100 + 0.5) / 100);

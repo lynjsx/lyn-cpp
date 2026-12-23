@@ -3,6 +3,7 @@
  * would be a way to become one. */
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_admin.h"
+#include "lyn_activity.h"
 #include "lyn_core.h"
 #include "lyn_devtools.h"
 
@@ -196,7 +197,7 @@ static LynVal *roles(LynDb *db) {
     LynVal *out = lyn_arr();
     LynVal *r = rows(db, "SELECT rowid AS id, name, label, description, system FROM lyn_roles ORDER BY name", "");
     LynVal *p = rows(db, "SELECT role_name, permission_name, effect FROM lyn_role_permissions ORDER BY permission_name", "");
-    LynVal *g = rows(db, "SELECT role_name, group_id FROM lyn_rbac_group_roles ORDER BY group_id", "");
+    LynVal *g = rows(db, "SELECT role_name, group_id FROM lyn_rbac_group_roles WHERE group_id IN (SELECT id FROM lyn_rbac_groups) ORDER BY group_id", "");
     for (size_t i = 0; i < lyn_arr_len(r); i++) {
         const LynVal *x = lyn_arr_get(r, i);
         const char *slug = lyn_obj_get_str(x, "name", ""), *label = lyn_obj_get_str(x, "label", "");
@@ -378,13 +379,20 @@ static void audit(LynApp *app, const LynAdminWho *w, bool *ok, const char *actio
     free(id);
 }
 
+/* What the database said is only for developers */
+static void failed(LynApp *app, const char *what, LynHttpResponse *resp) {
+    char msg[600];
+    snprintf(msg, sizeof(msg), "%s%s%s", what, lyn_env_is_prod(&app->env) ? "" : ": ", lyn_env_is_prod(&app->env) ? "" : app->perms->db->last_err);
+    char *m = lyn_mask_message(&app->env, msg);
+    lyn_admin_fail(resp, 500, m);
+    free(m);
+}
+
 /* A change of more than one statement: all of it or nothing */
 static bool finish(LynApp *app, bool ok, LynHttpResponse *resp) {
     if (ok && lyn_db_commit(app->perms->db)) return true;
-    char msg[600];
-    snprintf(msg, sizeof(msg), "Nothing was saved%s%s", lyn_env_is_prod(&app->env) ? "" : ": ", lyn_env_is_prod(&app->env) ? "" : app->perms->db->last_err);
+    failed(app, "Nothing was saved", resp);
     lyn_db_rollback(app->perms->db);
-    lyn_admin_fail(resp, 500, msg);
     return false;
 }
 
@@ -493,23 +501,24 @@ static void not_found(LynHttpResponse *resp, int status, const char *what, int64
 static void api_roles(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
     if (!lyn_admin_method(rc, resp, "POST, DELETE")) return;
     LynDb *db = app->perms->db;
-    bool del = is_method(rc, "DELETE"), ok = true;
+    bool del = is_method(rc, "DELETE"), ok = true, open = true; /* what is checked is still so when it is changed: one transaction */
     if (!del && !json_body(rc, resp)) return;
     int64_t id = id_of(rc);
     if (del && !id) { lyn_admin_fail(resp, 400, "Role id is required"); return; }
+    if (!lyn_db_begin(db)) { finish(app, false, resp); return; }
     LynVal *all = roles(db), *keys = lyn_arr();
     const LynVal *old = id ? with_id(all, id) : NULL;
     const char *was = lyn_obj_get_str(old, "slug", "");
     if (del) {
         role_keys(old, keys);
         if (old && !may_give(app, w, keys, resp)) goto out;
-        lyn_db_begin(db);
         if (old) {
             static const char *const Q[] = {"DELETE FROM lyn_role_permissions WHERE role_name = ?", "DELETE FROM lyn_rbac_group_roles WHERE role_name = ?",
                                             "DELETE FROM lyn_user_roles WHERE role_name = ?", "DELETE FROM lyn_roles WHERE name = ?", NULL};
             for (int i = 0; Q[i]; i++) run(db, &ok, Q[i], "s", was);
             audit(app, w, &ok, "delete_role", was, "");
         }
+        open = false;
         if (finish(app, ok, resp)) lyn_admin_reply(resp, 200, ok_with("deleted", lyn_bool(old != NULL)));
         goto out;
     }
@@ -545,7 +554,6 @@ static void api_roles(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpR
     for (size_t i = 0; i < lyn_arr_len(want); i++) add_text(keys, lyn_as_str(lyn_arr_get(want, i), ""));
     if (!may_give(app, w, keys, resp)) goto done;
 
-    lyn_db_begin(db);
     if (!old) {
         run(db, &ok, "INSERT INTO lyn_roles (name, label, description) VALUES (?, ?, ?)", "sss", slug, name, desc);
         id = lyn_db_last_insert_id(db);
@@ -566,6 +574,7 @@ static void api_roles(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpR
         }
     }
     audit(app, w, &ok, old ? "update_role" : "create_role", slug, name);
+    open = false;
     if (finish(app, ok, resp)) {
         LynVal *now = roles(db);
         const LynVal *r = with_id(now, id);
@@ -576,6 +585,7 @@ done:
     free(name); free(given); free(desc);
     lyn_free(want);
 out:
+    if (open) lyn_db_rollback(db); /* refused */
     lyn_free(all);
     lyn_free(keys);
 }
@@ -583,21 +593,22 @@ out:
 static void api_groups(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
     if (!lyn_admin_method(rc, resp, "POST, DELETE")) return;
     LynDb *db = app->perms->db;
-    bool del = is_method(rc, "DELETE"), ok = true;
+    bool del = is_method(rc, "DELETE"), ok = true, open = true; /* what is checked is still so when it is changed: one transaction */
     if (!del && !json_body(rc, resp)) return;
     int64_t id = id_of(rc);
     if (del && !id) { lyn_admin_fail(resp, 400, "User group id is required"); return; }
+    if (!lyn_db_begin(db)) { finish(app, false, resp); return; }
     LynVal *all = roles(db), *list = groups(db, all), *keys = lyn_arr();
     const LynVal *old = id ? with_id(list, id) : NULL, *had = lyn_obj_get(old, "roleIds");
     for (size_t i = 0; i < lyn_arr_len(had); i++) role_keys(with_id(all, lyn_arr_get(had, i)->u.i), keys);
     if (del) {
         if (old && !may_give(app, w, keys, resp)) goto out;
-        lyn_db_begin(db);
         if (old) {
             static const char *const Q[] = {"DELETE FROM lyn_rbac_group_roles WHERE group_id = ?", "DELETE FROM lyn_rbac_group_members WHERE group_id = ?", "DELETE FROM lyn_rbac_groups WHERE id = ?", NULL};
             for (int i = 0; Q[i]; i++) run(db, &ok, Q[i], "i", id);
             audit(app, w, &ok, "delete_group", lyn_obj_get_str(old, "slug", ""), "");
         }
+        open = false;
         if (finish(app, ok, resp)) lyn_admin_reply(resp, 200, ok_with("deleted", lyn_bool(old != NULL)));
         goto out;
     }
@@ -632,7 +643,6 @@ static void api_groups(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
     }
     if (!may_give(app, w, keys, resp)) goto done;
 
-    lyn_db_begin(db);
     if (!old) {
         run(db, &ok, "INSERT INTO lyn_rbac_groups (name, slug, description) VALUES (?, ?, ?)", "sss", name, slug, desc);
         id = lyn_db_last_insert_id(db);
@@ -653,6 +663,7 @@ static void api_groups(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttp
         }
     }
     audit(app, w, &ok, old ? "update_group" : "create_group", slug, name);
+    open = false;
     if (finish(app, ok, resp)) {
         LynVal *now = groups(db, all);
         const LynVal *g = with_id(now, id);
@@ -663,6 +674,7 @@ done:
     free(name); free(given); free(desc);
     lyn_free(want);
 out:
+    if (open) lyn_db_rollback(db); /* refused */
     lyn_free(all);
     lyn_free(list);
     lyn_free(keys);
@@ -742,6 +754,7 @@ void lyn_admin_rbac(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, const char
     bool db = app->perms && app->perms->db;
     if (strcmp(action, "rbac") == 0) {
         if (!lyn_admin_method(rc, resp, "GET")) return;
+        if (db && lyn_db_unreadable(app->perms->db)) { failed(app, "The database can't be read", resp); return; }
         LynVal *all = db ? roles(app->perms->db) : lyn_arr(), *r = lyn_arr(), *g = db ? groups(app->perms->db, all) : lyn_arr(), *out = ok_with("dbAvailable", lyn_bool(db));
         for (size_t i = 0; i < lyn_arr_len(all); i++) lyn_arr_push(r, shown(lyn_arr_get(all, i)));
         lyn_free(all);
@@ -757,6 +770,7 @@ void lyn_admin_rbac(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, const char
     for (int i = 0; i < 4; i++) if (strcmp(A[i].name, action) == 0) what = A[i].what;
     if (what < 0) lyn_admin_fail(resp, 404, "Unknown admin API endpoint");
     else if (!db) lyn_admin_fail(resp, 422, "Access Control needs a database: name one under \"database\" in lyn.json.");
+    else if (lyn_db_unreadable(app->perms->db)) failed(app, "The database can't be read", resp);
     else if (what == 0) api_permissions(app, rc, w, resp);
     else if (what == 1) api_roles(app, rc, w, resp);
     else if (what == 2) api_groups(app, rc, w, resp);

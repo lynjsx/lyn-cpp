@@ -55,6 +55,17 @@ static const Case TUNNELS[] = {
     {"an address of the network", {"X-Forwarded-For", "192.168.1.20"}},
     {"only the name", {"X-Forwarded-Host", "abc.example-tunnel.dev"}},
     {"a name behind a local address", {"X-Forwarded-For", "127.0.0.1", "X-Forwarded-Host", "localhost, abc.example-tunnel.dev"}},
+    {"Forwarded, for= after a space", {"Forwarded", "proto=https for=203.0.113.9"}},
+    {"Forwarded, this computer after a space", {"Forwarded", "proto=https for=127.0.0.1"}},
+    {"Forwarded, for= without an address", {"Forwarded", "for="}},
+    {"Forwarded, for= with an empty text", {"Forwarded", "for=\"\""}},
+    {"Forwarded, no pairs", {"Forwarded", "127.0.0.1"}},
+    {"Forwarded, no name", {"Forwarded", "for=127.0.0.1;=x"}},
+    {"Forwarded, a quote that isn't closed", {"Forwarded", "for=\"127.0.0.1"}},
+    {"Forwarded, a quote that ends in a backslash", {"Forwarded", "for=127.0.0.1;ext=\"a\\"}},
+    {"Forwarded, a quote inside of a value", {"Forwarded", "for=127.0.0.1;ext=a\"b"}},
+    {"an open quote around the proxy's own", {"Forwarded", "for=127.0.0.1;ext=\"a, for=203.0.113.9"}},
+    {"only the name, in Forwarded", {"Forwarded", "for=127.0.0.1;Host=\"abc.example-tunnel.dev:443\""}},
     {"a proxy that doesn't say for whom, Via", {"Via", "1.1 edge"}},
     {"the same, X-Forwarded-Proto", {"X-Forwarded-Proto", "https"}},
     {"the same, X_Forwarded_Port", {"X_Forwarded_Port", "443"}},
@@ -72,7 +83,9 @@ static const Case AT_HOME[] = {
     {"two local proxies", {"X-Forwarded-For", "::1, 127.0.0.1:9000", "Via", "1.1 local"}},
     {"other ways to write it", {"X-Forwarded-For", " \"127.8.9.10\" ,::ffff:127.0.0.1,\t::FFFF:7f00:1, LOCALHOST"}},
     {"a list with an end missing", {"X-Forwarded-For", "127.0.0.1, "}},
-    {"parts that say nothing", {"X-Forwarded-For", ", 127.0.0.1, \"\" ,::1", "Forwarded", "for=;for=127.0.0.1"}},
+    {"parts that say nothing", {"X-Forwarded-For", ", 127.0.0.1, \"\" ,::1", "Forwarded", " , for=127.0.0.1;;"}},
+    {"Forwarded in every way it may be written", {"Forwarded", "ext=\"a\\\"b, for=203.0.113.9\";FOR = \"127.0.0.\\1\" , ,for=[::1]:80;by=203.0.113.9;"}},
+    {"Forwarded with a name of this computer", {"Forwarded", "for=\"[::1]:4711\";proto=http;host=\"localhost:8080\""}},
     {"empty headers", {"X-Forwarded-For", "", "Via", "  "}},
 };
 
@@ -178,7 +191,8 @@ int main(void) {
 
     /* Addresses that a redirect may go to: only of this site */
     static const char *const REFUSED[] = {"//evil.example", "/\\evil.example", "\\\\evil.example", "/\t/evil.example", "/\n/evil.example", "/\r/evil.example", "/\r\n/evil.example", "\t//evil.example",
-        " //evil.example", "/\t\\evil.example", "/a\r\nSet-Cookie: x=1", "/\x7f/evil.example", "https://evil.example", "https:evil.example", "evil.example", "javascript:alert(1)", "", NULL};
+        " //evil.example", "/\t\\evil.example", "/a\r\nSet-Cookie: x=1", "/\x7f/evil.example", "https://evil.example", "https:evil.example", "evil.example", "javascript:alert(1)", "http:/evil.example", "https:/\\evil.example", "http:evil.example", "", NULL};
+    CHECK(!lyn_redirect_is_safe("http:/evil.example", 18, 1) && lyn_redirect_is_safe("https://evil.example", 20, 1), "and with other sites allowed, only whole addresses");
     for (int i = 0; REFUSED[i]; i++) CHECK(!lyn_redirect_is_safe(REFUSED[i], strlen(REFUSED[i]), 0), "no redirect to %s", REFUSED[i]);
     CHECK(!lyn_redirect_is_safe("/\0/evil.example", 15, 0) && lyn_redirect_is_safe("/", 1, 0) && lyn_redirect_is_safe("/a?next=//b", 11, 0), "redirects");
 

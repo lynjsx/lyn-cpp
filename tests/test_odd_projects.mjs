@@ -63,6 +63,7 @@ try {
   const none = initialized => ({ connected: true, initialized, stats: { pending: 0, delayed: 0, reserved: 0, failed: 0, queues: {} }, jobs: [], failed: [], progress: [] });
   same(seen.queue, none(true), 'a queue that nobody has used');
   same([(await studio('db/query', { sql: 'DROP TABLE lyn_jobs', allowWrite: true })).status, (await studio('queue')).json], [200, none(false)], 'and one whose table somebody has dropped');
+  same([(await studio('queue/retry', { id: 1 })).status, (await studio('queue/retry', { all: true })).json.retried], [404, 0], 'which has no failed jobs');
   same([(await studio('queue/work', {})).status, (await studio('migrations/run', {})).status, (await studio('env/reveal', { key: 'APP_KEY' })).status], [200, 200, 404], 'actions on nothing');
   same([(await studio('ui/nothing')).status, (await studio('nothing')).status, (await admin('nothing')).status], [404, 404, 404], 'actions that aren\'t there');
   for (const site of ['same-site', 'cross-site', 'junk']) same([(await studio('env/reveal', { key: 'A' }, { 'Sec-Fetch-Site': site })).status, (await admin('schema', undefined, '', { 'Sec-Fetch-Site': site })).status], [403, 403], `from ${site}`);
@@ -77,6 +78,25 @@ try {
   check(!fs.existsSync(path.join(noPages, 'ui/pages')), 'and no page is written there');
 } finally { await s.stop(); }
 
+/* The key column is "member_id", and the table has a column "id" that is something else; one account has no key */
+const cards = app('odd-two-ids', { 'ui/pages/Index.lyncpp': INDEX, 'app/boot.cpp': `${H}
+void lyn_app_bootstrap(lyn::App&) {
+    lyn::Db::execScript("CREATE TABLE IF NOT EXISTS members (id TEXT, member_id INTEGER UNIQUE, name TEXT, email TEXT, role TEXT, password TEXT);");
+    if (!lyn::Db::scalarInt("SELECT COUNT(*) FROM members")) {
+        lyn::Db::exec("INSERT INTO members VALUES ('card-9', 7, 'Ada', 'ada@example.com', 'admin', ?), ('7', 8, 'Bob', 'bob@example.com', 'member', '')", {lyn::Auth::hash("the right one")});
+        lyn::Db::exec("INSERT INTO members VALUES ('9', NULL, 'Nobody', 'no@example.com', 'admin', '')");
+    }
+}
+` }, { auth: { table: 'members', id: 'member_id' } });
+s = await serve(cards, PORT, { env });
+try {
+  same((await studio('impersonation')).json.accounts.map(u => [u.id, u.name]), [[7, 'Ada'], [8, 'Bob']], 'accounts are listed by the configured column');
+  same((await studio('impersonation/start', { id: 7 })).json.currentUser?.name, 'Ada', 'the one that was meant is signed in');
+  const signed = await admin('login', { email: 'ada@example.com', password: 'the right one' });
+  same([signed.status, (await admin('schema', undefined, signed.cookie)).json.user?.name], [200, 'Ada'], 'also with a password');
+  same((await admin('rbac', undefined, signed.cookie)).json.users.map(u => [u.id, u.name]), [['7', 'Ada'], ['8', 'Bob']], 'and roles are given by it');
+} finally { await s.stop(); }
+
 /* A database that can't be opened is an error with its name, not an app without one */
 const locked = app('odd-db', { 'ui/pages/Index.lyncpp': INDEX, 'database/app.sqlite/keep': '' });
 const cant = await run(['serve', locked, '--port', String(PORT)], { timeout: 5000, env });
@@ -86,6 +106,7 @@ check(/The database .*app\.sqlite can't be opened/.test(cant.out), 'a database t
 // Accounts whose table has other columns, a table that can't be read, and names a page can't be called by
 // ---------------------------------------------------------------------------------------------------------------------
 const people = (name, column) => app(name, {
+  '.env': 'APP_KEY=0123456789abcdef0123456789abcdef\nAPI_TOKEN=tok-12345678/x\n',
   'ui/pages/Index.lyncpp': INDEX,
   'app/boot.cpp': `${H}
 void lyn_app_bootstrap(lyn::App&) {
@@ -105,7 +126,7 @@ for (const column of ['full_name', 'username', 'email']) {
     const list = (await studio('impersonation')).json.accounts;
     same(list.map(u => [u.id, u.name, 'password' in u]), [[7, 'ada@example.com', false]], `accounts with ${column} and member_id`);
     const cookie = (await admin('dev-login', { id: 7 })).cookie;
-    same([(await admin('schema', undefined, cookie)).json.user?.name, (await studio('impersonation/start', { id: 7 })).status], ['ada@example.com', 200], 'sign-in and impersonation use that key');
+    same([(await admin('schema', undefined, cookie)).json.user?.name, (await studio('impersonation/start', { id: 7 })).json.currentUser?.id], ['ada@example.com', 7], 'sign-in and impersonation use that key');
     if (column !== 'full_name') continue;
     const dir = path.join(TMP, 'odd-people-full_name'), run_ = q => sql(dir, '.timeout 5000', q);
     /* Roles: all of a change is saved or nothing, and a role that the app gave directly is named so */
@@ -115,7 +136,24 @@ for (const column of ['full_name', 'username', 'email']) {
     await run_("CREATE TRIGGER full BEFORE INSERT ON lyn_role_permissions BEGIN SELECT RAISE(ABORT, 'the disk is full'); END");
     const failed = await admin('rbac/roles', { name: 'Half', permissions: ['reports.see'] }, cookie);
     await run_('DROP TRIGGER full');
+    await run_("CREATE TRIGGER full BEFORE INSERT ON lyn_role_permissions BEGIN SELECT RAISE(ABORT, 'app:S3cr/et@1@db.internal is down, tok-12345678/x'); END");
+    const told = await admin('rbac/roles', { name: 'Half', permissions: ['reports.see'] }, cookie);
+    await run_('DROP TRIGGER full');
+    same([told.status, told.json.error], [500, 'Nothing was saved: ••••••••@db.internal is down, ••••••••'], 'and what the database says is told without secrets');
+    await run_("INSERT INTO lyn_rbac_group_roles VALUES (77, 'staff')");
+    same((await admin('rbac', undefined, cookie)).json.roles.map(r => [r.slug, r.groupIds, r.groupCount]), [['staff', [], 0]], 'a group that isn\'t there isn\'t listed');
     same([failed.status, /Nothing was saved.*the disk is full/.test(failed.json.error), (await admin('rbac', undefined, cookie)).json.roles.map(r => r.slug)], [500, true, ['staff']], 'nothing is left of a role that can\'t be saved');
+    same([(await admin('rbac/inspect?userId=7', undefined, cookie)).status, (await admin('rbac', undefined, cookie)).json.users.map(u => u.id)], [200, ['7']], 'the accounts');
+    /* A database that refuses: the queue says so, and doesn't look empty */
+    await run_("INSERT INTO lyn_jobs (id, type, payload, status, available_at, created_at, updated_at) VALUES (1, 'gone', '{}', 'dead', 0, 0, 0)");
+    await run_("CREATE TRIGGER full BEFORE UPDATE ON lyn_jobs BEGIN SELECT RAISE(ABORT, 'app:S3cr/et@1@db.internal is full'); END");
+    await run_("CREATE TRIGGER full2 BEFORE DELETE ON lyn_jobs BEGIN SELECT RAISE(ABORT, 'the disk is full'); END");
+    const tried = [await studio('queue/retry', { id: 1 }), await studio('queue/retry', { all: true }), await studio('queue/forget', { all: true })];
+    await run_("INSERT INTO lyn_jobs (type, payload, available_at, created_at, updated_at) VALUES ('gone', '{}', 0, 0, 0)");
+    tried.push(await studio('queue/work', {}));
+    await run_('DROP TRIGGER full'); await run_('DROP TRIGGER full2');
+    same(tried.map(r => [r.status, r.json.error]), [[500, '••••••••@db.internal is full'], [500, '••••••••@db.internal is full'], [500, 'the disk is full'], [500, '••••••••@db.internal is full']], 'retry, forget and work say why');
+    await run_('DELETE FROM lyn_jobs');
     /* Sessions end: not used for long, or too old */
     for (const [what, old] of [['nobody has used for a year', 'seen = seen - 31536000'], ['is a year old', 'born = born - 31536000']]) {
       const c = (await admin('dev-login', { id: 7 })).cookie;

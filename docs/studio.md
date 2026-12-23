@@ -10,8 +10,9 @@
 | Auth & Middleware | act as another account; which guards stand before each address |
 | Database | tables, a SQL runner, [migrations](database.md#changing-a-table-later), the queue, the cache |
 | UI & Generator | add a [ready-made component](ui-components.md) or one that others share, make a page for a table, save a component as a file for another app |
+| Activity | [what the app does when nobody looks](#activity): live events, scheduled tasks, mail |
 | Profiler | the last requests, with their queries |
-| Diagnostics | what `lyncpp check` finds, now |
+| Diagnostics | what `lyncpp check` finds, now, and in which files |
 
 ## Who can open it
 
@@ -31,9 +32,33 @@ A setting whose name has `secret`, `pass`, `token`, `key`, `private`, `credentia
 (`sk_l••••••••3f9a`; under 8 characters, nothing of it). **Unmask** shows the whole value and **Copy** copies it: both ask
 `POST /_lyn/studio/api/env/reveal`, which gives only what the `.env` file sets, not the process environment.
 
-A column that is called a password, a token, a secret or an API key shows `[hidden]` instead of its value, in the tables and
-in the SQL runner. The profiler hides passwords, tokens and cookies, also in addresses (`?token=...`, and the path where the
-route calls it one: `/reset/{token}`), and the values of queries that write them. The cache tab lists keys, never values.
+A column that is called a password, a token, a secret or an API key shows `[hidden]` instead of its value, in the tables and in
+the SQL runner. Messages of errors, also the Admin Console's, lose the user and password in addresses (`redis://•••@host`,
+`•••@host`), what follows `password=`, and the values of the secret settings. The profiler hides passwords, tokens and cookies,
+also in addresses (`?token=...`, and the path where the route calls it one: `/reset/{token}`), and the values of queries that
+write them. The cache tab lists keys, never values.
+
+## Activity
+
+**Live Hub** shows the channels of `lyn::Live::allow` and those that have events, how many pages follow each, and the last 50
+events with their value. **Send** publishes one, as `lyn::Live::emit` does, so the pages that follow the channel get it. It says so
+when no page may follow that name. Events are in the memory of the server: after each change of a file the list starts empty.
+
+**Schedules** shows every [`@Scheduled`](queue-and-schedule.md#by-the-clock) function, when it runs next, and how its last run
+went. **Run now** runs one, due or not:
+
+- in a process of its own, as from the scheduler: nobody is signed in and there is no request. A function that crashes or calls
+  `exit` doesn't take the server along. What it prints is in the terminal of `lyncpp serve`. What the app keeps in memory
+  isn't there, so an app with `"database": ":memory:"` can't use it.
+- It doesn't count as the run of this minute. It is refused while the function runs in this server, or by another **Run now**.
+- After three seconds the page goes on, and the result is in the list later.
+
+**Sent Mail** shows the last mails that the app sent or failed to send, also those of `lyncpp queue:work`.
+
+For these pages the last 50 mails (24 hours, 8 MB, 256 KB of each text) and the last run of each task are kept in
+`.lyn-cache/studio`, which only you can read. Mails hold sign-in links and people's addresses, so none are kept in production,
+with `MAIL_DRIVER=fake`, on another computer than the one `lyncpp serve` was started on, or when nobody has opened Studio for
+24 hours; then those that were there are deleted. In containers, give the server and the worker the same `hostname`.
 
 ## SQL
 

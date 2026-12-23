@@ -7,11 +7,11 @@ import { ROOT, app, ask, check, done, rpc, same, scripts, serve, shape, sleep, P
 
 /* The files every Lyn port serves: copied from lyn-php's src/Dev/ui, never edited here */
 const SHARED = {
-  'studio.html': '04cc6107cf1c3238d978b1d9bfcdb471a52253e23639d1922503d72c4b33a1e2',
-  'studio-graph.js': '69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c',
-  'admin.html': '9db13d259400e20d6bf354fabc84efa76c0f2383d833af903db3b1ad12124925',
-  'admin-login.html': '6bf88d207a20a44813e0b7640e2326c5bbe7a8d5819b4a17a820387a6501e530',
-  'admin-forbidden.html': 'c0b658c5f8856905640bf945a088e5dd4a6d3075995d7f436e794ab0940e8bcc',
+  'studio.html': '1af507295f019ce5d2013dccbcea52c4df0565350ab44c1b7bfd67b395355c7c',
+  'studio-graph.js': '7fa92d536a4584e9d39c6a51505d993c2cf44e47338fc7f1133c532c4e035125',
+  'admin.html': 'f9b534977f4673dbffa9e72bfd425f4fba7b3fb0e84acf7d586c30bf368269ec',
+  'admin-login.html': '5220f7b6c6574481085bf999c6433bf12d7172de22af5c00d9eecd8f4c4ddc14',
+  'admin-forbidden.html': '0bed1b8ecdfe8ff33415ce8d042afc007ca486075eadeed1a5bd02b8ab32e16a',
 };
 for (const [file, hash] of Object.entries(SHARED))
   same(createHash('sha256').update(fs.readFileSync(path.join(ROOT, 'runtime/ui', file))).digest('hex'), hash, `runtime/ui/${file} is lyn-php's file, byte for byte`);
@@ -133,8 +133,8 @@ same((await get('overview', { Host: 'localhost:81', Origin: 'http://localhost:81
 for (const [what, headers] of [['Origin: null', { Origin: 'null' }], ['a page on another port of this computer', { 'Sec-Fetch-Site': 'same-site' }]]) same((await get('overview', headers)).status, 403, `${what} may not`);
 
 const MUTATIONS = ['impersonation/start', 'impersonation/stop', 'env/reveal', 'db/query', 'migrations/run', 'migrations/rollback', 'queue/work', 'queue/retry', 'queue/forget',
-  'cache/forget', 'cache/flush', 'profiler/clear', 'ui/remote/install', 'ui/add', 'ui/crud', 'ui/export', 'ui/install'];
-const READS = ['overview', 'routes', 'graph', 'services', 'middlewares', 'impersonation', 'db/tables', 'migrations', 'queue', 'cache', 'profiler', 'ui/catalog', 'diagnostics'];
+  'cache/forget', 'cache/flush', 'profiler/clear', 'ui/remote/install', 'ui/add', 'ui/crud', 'ui/export', 'ui/install', 'live/send', 'schedules/run', 'mail/clear'];
+const READS = ['overview', 'routes', 'graph', 'services', 'middlewares', 'impersonation', 'db/tables', 'migrations', 'queue', 'cache', 'profiler', 'ui/catalog', 'diagnostics', 'live', 'schedules'];
 for (const a of MUTATIONS) {
   const g = await get(a, X);
   same([g.status, g.headers.allow], [405, 'POST'], `${a} takes only a POST`);
@@ -143,7 +143,7 @@ for (const a of MUTATIONS) {
   same((await post(a, {}, { Origin: 'http://localhost:1' })).status, 403, `${a} with another Origin`);
 }
 for (const a of READS) same((await get(a)).status, 200, `${a} can be read`);
-for (const a of ['ui/remote', 'ui/remote/preview?file=price/README.md']) {
+for (const a of ['ui/remote', 'ui/remote/preview?file=price/README.md', 'mail']) {
   same((await get(a)).status, 403, `${a} without X-Lyn-Studio`);
   same((await get(a, { ...X, 'Sec-Fetch-Site': 'same-origin' })).status, 200, `${a} with it`);
 }
@@ -153,7 +153,7 @@ for (const [what, h] of [['no Sec-Fetch-Site', {}], ['same-site', { 'Sec-Fetch-S
 /* ---------------- overview ---------------- */
 const FRAMEWORK = { name: 'string', id: 'string', lang: 'string', version: 'string', fileExt: 'string', runtime: 'string', runtimeVersion: 'string', componentsRepo: 'string', keywords: ['string'] };
 const FEATURES = ('overview.summary overview.env overview.cache routes.pages routes.endpoints routes.rpc routes.services routes.playground graph auth.impersonation auth.matrix '
-  + 'auth.global auth.builtin db.tables db.sql db.migrations db.queue ui.catalog ui.remote ui.crud ui.export ui.install profiler diagnostics').split(' ');
+  + 'auth.global auth.builtin db.tables db.sql db.migrations db.queue ui.catalog ui.remote ui.crud ui.export ui.install profiler activity.live activity.schedules activity.mail diagnostics diagnostics.files').split(' ');
 const o = (await get('overview')).json;
 shape(o, { root: 'string', navigation: 'string', filesCount: 'number', componentsCount: 'number', interactiveComponentsCount: 'number', staticComponentsCount: 'number', pagesCount: 'number',
   endpointsCount: 'number', serverFunctionsCount: 'number', dbConnected: 'boolean', dbDriver: 'string', tablesCount: 'number', recentRequests: 'number', recentErrors: 'number',
@@ -163,7 +163,7 @@ same([o.framework.id, o.framework.lang, o.framework.fileExt, o.framework.runtime
 check(/^\d+\.\d+\.\d+$/.test(o.framework.version), 'the version', o.framework.version);
 check(o.framework.keywords.every(k => /^\w+$/.test(k)), 'keywords are words');
 same(o.features, FEATURES, 'every section');
-same(Object.keys(o.text).sort(), ['accountsEmpty', 'bundlePlaceholder', 'cacheEmpty', 'crudAuthLabel', 'dbNotConnected', 'envEmpty', 'middlewareEmpty', 'queueEmpty', 'queueProgressEmpty', 'rpcPlaceholder', 'servicesEmpty'], 'every text');
+same(Object.keys(o.text).sort(), ['accountsEmpty', 'bundlePlaceholder', 'cacheEmpty', 'crudAuthLabel', 'dbNotConnected', 'envEmpty', 'liveEmpty', 'liveEventsEmpty', 'mailEmpty', 'middlewareEmpty', 'queueEmpty', 'queueProgressEmpty', 'rpcPlaceholder', 'schedulesEmpty', 'schedulesNote', 'servicesEmpty'], 'every text');
 check(!/php|\$app|composer|LynVal|void\)/i.test(JSON.stringify([o.text, o.framework])), 'no text of another language', JSON.stringify(o.text));
 same([o.pagesCount, o.endpointsCount, o.serverFunctionsCount, o.componentsCount, o.interactiveComponentsCount, o.filesCount], [2, 3, 1, 4, 1, 4], 'what the app has');
 const env = Object.fromEntries(o.env.map(e => [e.key, e]));
@@ -305,7 +305,7 @@ check(fs.readFileSync(path.join(dir, 'ui/components/MyBox.lyncpp'), 'utf8').incl
 for (const [what, b] of Object.entries({ 'no JSON': '{', 'another schema': '{"schema":"x","name":"A","source":"x"}', 'a path as its name': JSON.stringify({ schema: 'lyn-ui/v1', name: '../../x', source: CARD }), 'a source that doesn\'t compile': JSON.stringify({ schema: 'lyn-ui/v1', name: 'Bad', source: 'lyn::Node Bad() { return <p>; }' }) }))
   same((await post('ui/install', { bundle: b })).status, 422, `a bundle with ${what}`);
 same([(await post('ui/install', {})).status, (await post('ui/install', { bundle: mine })).status], [400, 409], 'nothing, and twice');
-same((await get('diagnostics')).json, { files: 6, problems: [] }, 'diagnostics');
+same((await get('diagnostics')).json, { files: 6, problems: [], checked: ['ui/Api.lyncpp', 'ui/components/Card.lyncpp', 'ui/components/MyBox.lyncpp', 'ui/pages/Index.lyncpp', 'ui/pages/Layout.lyncpp', 'ui/pages/Staff.lyncpp'].map(file => ({ file, errors: 0, warnings: 0 })) }, 'diagnostics');
 
 const settle = async what => { for (let i = 0; i < 300; i++) { await sleep(100); try { if ((await ask(s, what)).status === 200) return true; } catch { /* starting again */ } } return false; };
 const crud = (await post('ui/crud', { model: 'teas' })).json;

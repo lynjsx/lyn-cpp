@@ -269,7 +269,8 @@ static bool ip_in_csv(const char *ip, const char *csv) {
 }
 
 char *lyn_resolve_client_ip(const char *remote_addr, const char *xff_hdr, const char *trusted_proxies_csv) {
-    const char *rem = (remote_addr && *remote_addr) ? remote_addr : "127.0.0.1";
+    const char *rem = remote_addr ? remote_addr : "";
+    if (!*rem) return lyn_strdup(""); /* nobody knows who it is: not this computer, and no proxy that somebody trusts */
     /* H-07: Only honor X-Forwarded-For when direct peer is an explicitly trusted proxy */
     if (!xff_hdr || !*xff_hdr || !ip_in_csv(rem, trusted_proxies_csv)) {
         return lyn_strdup(rem);
@@ -1040,11 +1041,7 @@ static bool smtp_cmd(int fd, char want, const char *fmt, const char *arg) {
 static bool address_is_near(int fd);
 
 /* Hands the message to a relay. Without TLS, so only to one on this computer or this network */
-static bool smtp_send(const LynMailer *m, const char *from, const char *to, const char *raw) {
-    char f[320], t[320];
-    mail_address(from, f, sizeof(f));
-    mail_address(to, t, sizeof(t));
-    if (!*f || !*t) { fprintf(stderr, "[lyn] mail: \"%s\" or \"%s\" is no address\n", from, to); return false; }
+static bool smtp_send(const LynMailer *m, const char *f, const char *t, const char *raw) {
     int fd = dial(m->smtp_host, m->smtp_port, 5);
     if (fd < 0) { fprintf(stderr, "[lyn] mail: no connection to %s:%d\n", m->smtp_host, m->smtp_port); return false; }
     bool ok = address_is_near(fd);
@@ -1063,7 +1060,15 @@ bool lyn_mailer_send(LynMailer *m, const char *from, const char *to,
     char *raw = lyn_smtp_format_message(from, to, subject, body, is_html, err, sizeof(err));
     if (!raw) { fprintf(stderr, "[lyn] mail: %s\n", err); return false; }
     bool ok = false;
-    if (m->driver == LYN_MAIL_SMTP) ok = smtp_send(m, from, to, raw);
+    char f[320], t[320];
+    mail_address(from, f, sizeof(f));
+    mail_address(to, t, sizeof(t));
+    if (m->driver == LYN_MAIL_SMTP && (!*f || !*t)) { /* nothing is handed over */
+        fprintf(stderr, "[lyn] mail: \"%s\" or \"%s\" is no address\n", from, to);
+        free(raw);
+        return false;
+    }
+    if (m->driver == LYN_MAIL_SMTP) ok = smtp_send(m, f, t, raw);
     else if (m->driver == LYN_MAIL_NONE) fprintf(stderr, "[lyn] mail not sent: set MAIL_DRIVER=smtp or log\n");
     else {
         pthread_mutex_lock(&m->mu);
@@ -1090,6 +1095,12 @@ bool lyn_mailer_send(LynMailer *m, const char *from, const char *to,
             } else if (fd >= 0) close(fd);
         }
         pthread_mutex_unlock(&m->mu);
+    }
+    if (m->note && m->driver != LYN_MAIL_FAKE) {
+        LynMailNote n = {from, to, subject ? subject : "", body ? body : "", is_html, raw,
+                         m->driver == LYN_MAIL_SMTP ? "smtp" : m->driver == LYN_MAIL_LOG ? "log" : "none",
+                         !ok ? "failed" : m->driver == LYN_MAIL_LOG ? "logged" : "sent"};
+        m->note(m->note_ctx, &n);
     }
     free(raw);
     return ok;
@@ -1130,6 +1141,13 @@ void lyn_live_allow_channel(LynLive *l, const char *channel_or_prefix, const cha
     pthread_mutex_unlock(&l->mu);
 }
 
+static bool is_wildcard(const char *name) { size_t n = strlen(name); return n && name[n - 1] == '*'; }
+
+/* A rule as the app wrote it, and a channel */
+static bool rule_matches(const char *rule, const char *channel) {
+    return strcmp(rule, channel) == 0 || (is_wildcard(rule) && strncmp(channel, rule, strlen(rule) - 1) == 0);
+}
+
 /* "owner": of "job:<number>" the account that queued the job, of any other channel the id after the last ':' */
 static bool live_is_owner(LynLive *l, const char *channel, const char *user_id) {
     if (!user_id || !*user_id) return false;
@@ -1155,10 +1173,7 @@ bool lyn_live_authorize(LynLive *l, const char *channel, const char *user_id, co
     for (size_t i = 0; i < l->allowed_channels->u.o.len; i++) {
         const char *pat = l->allowed_channels->u.o.entries[i].key;
         const char *pol = lyn_as_str(l->allowed_channels->u.o.entries[i].val, "deny");
-        size_t plen = strlen(pat);
-        bool match = (strcmp(pat, channel) == 0) ||
-                     (plen > 0 && pat[plen - 1] == '*' && strncmp(channel, pat, plen - 1) == 0);
-        if (!match) continue;
+        if (!rule_matches(pat, channel)) continue;
         if (strcmp(pol, "public") == 0) { allowed = true; break; }
         if (strcmp(pol, "auth") == 0 && user_id && *user_id) { allowed = true; break; }
         if (strncmp(pol, "role:", 5) == 0 && user_role && strcmp(user_role, pol + 5) == 0) { allowed = true; break; }
@@ -1243,6 +1258,87 @@ char *lyn_live_etag(int64_t cursor) {
     char buf[64];
     snprintf(buf, sizeof(buf), "W/\"live-%lld\"", (long long)cursor);
     return lyn_strdup(buf);
+}
+
+void lyn_live_follow(LynLive *l, LynLiveStream *s) {
+    pthread_mutex_lock(&l->mu);
+    s->next = l->streams;
+    l->streams = s;
+    pthread_mutex_unlock(&l->mu);
+}
+
+void lyn_live_unfollow(LynLive *l, LynLiveStream *s) {
+    pthread_mutex_lock(&l->mu);
+    for (LynLiveStream **p = &l->streams; *p; p = &(*p)->next) if (*p == s) { *p = s->next; break; }
+    pthread_mutex_unlock(&l->mu);
+}
+
+bool lyn_live_has_rule(LynLive *l, const char *channel) {
+    bool has = false;
+    pthread_mutex_lock(&l->mu);
+    /* (a page names its channels with commas between them, so it can't follow one that has a comma) */
+    for (size_t i = 0; i < l->allowed_channels->u.o.len && !strchr(channel, ','); i++) has = has || rule_matches(l->allowed_channels->u.o.entries[i].key, channel);
+    pthread_mutex_unlock(&l->mu);
+    return has;
+}
+
+/* The streams that follow a channel this rule matches; each counts once */
+static int64_t subscribers_of(const LynLive *l, const char *rule) {
+    int64_t n = 0;
+    for (const LynLiveStream *s = l->streams; s; s = s->next) {
+        bool one = false;
+        for (const char *p = s->channels; *p && !one;) {
+            size_t len = strcspn(p, ",");
+            char *name = lyn_strndup(p, len);
+            one = rule_matches(rule, name);
+            free(name);
+            p += len + (p[len] ? 1 : 0);
+        }
+        n += one;
+    }
+    return n;
+}
+
+static void add_channel(const LynLive *l, LynVal *seen, LynVal *out, const char *name, size_t most) {
+    if (lyn_arr_len(out) >= most || !*name || lyn_obj_has(seen, name)) return;
+    LynVal *c = lyn_obj();
+    lyn_obj_set_bool(seen, name, true);
+    lyn_obj_set_str(c, "name", name);
+    lyn_obj_set_bool(c, "pattern", is_wildcard(name));
+    lyn_obj_set_int(c, "subscribers", subscribers_of(l, name));
+    lyn_arr_push(out, c);
+}
+
+LynVal *lyn_live_overview(LynLive *l, size_t max_channels, size_t max_events) {
+    LynVal *o = lyn_obj(), *channels = lyn_arr(), *events = lyn_arr(), *seen = lyn_obj();
+    pthread_mutex_lock(&l->mu);
+    for (size_t i = 0; i < l->allowed_channels->u.o.len; i++) add_channel(l, seen, channels, l->allowed_channels->u.o.entries[i].key, max_channels);
+    for (size_t i = l->events->u.a.len; i > 0; i--) {
+        const LynVal *ev = l->events->u.a.items[i - 1];
+        add_channel(l, seen, channels, lyn_obj_get_str(ev, "channel", ""), max_channels);
+        if (lyn_arr_len(events) >= max_events) continue;
+        LynVal *e = lyn_obj();
+        lyn_obj_set_int(e, "id", lyn_obj_get_int(ev, "cursor", 0));
+        lyn_obj_set_str(e, "channel", lyn_obj_get_str(ev, "channel", ""));
+        lyn_obj_set(e, "event", lyn_null());
+        lyn_obj_set(e, "payload", lyn_clone(lyn_obj_get(ev, "payload")));
+        lyn_obj_set_int(e, "createdAt", lyn_obj_get_int(ev, "ts", 0));
+        lyn_arr_push(events, e);
+    }
+    for (const LynLiveStream *s = l->streams; s; s = s->next) {
+        for (const char *p = s->channels; *p;) {
+            size_t len = strcspn(p, ",");
+            char *name = lyn_strndup(p, len);
+            add_channel(l, seen, channels, name, max_channels);
+            free(name);
+            p += len + (p[len] ? 1 : 0);
+        }
+    }
+    pthread_mutex_unlock(&l->mu);
+    lyn_free(seen);
+    lyn_obj_set(o, "channels", channels);
+    lyn_obj_set(o, "events", events);
+    return o;
 }
 
 /* =========================================================================

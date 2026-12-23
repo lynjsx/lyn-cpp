@@ -36,3 +36,5 @@ There is no TLS and no sign-in to the mail server. Use a relay on this computer 
 
 A fourth value `true` sends HTML instead of plain text, and a fifth names another sender. An address or subject with a line break
 in it is refused.
+
+While developing, [Studio](studio.md#activity) shows the last mails under **Activity**, also those that failed.

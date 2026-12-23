@@ -77,7 +77,8 @@ Minute, hour, day, month, day of the week: 8:30 from Monday to Friday, in the ti
 | `*/15 * * * *` | every 15 minutes |
 | `0 9 1 * *` | at 9:00 on the first of the month |
 
-`lyncpp schedule:list` shows them. Each server runs the schedule: with two servers, a function runs twice.
+`lyncpp schedule:list` shows them, and [Studio](studio.md#activity) when each runs next and how it went; **Run now** runs one at once.
+Each server runs the schedule: with two servers, a function runs twice.
 
 ## Long jobs
 

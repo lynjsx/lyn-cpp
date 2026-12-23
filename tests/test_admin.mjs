@@ -1,8 +1,9 @@
 // The Admin Console: the shared pages and every action of their API, as docs/studio-api.md in lyn-php says (the shape
 // of each answer, who may ask, and what an account may hand out).   node tests/test_admin.mjs
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, app, ask, check, done, page, rpc, run, same, scripts, serve, shape, PORT } from './lib.mjs';
+import { ROOT, app, ask, check, done, page, rpc, run, same, scripts, serve, shape, sleep, PORT } from './lib.mjs';
 
 const H = '#include <lyn/lyn.hpp>\n';
 const files = {
@@ -327,6 +328,19 @@ try {
     check(r.status === 422 && made.status === 422 && r.json.ok === false && /^Role #.* not found\.$/.test(r.json.error), `a role that isn't there: ${JSON.stringify(bad)}`, `${r.status} ${r.text} ${made.status} ${made.text}`);
   }
   same((await get('rbac', ada)).json.groups, before, 'and no group was changed or made');
+  for (const id of [999, '999']) {
+    same((await role({ id, name: 'x', permissions: ['teas.view'] })).json, { ok: false, error: 'Role #999 not found.' }, `no role ${JSON.stringify(id)}`);
+    same((await group({ id, name: 'x', roleIds: [rid], memberIds: ['2'] })).json, { ok: false, error: 'User group #999 not found.' }, `no group ${JSON.stringify(id)}`);
+  }
+  same((await get('rbac', ada)).json.groups, before, 'and nothing was changed for these either');
+  // Another process takes the role away while this one is about to give it
+  const doomed = (await role({ name: 'Doomed' })).json.role.id, other = spawn('sqlite3', ['-batch', path.join(dir, 'database/app.sqlite')], { stdio: ['pipe', 'pipe', 'inherit'] });
+  other.stdin.write("BEGIN IMMEDIATE;\nDELETE FROM lyn_roles WHERE name = 'doomed';\nSELECT 'has it';\n");
+  await new Promise(r => other.stdout.once('data', r));
+  const late = group({ id: g1.json.group.id, name: 'Changed', roleIds: [doomed], memberIds: [] });
+  await sleep(700);
+  other.stdin.end('COMMIT;\n');
+  same([(await late).status, (await late).json?.error, (await get('rbac', ada)).json.groups], [422, `Role #${doomed} not found.`, before], 'a role is looked up and given in one transaction');
   same((await group({ id: g1.json.group.id, name: 'Night Shift', roleIds: [String(big.id)], memberIds: ['2'] })).json?.group?.roleIds, [big.id], 'an id as text is one');
   const custom = await post('rbac/permissions', { key: ' Billing.Export_Invoices ', category: 'Money' }, ada);
   same([custom.json.permission.key, custom.json.permission.label, custom.json.permission.category, custom.json.permission.isCustom, custom.json.permission.sources[0].kind], ['billing.export_invoices', 'Billing — Export Invoices', 'Money', true, 'custom'], 'a permission of its own');
@@ -429,5 +443,29 @@ try {
 s = await serve(dir, PORT, at(LIVE));
 try {
   same([(await ask(s, '/_lyn/admin')).status, (await get('schema')).status, (await ask(s, '/_lyn/admin')).text.includes('LYN_ADMIN_PASSWORD_HASH')], [403, 403, true], 'on a live site it stays shut, and says what it needs');
+} finally { await s.stop(); }
+
+/* ---------------- everything the app has, and what its functions say when they fail ---------------- */
+const SAYS = 'app:S3cr/et@1@cache.internal is down, password=hunter2, tok-12345678/x', MASKED = '••••••••@cache.internal is down, password=••••••••, ••••••••';
+dir = app('admin-all', { 'app/boot.cpp': `${H}void lyn_app_bootstrap(lyn::App&) { lyn::Admin::add({.id = "odd", .title = "Odd", .run = [](const lyn::Json&) -> lyn::Json { throw std::runtime_error("${SAYS}"); }}); }\n`,
+  '.env': 'APP_KEY=0123456789abcdef0123456789abcdef\nAPI_TOKEN=tok-12345678/x\n',
+  'ui/pages/Index.lyncpp': page('Index', '    auto n = lyn::state(0);\n    return <button onClick={[&] { n = count_one(); n = admin_two(); }}>{n}</button>;', '// @Public\nint count_one() { return 1; }\n// @Public\nint admin_two() { return 2; }'),
+  'ui/Actions.lyncpp': `${H}
+// @Endpoint("GET", "/plain")
+int plain() { return 1; }
+// @Endpoint("GET", "/api/admin/down")
+int down() { throw lyn::RpcError("${SAYS}", 503); }
+// @Admin(title="Refuses")
+int refuses() { throw lyn::RpcError("${SAYS}", 409); }
+// @Admin(title="Is broken")
+int broken() { throw std::runtime_error("${SAYS}"); }
+`,
+}, { sources: ['ui'], database: 'database/app.sqlite', admin: { includeAll: true } });
+s = await serve(dir, PORT, at());
+try {
+  const { items } = (await get('schema')).json, found = Object.fromEntries(items.map(i => [i.fn || i.title, i.discovery])), id = t => items.find(i => (i.fn || '').endsWith(t))?.id;
+  same(Object.entries(found).map(([k, v]) => [k.replace(/.*\./, ''), v]).sort(), [['admin_two', 'convention'], ['broken', 'attribute'], ['count_one', 'all'], ['down', 'convention'], ['odd', 'registered'], ['plain', 'all'], ['refuses', 'attribute']], 'why each is there: "all" is only there because the app asked for everything');
+  for (const [fn, status] of [['down', 503], ['refuses', 409], ['broken', 500], ['registered:odd', 500]]) { const r = await invoke(id(fn) ?? fn, {}); same([r.status, r.json.ok, r.json.error], [status, false, MASKED], `what "${fn}" says, without secrets`); }
+  same((await invoke('app:S3cr/et@1@host', {})).json.error, "Unknown admin action '••••••••@host'", 'a refusal too');
 } finally { await s.stop(); }
 done('Admin Console');

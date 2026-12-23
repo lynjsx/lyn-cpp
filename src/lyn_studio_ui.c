@@ -5,6 +5,7 @@
 #define _DEFAULT_SOURCE /* realpath, in glibc */
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_http.h"
+#include "lyn_activity.h"
 #include "lyn_core.h"
 #include "lyn_compiler.h"
 #include "lyn_crypto.h"
@@ -46,22 +47,18 @@ static int cmp_str_vals(const void *a, const void *b) {
 
 static void reply(LynHttpResponse *resp, int status, LynVal *v) { lyn_dev_reply(resp, status, v); }
 
-static void fail(LynHttpResponse *resp, int status, const char *msg) {
-    LynVal *e = lyn_obj();
-    lyn_obj_set_str(e, "error", msg);
-    reply(resp, status, e);
-}
+static void fail(const LynApp *app, LynHttpResponse *resp, int status, const char *msg) { lyn_studio_fail(app, resp, status, msg); }
 
 /* The fields of a call that have to be text (bit i of flags: the i-th is a true/false). False: one of them is something
  * else, and the call is answered. */
-static bool typed(const LynVal *b, LynHttpResponse *resp, const char *const *texts, const char *const *flags) {
+static bool typed(const LynApp *app, const LynVal *b, LynHttpResponse *resp, const char *const *texts, const char *const *flags) {
     char err[160] = "";
     for (int i = 0; texts[i]; i++) free(lyn_body_text(b, texts[i], err, sizeof(err)));
     for (int i = 0; flags[i]; i++) lyn_body_flag(b, flags[i], err, sizeof(err));
-    if (*err) fail(resp, 422, err);
+    if (*err) fail(app, resp, 422, err);
     return !*err;
 }
-#define TYPED(b, resp, texts, flags) typed(b, resp, (const char *const[]){texts, NULL}, (const char *const[]){flags, NULL})
+#define TYPED(b, resp, texts, flags) typed(app, b, resp, (const char *const[]){texts, NULL}, (const char *const[]){flags, NULL})
 #define EACH(...) __VA_ARGS__
 
 static bool flag_of(const LynVal *b, const char *key) { char ignored[160] = ""; return lyn_body_flag(b, key, ignored, sizeof(ignored)); }
@@ -261,7 +258,7 @@ static void api_catalog(LynApp *app, LynHttpResponse *resp) {
 static void api_add(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     if (!TYPED(lyn_body(rc->req), resp, EACH("name"), EACH("force"))) return;
     char *name = field(lyn_body(rc->req), "name"), err[512] = "";
-    if (!*name) { free(name); fail(resp, 400, "Component name is required"); return; }
+    if (!*name) { free(name); fail(app, resp, 400, "Component name is required"); return; }
     /* the kit's own spelling, whatever case was asked for */
     LynVal *kit = lyn_uikit_catalog();
     const char *found = NULL;
@@ -273,13 +270,13 @@ static void api_add(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
         lynbuf_init(&b);
         lynbuf_appendf(&b, "Unknown UI component '%s'. Available:", name);
         for (size_t i = 0; i < lyn_arr_len(kit); i++) lynbuf_appendf(&b, "%s %s", i ? "," : "", lyn_obj_get_str(lyn_arr_get(kit, i), "name", ""));
-        fail(resp, 404, b.data);
+        fail(app, resp, 404, b.data);
         lynbuf_free(&b);
     } else {
         int status = 500;
         char *path = install_source(app, found, src, NULL, flag_of(lyn_body(rc->req), "force"), &status, err, sizeof(err));
         if (path) installed_answer(app, resp, path);
-        else fail(resp, status, err);
+        else fail(app, resp, status, err);
         free(path);
     }
     free(src);
@@ -313,15 +310,15 @@ static void api_export(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     if (!TYPED(b, resp, EACH("file", "name", "version", "author", "description"), NULL)) return;
     char *rel = field(b, "file"), err[512] = "";
     while (*rel == '/') memmove(rel, rel + 1, strlen(rel));
-    if (!*rel || strstr(rel, "..")) { fail(resp, 400, !*rel ? "Component path is required" : "A path inside the project is needed, without .."); free(rel); return; }
+    if (!*rel || strstr(rel, "..")) { fail(app, resp, 400, !*rel ? "Component path is required" : "A path inside the project is needed, without .."); free(rel); return; }
     char *real = project_file(app, rel);
     LynVal *requires = real ? required_by(app, lyn_paths_rel(app->paths, real)) : lyn_arr();
     free(rel);
-    if (!real) { lyn_free(requires); fail(resp, 404, "Only " LYN_EXT " files inside the project's source folders can be exported"); return; }
+    if (!real) { lyn_free(requires); fail(app, resp, 404, "Only " LYN_EXT " files inside the project's source folders can be exported"); return; }
     char *src = lyn_read_file_alloc(real, NULL);
     const char *base = strrchr(real, '/') ? strrchr(real, '/') + 1 : real;
     LynVal *comps = src ? components_of(src, base, err, sizeof(err)) : NULL;
-    if (!comps) { lyn_free(requires); free(real); free(src); fail(resp, 422, *err ? err : "The file can't be read"); return; }
+    if (!comps) { lyn_free(requires); free(real); free(src); fail(app, resp, 422, *err ? err : "The file can't be read"); return; }
     char stem[96];
     snprintf(stem, sizeof(stem), "%.*s", (int)(strlen(base) - LYN_EXT_LEN), base);
     char *name = field(b, "name"), *version = field(b, "version"), *author = field(b, "author"), *desc = field(b, "description");
@@ -365,11 +362,11 @@ static char *install_bundle(LynApp *app, const char *json, size_t len, bool forc
 static void api_install(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     if (!TYPED(lyn_body(rc->req), resp, EACH("bundle"), EACH("force"))) return;
     char *json = field(lyn_body(rc->req), "bundle"), err[512] = "";
-    if (!*json) { free(json); fail(resp, 400, "Paste a .lyn-ui.json bundle to install"); return; }
+    if (!*json) { free(json); fail(app, resp, 400, "Paste a .lyn-ui.json bundle to install"); return; }
     int status = 500;
     char *path = install_bundle(app, json, strlen(json), flag_of(lyn_body(rc->req), "force"), &status, err, sizeof(err));
     if (path) installed_answer(app, resp, path);
-    else fail(resp, status, err);
+    else fail(app, resp, status, err);
     free(path);
     free(json);
 }
@@ -764,37 +761,37 @@ static bool crud_migration(LynApp *app, const char *table, const CrudField *f, i
 static void crud(LynApp *app, const LynVal *b, const char *model, const char *spec, LynHttpResponse *resp) {
     char err[600] = "";
     bool virt = flag_of(b, "virtual"), auth = flag_of(b, "auth"), force = flag_of(b, "force");
-    if (!*model) { fail(resp, 400, "Model or table name is required"); return; }
-    if (!app->paths->pages[0]) { fail(resp, 422, "This project has no pages folder (lyn.json \"pages\": false)"); return; }
+    if (!*model) { fail(app, resp, 400, "Model or table name is required"); return; }
+    if (!app->paths->pages[0]) { fail(app, resp, 422, "This project has no pages folder (lyn.json \"pages\": false)"); return; }
     /* The table: one that is there under this name or as this model's, else made from the model's name */
     char table[200], slug[80], file[80], comp[96];
     bool exists = find_table(app, model, table, sizeof(table));
     if (!exists) {
-        if (!ident(model)) { fail(resp, 422, "There is no table of this name, and the name of a new model or table takes letters, digits and _"); return; }
+        if (!ident(model)) { fail(app, resp, 422, "There is no table of this name, and the name of a new model or table takes letters, digits and _"); return; }
         table_of(model, table, 80);
     }
-    if (lyn_strncasecmp(table, "lyn_", 4) == 0 || lyn_strncasecmp(table, "_lyn_", 5) == 0) { fail(resp, 422, "The tables whose names start with lyn_ belong to Lyn"); return; }
-    for (const char *p = table; *p; p++) if ((unsigned char)*p < 0x20) { fail(resp, 422, "The table has a line break or another control character in its name: rename it first"); return; }
+    if (lyn_strncasecmp(table, "lyn_", 4) == 0 || lyn_strncasecmp(table, "_lyn_", 5) == 0) { fail(app, resp, 422, "The tables whose names start with lyn_ belong to Lyn"); return; }
+    for (const char *p = table; *p; p++) if ((unsigned char)*p < 0x20) { fail(app, resp, 422, "The table has a line break or another control character in its name: rename it first"); return; }
     CrudField fields[32], given[32];
     CrudKey key = {"id", "id", false};
     int nf = exists ? table_fields(app, table, fields, 32, &key, err, sizeof(err)) : 0;
-    if (nf < 0) { fail(resp, 422, err); return; }
+    if (nf < 0) { fail(app, resp, 422, err); return; }
     if (*spec) {
         int ng = parse_fields(spec, given, 32, err, sizeof(err));
-        if (ng < 0) { fail(resp, 422, err); return; }
+        if (ng < 0) { fail(app, resp, 422, err); return; }
         for (int i = 0; exists && i < ng; i++) {
             bool there = false;
             for (int k = 0; k < nf; k++) if (lyn_strcasecmp(fields[k].name, given[i].name) == 0) { there = true; snprintf(given[i].name, sizeof(given[i].name), "%s", fields[k].name); }
-            if (!there) { snprintf(err, sizeof(err), "The table %.200s has no column %s to edit", table, given[i].name); fail(resp, 422, err); return; }
+            if (!there) { snprintf(err, sizeof(err), "The table %.200s has no column %s to edit", table, given[i].name); fail(app, resp, 422, err); return; }
         }
         memcpy(fields, given, sizeof(fields));
         nf = ng;
     }
-    if (nf == 0) { fail(resp, 422, exists ? "The table has no columns to edit" : "There is no such table: give its fields, e.g. name:string, price:float"); return; }
+    if (nf == 0) { fail(app, resp, 422, exists ? "The table has no columns to edit" : "There is no such table: give its fields, e.g. name:string, price:float"); return; }
     char mig[PATH_MAX] = "", path[PATH_MAX], route[100], full[140];
     if (!exists && waiting_migration(app, table, mig, sizeof(mig))) {
         snprintf(err, sizeof(err), "The migration %.300s makes the table %s and hasn't run yet: run it in Database & Migrations first, or delete the file", mig, table);
-        fail(resp, 409, err);
+        fail(app, resp, 409, err);
         return;
     }
 
@@ -809,14 +806,14 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
         const LynVal *at = lyn_arr_get(app->routes, i);
         if (strcmp(lyn_obj_get_str(at, "path", ""), route) != 0 || strcmp(lyn_obj_get_str(at, "file", ""), path) == 0) continue;
         snprintf(err, sizeof(err), "%.300s already answers at %s, the address of this page", lyn_paths_rel(app->paths, lyn_obj_get_str(at, "file", "")), route);
-        fail(resp, 409, err);
+        fail(app, resp, 409, err);
         return;
     }
     snprintf(full, sizeof(full), "app.pages.%s", comp);
     const LynVal *same = lyn_obj_get(app->components, full);
     if (same && strcmp(lyn_obj_get_str(same, "file", ""), path) != 0) {
         snprintf(err, sizeof(err), "%.300s already has a component %s, which this page would have too", lyn_paths_rel(app->paths, lyn_obj_get_str(same, "file", "")), comp);
-        fail(resp, 409, err);
+        fail(app, resp, 409, err);
         return;
     }
     static const char *const MADE[] = {"create", "delete", NULL};
@@ -826,7 +823,7 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
         const LynVal *have = lyn_obj_get(app->functions, fn);
         if (!have || strcmp(lyn_obj_get_str(have, "file", ""), path) == 0) continue;
         snprintf(err, sizeof(err), "%.300s already has a function %s, which this page would have too", lyn_paths_rel(app->paths, lyn_obj_get_str(have, "file", "")), fn);
-        fail(resp, 409, err);
+        fail(app, resp, 409, err);
         return;
     }
     char *src = crud_source(comp, file, table, slug, route, &key, fields, nf, virt, auth);
@@ -835,9 +832,9 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
     bool ok = names != NULL && write_new(app->paths->pages, comp, src, force, path, sizeof(path), &status, err, sizeof(err));
     lyn_free(names);
     free(src);
-    if (!ok) { fail(resp, status, err); return; }
+    if (!ok) { fail(app, resp, status, err); return; }
     mig[0] = '\0';
-    if (!exists && !crud_migration(app, table, fields, nf, mig, sizeof(mig))) { fail(resp, 500, "The page is written, but its migration can't be"); return; }
+    if (!exists && !crud_migration(app, table, fields, nf, mig, sizeof(mig))) { fail(app, resp, 500, "The page is written, but its migration can't be"); return; }
     LynVal *o = lyn_obj();
     lyn_obj_set_bool(o, "ok", true);
     lyn_obj_set_str(o, "path", lyn_paths_rel(app->paths, path));
@@ -1405,10 +1402,10 @@ static void repo_branch(const LynVal *from, char *repo, size_t rcap, char *branc
     free(b);
 }
 
-static bool check_repo_branch(const char *repo, const char *branch, LynHttpResponse *resp) {
+static bool check_repo_branch(const LynApp *app, const char *repo, const char *branch, LynHttpResponse *resp) {
     char msg[600];
-    if (!valid_repo(repo)) { snprintf(msg, sizeof(msg), "Invalid GitHub repository format '%.300s' (expected owner/repo)", repo); fail(resp, 422, msg); return false; }
-    if (!valid_branch(branch)) { snprintf(msg, sizeof(msg), "Invalid branch name: '%.300s'", branch); fail(resp, 422, msg); return false; }
+    if (!valid_repo(repo)) { snprintf(msg, sizeof(msg), "Invalid GitHub repository format '%.300s' (expected owner/repo)", repo); fail(app, resp, 422, msg); return false; }
+    if (!valid_branch(branch)) { snprintf(msg, sizeof(msg), "Invalid branch name: '%.300s'", branch); fail(app, resp, 422, msg); return false; }
     return true;
 }
 
@@ -1416,9 +1413,9 @@ static void api_remote(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     const LynVal *q = lyn_obj_get(rc->req, "query");
     char repo[256], branch[256], err[600] = "";
     repo_branch(q, repo, sizeof(repo), branch, sizeof(branch));
-    if (!check_repo_branch(repo, branch, resp)) return;
+    if (!check_repo_branch(app, repo, branch, resp)) return;
     LynVal *data = remote_list(app, repo, branch, strcmp(lyn_obj_get_str(q, "refresh", "0"), "1") == 0, err, sizeof(err));
-    if (!data) { fail(resp, 502, err); return; }
+    if (!data) { fail(app, resp, 502, err); return; }
     LynVal *items = lyn_obj_get(data, "items");
     for (size_t i = 0; i < lyn_arr_len(items); i++) {
         LynVal *it = lyn_arr_get(items, i);
@@ -1431,16 +1428,16 @@ static void api_remote(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     reply(resp, 200, data);
 }
 
-static void api_preview(LynReqCtx *rc, LynHttpResponse *resp) {
+static void api_preview(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     const LynVal *q = lyn_obj_get(rc->req, "query");
     char repo[256], branch[256], err[600] = "";
     repo_branch(q, repo, sizeof(repo), branch, sizeof(branch));
     char *file = field(q, "file");
-    if (!*file) { free(file); fail(resp, 400, "File parameter is required"); return; }
-    if (!check_repo_branch(repo, branch, resp)) { free(file); return; }
+    if (!*file) { free(file); fail(app, resp, 400, "File parameter is required"); return; }
+    if (!check_repo_branch(app, repo, branch, resp)) { free(file); return; }
     LynVal *p = remote_preview(file, repo, branch, err, sizeof(err));
     free(file);
-    if (!p) fail(resp, 502, err);
+    if (!p) fail(app, resp, 502, err);
     else reply(resp, 200, p);
 }
 
@@ -1452,20 +1449,20 @@ static void api_remote_install(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp
     repo_branch(b, repo, sizeof(repo), branch, sizeof(branch));
     char *file = field(b, "file"), *commit = field(b, "commit");
     bool force = flag_of(b, "force");
-    if (!*file) { free(file); free(commit); fail(resp, 400, "Component file is required"); return; }
+    if (!*file) { free(file); free(commit); fail(app, resp, 400, "Component file is required"); return; }
     if (*commit && !is_sha(commit)) { /* not: then install what the branch points at, which nobody has looked at */
-        free(file); free(commit); fail(resp, 422, "\"commit\" has to be a whole commit SHA (40 or 64 hex digits)"); return;
+        free(file); free(commit); fail(app, resp, 422, "\"commit\" has to be a whole commit SHA (40 or 64 hex digits)"); return;
     }
-    if (!check_repo_branch(repo, branch, resp)) { free(file); free(commit); return; }
+    if (!check_repo_branch(app, repo, branch, resp)) { free(file); free(commit); return; }
     while (*file == '/') memmove(file, file + 1, strlen(file));
     if (!component_file(file)) {
         snprintf(err, sizeof(err), "Only " LYN_EXT " or .lyn-ui.json component files can be installed: '%.300s'", file);
-        free(file); free(commit); fail(resp, 422, err); return;
+        free(file); free(commit); fail(app, resp, 422, err); return;
     }
     /* the commit the user looked at, not whatever the branch points at by now */
     LynVal *p = remote_preview(file, repo, *commit ? commit : branch, err, sizeof(err));
     free(commit);
-    if (!p) { free(file); fail(resp, 502, err); return; }
+    if (!p) { free(file); fail(app, resp, 502, err); return; }
     char lock_path[PATH_MAX];
     snprintf(lock_path, sizeof(lock_path), "%s/%s", app->root_dir, LOCK_FILE);
     size_t ln = 0;
@@ -1483,7 +1480,7 @@ static void api_remote_install(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp
             snprintf(err, sizeof(err), "%s from %s@%s doesn't match the sha256 in %s: the download was changed on the way, nothing was installed",
                      file, repo, lyn_obj_get_str(p, "commit", ""), LOCK_FILE);
             lyn_free(lock); lyn_free(p); free(file);
-            fail(resp, 409, err);
+            fail(app, resp, 409, err);
             return;
         }
     }
@@ -1498,7 +1495,7 @@ static void api_remote_install(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp
         stem_of(file, stem, sizeof(stem));
         path = install_source(app, stem, lyn_obj_get_str(p, "source", ""), NULL, force, &status, err, sizeof(err));
     }
-    if (!path) { lyn_free(lock); lyn_free(p); free(file); fail(resp, status, err); return; }
+    if (!path) { lyn_free(lock); lyn_free(p); free(file); fail(app, resp, status, err); return; }
     size_t fl = 0;
     char *written = lyn_read_file_alloc(path, &fl), hex[65], when[32];
     lyn_sha256_hex((const uint8_t *)(written ? written : ""), fl, hex);
@@ -1527,7 +1524,7 @@ static void api_remote_install(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp
     free(js);
     if (!locked) {
         snprintf(err, sizeof(err), "Installed %s, but could not write %s", lyn_paths_rel(app->paths, path), LOCK_FILE);
-        fail(resp, 500, err);
+        fail(app, resp, 500, err);
     } else {
         LynVal *o = lyn_obj();
         lyn_obj_set_bool(o, "ok", true);
@@ -1605,16 +1602,6 @@ int lyn_studio_print_demo(const char *dir) {
     return ok ? 0 : 1;
 }
 
-/* This program */
-static bool own_path(char *out, size_t cap) {
-#if defined(__APPLE__)
-    uint32_t room = (uint32_t)cap;
-    return _NSGetExecutablePath(out, &room) == 0;
-#else
-    return snprintf(out, cap, "/proc/self/exe") < (int)cap && access(out, X_OK) == 0;
-#endif
-}
-
 /* The memory a process uses, in bytes; 0: not known */
 static int64_t memory_of(pid_t pid) {
 #if defined(__APPLE__)
@@ -1653,7 +1640,7 @@ static int run_apart(const char *dir, LynBuf *out, LynBuf *says) {
     static const char *const GIVE[] = {"PATH", "LANG", "LYN_CXX", "SDKROOT", "DEVELOPER_DIR", NULL}; /* what a C++ compiler may need */
     char self[PATH_MAX], tmp[PATH_MAX], *envp[8];
     int o[2], e[2], n = 0;
-    if (!own_path(self, sizeof(self))) { lynbuf_puts(says, LYN_TOOL " doesn't find itself\n"); return DEMO_ENDED; }
+    if (!lyn_own_path(self, sizeof(self))) { lynbuf_puts(says, LYN_TOOL " doesn't find itself\n"); return DEMO_ENDED; }
     /* a home and a temporary folder of its own: ~/.ssh, ~/.netrc and what others keep there aren't where it looks */
     if ((size_t)snprintf(tmp, sizeof(tmp), "%s/tmp", dir) >= sizeof(tmp) || !lyn_delete_tree(tmp) || !lyn_mkdir_p(tmp)) return DEMO_ENDED;
     if (pipe(o) != 0) return DEMO_ENDED;
@@ -1871,15 +1858,15 @@ static void api_demo(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
 }
 
 void lyn_studio_ui(LynApp *app, LynReqCtx *rc, const char *a, LynHttpResponse *resp) {
-    if (!app->paths) { fail(resp, 500, "The project's folders aren't known"); return; }
+    if (!app->paths) { fail(app, resp, 500, "The project's folders aren't known"); return; }
     if (strcmp(a, "ui/catalog") == 0) api_catalog(app, resp);
     else if (strcmp(a, "ui/add") == 0) api_add(app, rc, resp);
     else if (strcmp(a, "ui/export") == 0) api_export(app, rc, resp);
     else if (strcmp(a, "ui/install") == 0) api_install(app, rc, resp);
     else if (strcmp(a, "ui/crud") == 0) api_crud(app, rc, resp);
     else if (strcmp(a, "ui/remote") == 0) api_remote(app, rc, resp);
-    else if (strcmp(a, "ui/remote/preview") == 0) api_preview(rc, resp);
+    else if (strcmp(a, "ui/remote/preview") == 0) api_preview(app, rc, resp);
     else if (strcmp(a, "ui/remote/install") == 0) api_remote_install(app, rc, resp);
     else if (strcmp(a, "ui/remote/demo") == 0) api_demo(app, rc, resp);
-    else fail(resp, 404, "Unknown studio endpoint");
+    else fail(app, resp, 404, "Unknown studio endpoint");
 }

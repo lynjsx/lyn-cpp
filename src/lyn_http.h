@@ -65,6 +65,8 @@ bool lyn_http_stream_allowed(LynApp *app, LynVal *req, const char *channels);
 typedef struct LynServer LynServer;
 
 /* A listening socket, or -1 with the reason in err */
+/* macOS: does another program listen on this port at all addresses? One at 127.0.0.1 is let in beside it, and gets only a part of what is asked */
+bool       lyn_server_port_is_shared(const char *host, int port);
 int        lyn_server_listen(const char *host, int port, int *actual_port_out, char *err, size_t err_cap);
 LynServer *lyn_server_start_fd(LynApp *app, int listen_fd);
 LynServer *lyn_server_start(LynApp *app, const char *host, int port, int *actual_port_out);

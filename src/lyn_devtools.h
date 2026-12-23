@@ -49,6 +49,13 @@ bool lyn_body_flag(const LynVal *body, const char *key, char *err, size_t cap); 
 /* A whole number of min or more, also one written as text; fallback when it is missing */
 int64_t lyn_body_int(const LynVal *body, const char *key, int64_t fallback, int64_t min, char *err, size_t cap);
 
+/* The length of the UTF-8 character at s, or 0 when these bytes are none */
+size_t lyn_utf8_at(const unsigned char *s, size_t left);
+/* Is this setting of .env a secret, by its name? */
+bool lyn_env_key_is_secret(const char *key);
+/* The path of this program */
+bool lyn_own_path(char *out, size_t cap);
+
 /* Answers with v (and frees it). Text that isn't UTF-8 stays readable JSON (U+FFFD), and a whole number that JavaScript
  * would round (beyond 2^53) goes as text. */
 void lyn_dev_reply(LynHttpResponse *resp, int status, LynVal *v);

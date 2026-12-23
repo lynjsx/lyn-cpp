@@ -820,8 +820,8 @@ LynVal *lyn_perms_user_roles(LynPermissions *p, const char *user_id) {
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(user_id)); lyn_arr_push(a, lyn_str(user_id));
         LynVal *rows = lyn_db_query(p->db,
             "SELECT role_name FROM lyn_user_roles WHERE user_id = ? UNION "
-            "SELECT r.role_name FROM lyn_rbac_group_roles r JOIN lyn_rbac_group_members m ON m.group_id = r.group_id WHERE m.user_id = ? "
-            "ORDER BY role_name", a);
+            "SELECT r.role_name FROM lyn_rbac_group_roles r JOIN lyn_rbac_group_members m ON m.group_id = r.group_id "
+            "JOIN lyn_rbac_groups g ON g.id = r.group_id WHERE m.user_id = ? ORDER BY role_name", a);
         lyn_free(a);
         for (size_t i = 0; i < lyn_arr_len(rows); i++) {
             lyn_arr_push(out, lyn_str(lyn_obj_get_str(lyn_arr_get(rows, i), "role_name", "")));
@@ -899,7 +899,7 @@ static bool eval_single_perm(LynPermissions *p, const char *user_id, const char 
         const char *rname = lyn_as_str(lyn_arr_get(roles, ri), "");
         if (p->db) {
             LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(rname));
-            LynVal *rows = lyn_db_query(p->db, "SELECT permission_name, effect FROM lyn_role_permissions WHERE role_name = ?", a);
+            LynVal *rows = lyn_db_query(p->db, "SELECT permission_name, effect FROM lyn_role_permissions WHERE role_name = ? AND role_name IN (SELECT name FROM lyn_roles)", a);
             lyn_free(a);
             for (size_t i = 0; i < lyn_arr_len(rows); i++) {
                 LynVal *r = lyn_arr_get(rows, i);

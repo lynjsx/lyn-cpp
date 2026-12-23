@@ -1186,6 +1186,12 @@ bool lyn_app_clear(const char *root_dir) {
     return ok;
 }
 
+static int most_errors_first(const void *a, const void *b) {
+    const LynVal *x = *(LynVal *const *)a, *y = *(LynVal *const *)b;
+    int64_t n = lyn_obj_get_int(y, "errors", 0) - lyn_obj_get_int(x, "errors", 0);
+    return n ? (n > 0 ? 1 : -1) : strcmp(lyn_obj_get_str(x, "file", ""), lyn_obj_get_str(y, "file", ""));
+}
+
 LynVal *lyn_project_check(const char *root_dir) {
     LynPaths *pp = paths_of(root_dir, NULL, false);
     LynVal *lync = lyn_arr(), *helpers = lyn_arr(), *problems = lyn_arr();
@@ -1209,9 +1215,24 @@ LynVal *lyn_project_check(const char *root_dir) {
         lyn_compile_free(res[i]);
     }
     free(res);
-    LynVal *out = lyn_obj();
+    LynVal *out = lyn_obj(), *checked = lyn_arr();
+    for (size_t i = 0; i < n + lyn_arr_len(problems); i++) { /* and the others that a problem names */
+        const char *file = i < n ? lyn_paths_rel(pp, paths[i]) : lyn_obj_get_str(lyn_arr_get(problems, i - n), "file", "");
+        int64_t errs = 0;
+        bool seen = !*file;
+        for (size_t k = 0; k < lyn_arr_len(checked); k++) seen = seen || strcmp(lyn_obj_get_str(lyn_arr_get(checked, k), "file", ""), file) == 0;
+        if (seen) continue;
+        for (size_t k = 0; k < lyn_arr_len(problems); k++) errs += strcmp(lyn_obj_get_str(lyn_arr_get(problems, k), "file", ""), file) == 0;
+        LynVal *o = lyn_obj();
+        lyn_obj_set_str(o, "file", file);
+        lyn_obj_set_int(o, "errors", errs);
+        lyn_obj_set_int(o, "warnings", 0); /* it has none */
+        lyn_arr_push(checked, o);
+    }
+    if (lyn_arr_len(checked) > 1) qsort(checked->u.a.items, checked->u.a.len, sizeof(LynVal *), most_errors_first);
     lyn_obj_set_int(out, "files", (int64_t)n);
     lyn_obj_set(out, "problems", problems);
+    lyn_obj_set(out, "checked", checked);
     free(paths); free(hp); free(pp);
     lyn_free(lync); lyn_free(helpers);
     return out;

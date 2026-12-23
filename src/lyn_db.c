@@ -53,7 +53,7 @@ static void detect_tables(LynDb *db, const char *sql) {
                 char tbl[64];
                 memcpy(tbl, sql + st, j - st);
                 tbl[j - st] = '\0';
-                if (lyn_strcasecmp(tbl, "sqlite_master") != 0 && tbl[0] != '_') {
+                if (lyn_strcasecmp(tbl, "sqlite_master") != 0 && lyn_strcasecmp(tbl, "SET") != 0 /* ON CONFLICT DO UPDATE SET */ && tbl[0] != '_') {
                     db->hook(tbl, is_write, db->hook_ud);
                 }
             }
@@ -152,7 +152,21 @@ static double now_s(void) {
     return (double)t.tv_sec + (double)(t.tv_nsec / 1000000) / 1000.0;
 }
 
+/* A text, or the start of one that is too long to be kept */
+static LynVal *start_of(const char *s, size_t len, size_t most) {
+    if (len <= most) return lyn_strn(s, len);
+    while (most > 0 && ((unsigned char)s[most] & 0xC0) == 0x80) most--; /* whole characters */
+    LynBuf b;
+    lynbuf_init(&b);
+    lynbuf_append(&b, s, most);
+    lynbuf_puts(&b, "\xE2\x80\xA6");
+    LynVal *v = lyn_strn(b.data, b.len);
+    lynbuf_free(&b);
+    return v;
+}
+
 /* Studio's profiler: the last statements, with their values and how many rows they gave or changed */
+enum { SQL_KEPT = 20000, VALUE_KEPT = 2000 };
 static void record_query(LynDb *db, const char *sql, const LynVal *params, int64_t rows, double elapsed_ms) {
     if (!db->log_queries || !db->query_log) return;
     LynVal *all = db->query_log;
@@ -162,8 +176,15 @@ static void record_query(LynDb *db, const char *sql, const LynVal *params, int64
         memmove(all->u.a.items, all->u.a.items + 200, all->u.a.len * sizeof(LynVal *));
     }
     LynVal *entry = lyn_obj();
-    lyn_obj_set_str(entry, "sql", sql);
-    lyn_obj_set(entry, "bindings", params && params->type == LYN_ARR ? lyn_clone(params) : lyn_arr());
+    LynVal *values = lyn_arr();
+    for (size_t i = 0; params && params->type == LYN_ARR && i < params->u.a.len; i++) {
+        const LynVal *v = params->u.a.items[i];
+        lyn_arr_push(values, v && v->type == LYN_STR ? start_of(v->u.s.ptr, v->u.s.len, VALUE_KEPT) : lyn_clone(v));
+    }
+    size_t len = strlen(sql);
+    lyn_obj_set(entry, "sql", start_of(sql, len, SQL_KEPT));
+    lyn_obj_set_bool(entry, "cut", len > SQL_KEPT); /* what its values are for isn't known then */
+    lyn_obj_set(entry, "bindings", values);
     lyn_obj_set_int(entry, "rows", rows);
     lyn_obj_set_double(entry, "ms", elapsed_ms);
     lyn_obj_set_double(entry, "time", now_s());
@@ -352,6 +373,11 @@ LynVal *lyn_db_tables(LynDb *db) {
     return out;
 }
 
+bool lyn_db_unreadable(LynDb *db) {
+    lyn_free(lyn_db_query(db, "SELECT 1 FROM sqlite_master LIMIT 1", NULL));
+    return db && db->last_err[0];
+}
+
 LynVal *lyn_db_table_info(LynDb *db, const char *table) {
     if (!table) return lyn_arr();
     /* the name as a value, not as a part of the SQL: it may be any text */
@@ -537,13 +563,12 @@ LynVal *lyn_migrate_dir(LynDb *db, const char *dir, bool back) {
 }
 
 LynVal *lyn_migrate_dir_status(LynDb *db, const char *dir) {
-    LynVal *out = lyn_arr();
-    if (db) lyn_migrator_init(db);
-    size_t n = 0;
+    LynVal *out = lyn_arr(), *kept = db ? lyn_db_query_one(db, "SELECT 1 AS n FROM sqlite_master WHERE type = 'table' AND name = '_lyn_migrations'", NULL) : NULL;
+    size_t n = 0; /* (only looking makes no table) */
     char **names = migration_files(dir, &n);
     for (size_t k = 0; k < n; k++) {
         LynVal *p = lyn_arr(); lyn_arr_push(p, lyn_str(names[k]));
-        LynVal *row = db ? lyn_db_query_one(db, "SELECT batch, applied_at FROM _lyn_migrations WHERE id = ?", p) : NULL;
+        LynVal *row = kept ? lyn_db_query_one(db, "SELECT batch, applied_at FROM _lyn_migrations WHERE id = ?", p) : NULL;
         lyn_free(p);
         LynVal *m = lyn_obj();
         lyn_obj_set_str(m, "migration", names[k]);
@@ -555,6 +580,7 @@ LynVal *lyn_migrate_dir_status(LynDb *db, const char *dir) {
         free(names[k]);
     }
     free(names);
+    lyn_free(kept);
     return out;
 }
 

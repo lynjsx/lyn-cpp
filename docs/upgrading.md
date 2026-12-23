@@ -33,6 +33,14 @@ rm -r data                            # the rest is mail.log and the cache
   `bootstrap` that can't be read stops the server.
 - **Redis:** the cache's keys now begin with `lyn:cache:`. What was kept under the old names is worked out again.
 
+- **Mail:** while developing, the last mails are kept in `.lyn-cache/studio` for [Studio](studio.md#activity). Keep `.lyn-cache`
+  out of git and out of what you copy to a server. `MAIL_DRIVER=fake` keeps none.
+- **Accounts with another key column** (`auth.id` in `lyn.json`): `lyn::Auth::user()["id"]` is what that column has, also when the
+  table has a column `id` as well. Until 0.3.1 it was the other one, and so were the accounts of roles.
+- **Only if your own code calls them:** `lyn_schedule_due` also gives the position of the task. `lyn_schedule_take` and
+  `lyn_schedule_release` lock and unlock the one at a position; the two functions that did it by name are gone.
+  `lyn_resolve_client_ip` gives `""` for an address that isn't known, no longer `127.0.0.1`.
+
 The **Admin Console** and **Studio** are new:
 
 - **The console asks everybody to sign in when the app has accounts or a password in `.env`, also at this computer while developing.**

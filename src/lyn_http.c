@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE /* realpath, in glibc */
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_http.h"
+#include "lyn_activity.h"
 #include "lyn_core.h"
 
 #include "lyn_crypto.h"
@@ -176,6 +177,41 @@ static bool names_us(Text t, const LynApp *app, const char *key) {
     return lyn_host_in_env_list(app, key, name);
 }
 
+static size_t spaces(Text v, size_t at) { while (at < v.n && (v.p[at] == ' ' || v.p[at] == '\t')) at++; return at; }
+
+/* Forwarded (RFC 7239), for="[2001:db8::7]:80";proto=https, for=...: does it name an address or a host elsewhere? It is read
+ * from its first letter to its last, and anything that isn't name=value counts as elsewhere: text after a value, or a quote that
+ * is left open, could be what a visitor sent to hide what the proxy added behind it. */
+static bool forwarded_elsewhere(Text v, const LynApp *app, const char *key, bool *told) {
+    char *given = (char *)malloc(v.n + 1);
+    bool elsewhere = false;
+    for (size_t i = 0; !elsewhere;) {
+        while (i < v.n && v.p[i] && strchr(" \t;,", v.p[i])) i++;
+        if (i == v.n) break;
+        size_t from = i, n = 0;
+        while (i < v.n && v.p[i] && (isalnum((unsigned char)v.p[i]) || strchr("!#$%&'*+.^_`|~-", v.p[i]))) i++;
+        Text name = {v.p + from, i - from};
+        i = spaces(v, i);
+        elsewhere = !name.n || i == v.n || v.p[i] != '=';
+        if (elsewhere) break;
+        i = spaces(v, i + 1);
+        if (i < v.n && v.p[i] == '"') {
+            for (i++; i < v.n && v.p[i] != '"'; i++) if (v.p[i] != '\\' || ++i < v.n) given[n++] = v.p[i];
+            elsewhere = i++ >= v.n;
+        } else {
+            while (i < v.n && !strchr(" \t;,\"\\", v.p[i])) given[n++] = v.p[i++]; /* (a NUL ends it, too) */
+            elsewhere = n == 0;
+        }
+        i = spaces(v, i);
+        elsewhere = elsewhere || (i < v.n && v.p[i] != ';' && v.p[i] != ',');
+        Text what = trimmed(given, n);
+        if (name.n == 3 && lyn_strncasecmp(name.p, "for", 3) == 0) { elsewhere = elsewhere || !is_loopback(bare(what)); *told = true; }
+        if (name.n == 4 && lyn_strncasecmp(name.p, "host", 4) == 0) elsewhere = elsewhere || (what.n && !names_us(what, app, key));
+    }
+    free(given);
+    return elsewhere;
+}
+
 /* The header that says the request was made for somebody elsewhere, or that a proxy sent it which doesn't say for whom
  * (*silent); NULL when there is none */
 static const char *sent_from_elsewhere(const LynVal *hdrs, const LynApp *app, const char *key, bool *silent) {
@@ -188,28 +224,21 @@ static const char *sent_from_elsewhere(const LynVal *hdrs, const LynApp *app, co
         Text v = text_of(hdrs->u.o.entries[i].val);
         if (!v.n) continue;
         if (name[strcspn(name, " \t\r\n\v\f")]) return name; /* no header has such a name: two lines that became one */
-        bool rfc = header_is(name, "forwarded", true), host = header_is(name, "x-forwarded-host", false), list = rfc || host;
+        bool rfc = header_is(name, "forwarded", true), host = header_is(name, "x-forwarded-host", false), list = host;
         for (size_t k = 0; k < sizeof(ADDRESSES) / sizeof(*ADDRESSES); k++) list = list || header_is(name, ADDRESSES[k], true);
         bool other = strlen(name) > 12 && lyn_strncasecmp(name, "x", 1) == 0 && lyn_strncasecmp(name + 2, "forwarded", 9) == 0;
-        if (!list && !other && !header_is(name, "via", false)) continue;
+        if (!list && !rfc && !other && !header_is(name, "via", false)) continue;
         if (!passed) passed = name;
-        const char *end = v.p + v.n;
-        for (const char *p = v.p, *q; list && p < end; p = q + 1) {
-            for (q = p; q < end && *q != ',' && !(rfc && *q == ';'); q++) {}
+        if (rfc && forwarded_elsewhere(v, app, key, &told)) return name;
+        const char *end = list ? v.p + v.n : v.p;
+        for (const char *p = v.p, *q; p < end; p = q + 1) {
+            for (q = p; q < end && *q != ','; q++) {}
             Text part = trimmed(p, (size_t)(q - p));
-            bool named = host;
-            if (rfc) { /* for=192.0.2.1;host=shop.test;by=... : up to the next separator, so text after an address belongs to it */
-                named = part.n >= 4 && lyn_strncasecmp(part.p, "host", 4) == 0;
-                if (!named && (part.n < 3 || lyn_strncasecmp(part.p, "for", 3) != 0)) continue;
-                part = trimmed(part.p + (named ? 4 : 3), part.n - (named ? 4 : 3));
-                if (!part.n || *part.p != '=') continue;
-                part = trimmed(part.p + 1, part.n - 1);
-            }
             size_t said = 0;
             for (size_t k = 0; k < part.n; k++) if (!strchr("\" \t", part.p[k]) || !part.p[k]) said++;
             if (!said) continue;
-            if (named ? !names_us(part, app, key) : !is_loopback(bare(part))) return name;
-            if (!named) told = true;
+            if (host ? !names_us(part, app, key) : !is_loopback(bare(part))) return name;
+            if (!host) told = true;
         }
     }
     *silent = !told && passed != NULL;
@@ -230,7 +259,7 @@ bool lyn_http_is_this_computer_as(const LynApp *app, const char *key, const LynV
     const char *header = sent_from_elsewhere(hdrs, app, key, &silent);
     if (header) {
         snprintf(say, sizeof(say), silent ? "not through a proxy that doesn't say for whom (it sent %.60s): let it send X-Forwarded-For"
-                                          : "not through a proxy or tunnel for somebody elsewhere (%.60s): open it at localhost, on the port that lyncpp serve shows", header);
+                                          : "not through a proxy or tunnel for somebody elsewhere (%.60s): open it at localhost, on the port that " LYN_TOOL " serve shows", header);
         *why = say;
         return false;
     }
@@ -1037,6 +1066,19 @@ static void forget(LynVal *v, const LynVal *found) {
     v->u.s.len = strlen(t);
 }
 
+/* The texts in an answer without what a message must not say, such as the password of an address. *left: how much of them is
+ * looked at, more than what is shown */
+static void mask_texts(const LynApp *app, LynVal *v, size_t *left) {
+    if (v && v->type == LYN_ARR) for (size_t i = 0; i < v->u.a.len && *left; i++) mask_texts(app, v->u.a.items[i], left);
+    if (v && v->type == LYN_OBJ) for (size_t i = 0; i < v->u.o.len && *left; i++) mask_texts(app, v->u.o.entries[i].val, left);
+    if (!v || v->type != LYN_STR) return;
+    char *t = lyn_mask_secrets(&app->env, v->u.s.ptr);
+    *left -= v->u.s.len + 8 < *left ? v->u.s.len + 8 : *left;
+    free(v->u.s.ptr);
+    v->u.s.ptr = t;
+    v->u.s.len = strlen(t);
+}
+
 static void hide_secret_args(const LynApp *app, LynVal *body, LynVal *found) {
     LynVal *calls = body && body->type == LYN_ARR ? body : lyn_obj_get(body, "batch"); /* (a list isn't answered, but shown) */
     for (size_t i = 0; i < lyn_arr_len(calls); i++) hide_secret_args(app, lyn_arr_get(calls, i), found);
@@ -1215,6 +1257,8 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
         if (strcmp(lyn_as_str(shown, ""), HIDDEN) == 0) remember_header(lyn_as_str(in->u.o.entries[i].val, ""), found);
         lyn_obj_set(hdrs, name, shown);
     }
+    size_t most = 64 * 1024;
+    mask_texts(app, hdrs, &most);
     lyn_obj_set(e, "headers", hdrs);
 
     LynVal *ctx = lyn_obj(), *user = lyn_null();
@@ -1244,7 +1288,7 @@ static LynVal *profile_entry(LynApp *app, LynReqCtx *rc, size_t q_start) {
             LynVal *o = lyn_obj(), *b = lyn_clone(lyn_obj_get(q, "bindings"));
             const char *sql = lyn_obj_get_str(q, "sql", "");
             /* which value goes where isn't known: a statement about a secret shows none */
-            if (sql_is_secret(sql) || lyn_db_fills_a_secret(app->db, sql)) for (size_t k = 0; k < lyn_arr_len(b); k++) { lyn_free(b->u.a.items[k]); b->u.a.items[k] = lyn_str(HIDDEN); }
+            if (lyn_obj_get_bool(q, "cut", false) || sql_is_secret(sql) || lyn_db_fills_a_secret(app->db, sql)) for (size_t k = 0; k < lyn_arr_len(b); k++) { lyn_free(b->u.a.items[k]); b->u.a.items[k] = lyn_str(HIDDEN); }
             double ms = lyn_obj_get_double(q, "ms", 0.0);
             lyn_obj_set_str(o, "connection", "default");
             lyn_obj_set_str(o, "sql", sql);
@@ -1292,9 +1336,15 @@ static void profile_done(LynApp *app, LynVal *e, const LynHttpResponse *resp, do
     const char *err = resp->status >= 400 ? lyn_obj_get_str(parsed, "error", NULL) : NULL;
     if (!lyn_obj_has(e, "error")) lyn_obj_set(e, "error", err ? lyn_str(err) : resp->status >= 500 ? lyn_str("HTTP error 500") : lyn_null());
     char *shown = NULL;
-    if (parsed) { hide_secrets(parsed, found); shown = lyn_json_stringify(parsed); } /* also what an answer calls a token */
+    if (parsed) { /* also what an answer calls a token */
+        hide_secrets(parsed, found);
+        size_t most = 64 * 1024;
+        mask_texts(app, parsed, &most);
+        shown = lyn_json_stringify(parsed);
+    }
     /* the secrets go before the cut, which could leave half of one */
     else if (text && !json && resp->body) shown = without_secrets(resp->body, resp->body_len < 256 * 1024 ? resp->body_len : 256 * 1024, found);
+    if (shown && !json && strncmp(resp->ctype, "text/plain", 10) == 0) { char *t = lyn_mask_secrets(&app->env, shown); free(shown); shown = t; } /* (in HTML and CSS a : and an @ are something else) */
     const char *body = shown;
     size_t n = body ? strlen(shown) : 0;
     if (n) {

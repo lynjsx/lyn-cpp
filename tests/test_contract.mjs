@@ -149,12 +149,19 @@ lyn::Node Index() {
   'ui/components/Price.lyncpp': `${H}namespace shop {\nlyn::Node Price(int amount, const std::string& sign = "$") { return <b>{sign}{amount}</b>; }\n}\n`,
   'ui/pages/Staff.lyncpp': `${H}namespace shop {\n// @Permission("books.read")\n// @NoLayout\nlyn::Node Staff() { return <p>staff</p>; }\n}\n`,
   'ui/Api.lyncpp': `${H}namespace shop {
+// @Init
+void rules() { lyn::Live::allow("orders", "public"); }
+// @Scheduled("0 3 * * *")
+void nightly() { lyn::Live::emit("orders"); }
+// @Scheduled("0 0 31 2 *")
+void fails() { throw std::runtime_error("No"); }
 // @Endpoint("POST", "/api/keep/{shelf}")
 lyn::Json api_keep(const lyn::Request& r) {
     lyn::Cache::set("report", "slow", 600);
     lyn::Cache::set("forever", 1, 0);
     lyn::Queue::push("letter", r.body(), {.unique = "one"});
     lyn::Queue::push("broken", lyn::Json::object(), {.priority = 0, .attempts = 1});
+    lyn::Mailer::send("Ben <ben@example.com>", "Hello", "Welcome");
     return lyn::Db::query("SELECT id, title FROM books WHERE id = ?", {1});
 }
 // @Endpoint("GET", "/api/admin/books")
@@ -215,6 +222,16 @@ try {
   await studio('queue');
   await studio('queue/forget', { id: String((await studio('queue')).failed[0].id) });
   await studio('queue/forget', { all: true });
+  // What the app does when nobody looks at it
+  await studio('schedules');
+  await studio('schedules/run', { id: '0:shop.nightly' });
+  same((await studio('schedules/run', { id: '1:shop.fails' })).status, 'failed', 'a task that fails');
+  await studio('schedules');
+  await studio('live/send', { channel: 'orders', payload: '{"a":1}' });
+  await studio('live');
+  const [sent] = (await studio('mail')).messages;
+  await studio(`mail/message?id=${sent.id}`);
+  await studio('mail/clear', {});
   await studio('cache/forget', { key: 'report' });
   await studio('cache/flush', {});
   await studio('ui/remote/install', { file: 'pill/Pill.lyncpp' });
@@ -288,7 +305,9 @@ try {
 /* Every documented field was in some answer: one that nothing sends is as wrong as one that is missing */
 const never = Object.keys(shapes).flatMap(a => fields(shapes[a], a)).filter(f => !seen.has(f));
 const PHP = ['overview.phpVersion', 'schema.phpVersion', 'schema.items[].params[].phpType', 'routes.endpoints[].params[].variadic', 'routes.endpoints[].params[].byRef']; // lyn-php's own
-/* C++ has no replicas of a service to list, and an endpoint takes the request: it has no parameters of its own */
-const NOT_HERE = never.filter(f => f.startsWith('services.services[].') || f.startsWith('routes.endpoints[].params[].'));
+/* A lyn-cpp app has no replicas of a service to list, and an endpoint takes the request: it has no parameters of its own */
+const NOT_HERE = never.filter(f => /^(services\.services\[\]|routes\.endpoints\[\]\.params\[\])\./.test(f)
+  // no durable workflows, no tracing, one database, a check without warnings, migrations that always run; and mail has no other addressees and nothing attached
+  || /^(workflows|workflows\/run|traces|traces\/trace|traces\/clear|db\/connections)\./.test(f) || ['diagnostics.problems[].severity', 'migrations.runnable'].includes(f) || f.startsWith('mail/message.attachments[].'));
 same(never.filter(f => !PHP.includes(f) && !NOT_HERE.includes(f)), [], 'documented fields that no answer had');
 done('The contract of the shared pages');
