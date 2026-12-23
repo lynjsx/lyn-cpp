@@ -104,9 +104,21 @@ const Json *Json::find_key(std::string_view key) const {
     for (const auto &kv : o.e) if (kv.first == key) return &kv.second;
     return nullptr;
 }
+/* Only nothing becomes an object or a list. A value of another kind isn't thrown away for a key or an item. */
+static const char *kind(const Json &j) { return j.isArray() ? "a list" : j.isObject() ? "an object" : j.isString() ? "a text" : j.isBool() ? "a bool" : "a number"; }
+void Json::need(bool object, const char *what, std::string_view key) const {
+    if (isNull() || (object ? isObject() : isArray())) return;
+    throw std::logic_error(std::string("lyn::Json: ") + what + "(" + (object ? "\"" + std::string(key) + "\", ...) needs an object" : "...) needs a list") + ", and this is " + kind(*this));
+}
 Json &Json::slot(std::string_view key) {
     if (const Json *x = find_key(key)) return const_cast<Json &>(*x);
-    if (!isObject()) v_ = Object();
+    if (!isObject() && !isNull()) { /* v["key"] may only be read, and then nothing is there */
+        std::fprintf(stderr, "[lyn] lyn::Json: %s has no [\"%.*s\"]: nothing is read or set\n", kind(*this), static_cast<int>(std::min<size_t>(key.size(), 80)), key.data());
+        static thread_local Json none;
+        none = Json();
+        return none;
+    }
+    if (isNull()) v_ = Object();
     Object &o = std::get<6>(v_);
     o.e.emplace_back(std::string(key), Json());
     if (!o.index.empty()) o.index[std::string(key)] = o.e.size() - 1;

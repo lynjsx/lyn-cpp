@@ -19,7 +19,8 @@ lyn::Json api_order_example() {
 {"name":"Ann \"Tea\" Lee","packs":3,"tags":["gift",3,{"fast":true}]}
 ```
 
-`o.set("name", value)` changes a field, `list.push(value)` adds an item. `lyn::Json::parse(text)` reads JSON; it gives
+`o.set("name", value)` changes a field, `list.push(value)` adds an item. An empty `lyn::Json` becomes an object or a list by that; for a value of
+another kind they throw `std::logic_error`, and `list["name"] = value` does nothing and says so in the log. `lyn::Json::parse(text)` reads JSON; it gives
 `std::nullopt` when the text isn't JSON. `v.stringify()` writes it.
 
 ## Read
