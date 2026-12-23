@@ -67,7 +67,13 @@ What is stricter, or answers differently:
 - **Live values:** the number of an event is a time now, so that pages that stay open over a restart miss nothing. It isn't 1, 2, 3
   any more; code that reads `/_lyn/live` itself should only compare numbers.
 - **`@Scheduled` with a time that can't be read** is a warning, no longer an error: the app starts, and that function doesn't run.
-- **Permissions:** when the tables of roles and permissions can't be read, nobody has a permission.
+- **Annotations in a comment that begins with `@brief`, `@note` and the like** did nothing until 0.3.1, so that a page with `@Auth`
+  there was open. That is an error now: put them first, or in a comment of their own.
+- **The rule `email`** takes one plain address: a blank, a line break or a second address was accepted at its end until 0.3.1.
+  Trim what people type first, if you want to be kind. `lyn::Mailer::send` sends to the address in `<...>` only, and to nobody when
+  there are two.
+- **Permissions:** when the tables of roles and permissions can't be read, nobody has a permission. `lyn::Perms::assignRole`,
+  `unassignRole` and the others throw when the database didn't take the change; it seemed done until 0.3.1.
 - **`value={true}`** in a field is `1` in the page, as it is in the browser, and `0.0000001` is written `1e-7`, as JavaScript does.
 - **Two pages at one address:** `/post/[id]` and `/post/[slug]` were both accepted, and only the first was ever shown. It is an
   error that names both files.

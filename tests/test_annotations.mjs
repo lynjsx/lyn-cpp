@@ -23,10 +23,13 @@ const counts = {
   'other comments after it': '// @Auth\n// The page for members\n//\n',
   'Windows line ends': '// @Auth\r\n',
   'permission': '// @Permission("pages.see")\n',
+  'a word of documentation comments after it': '/**\n * @Auth("admin")\n * @brief The page of the staff\n */\n',
 };
 
 // ---- these are errors: the comment doesn't count there, or can't be read ----
 const errors = {
+  'after a word of documentation comments': { above: '/**\n * @brief The page of the staff\n * @Auth("admin")\n */\n' },
+  'after two of them': { above: '/** @note For the staff @see Login @Permission("pages.see") */\n' },
   'lower case': { above: '// @auth\n' },
   'upper case': { above: '// @AUTH\n' },
   'misspelled': { above: '// @Atuh\n' },
