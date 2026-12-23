@@ -91,7 +91,9 @@ APP_KEY=at-least-32-characters-from-openssl-rand-hex-32
 TRUSTED_PROXIES=127.0.0.1
 ```
 
-**`serve` runs in development unless `LYN_ENV` (or `APP_ENV`) is `production`.** In production it doesn't start without
+**`serve` runs in development when `LYN_ENV` and `APP_ENV` say nothing, or `development`, `dev`, `local`, `test` or `testing`.**
+`production`, `prod` and every name that Lyn doesn't know, such as `staging`, are production; for an unknown one the server says so
+once. In production it doesn't start without
 `APP_KEY`, and Studio and reloading are off. Keep `.env` out of git. When `.env` is there and can't be read, the server doesn't start:
 without it, it would run in development.
 

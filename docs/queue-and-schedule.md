@@ -19,6 +19,9 @@ std::string write_letters(const lyn::Job& job) {
 ```
 
 - An exception makes the job fail. It is tried 3 times, with 10 and then 20 seconds between. After that it is `dead`.
+- Pages read of a failed job that `The job failed`, or the text of a `lyn::RpcError`, which is written for visitors. The reason is in
+  [Studio](studio.md) and on the terminal, also while developing.
+- A job without a function for it, or with a payload in the table that isn't JSON, fails too.
 - A job can run twice, for example after a crash. Write it so that this does no harm.
 - A job has 300 seconds; every `progress` starts them anew.
 

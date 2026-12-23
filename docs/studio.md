@@ -64,13 +64,18 @@ with `MAIL_DRIVER=fake`, on another computer than the one `lyncpp serve` was sta
 
 The SQL runner shows the rows it gets as a table, one column per field, the first 200 of them; **JSON** shows what the
 server sent. Bytes that are no text show as `binary, 3 bytes: 0xff00fe`. It runs one `SELECT` that reads, for ten seconds at
-most. For anything else, switch on **Allow write queries**; the sessions stay out of reach.
+most. For anything else, switch on **Allow write queries**: that is stopped after ten seconds too, and the sessions stay out of reach.
 
 ## A page for a table
 
 The generator writes a page with a table's rows, a form that adds one and **Delete** on each, into the pages folder. `Category`
 finds the table `category` or `categories`, whatever its case, and leaves it as it is. When there is none, it also writes a
 migration that makes `categories`: run it in the Migrations tab. The page is your own file then.
+
+Columns that hold secrets by their names (`password_hash`, `remember_token`, `api_key`, `pwd`, ...) or say who may do what (`role`,
+`roles`, `is_admin`, `is_staff`, `is_superuser`, `admin`, `permissions`) stay out of the page: out of the list, the form, what it
+saves and what it asks the database for. A comment at its top names them. Name columns in **Fields** and the page has just those,
+whatever they are called.
 
 A table without a primary key works, too: its rows go by the number SQLite gives them. One that is `WITHOUT ROWID` needs a primary
 key of one column.

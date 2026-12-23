@@ -49,7 +49,7 @@ goes in quotes (`"a # b"`); what follows a blank and `#` is a comment.
 
 | | |
 |---|---|
-| `LYN_ENV`, or `APP_ENV` | `production` or `development` (the default) |
+| `LYN_ENV`, or `APP_ENV` | `production` (`prod`), or `development` (`dev`, `local`, `test`, `testing`), which is also the default. Any other name counts as production, and the server says so |
 | `APP_KEY` | signs sessions and addresses; 32 characters or more |
 | `TRUSTED_PROXIES` | addresses of your own web servers in front |
 | `LYN_JOBS` | `off`: this server runs no jobs and no schedule |

@@ -52,6 +52,16 @@ What is stricter, or answers differently:
   `exception`, `file` and `line` beside `error`.
 - **`.env`:** a `#` after a blank begins a comment, also behind a quoted value: write `NAME="a # b"` for a value that has one. A
   `.env` that is there and can't be read, or isn't text, stops the server.
+- **`LYN_ENV` or `APP_ENV` with a name of your own**, such as `docker` or `staging`, counts as production, and the server says so once.
+  It counted as development: Studio, reloading and the open Admin Console were there. To develop with it, write `local`.
+- **Failed jobs:** `last_error` is `The job failed` for a page; it was `Server error`, or that a job has no function. The text of a
+  `lyn::RpcError` stays, and Studio has the reason.
+- **A job's payload** may be any JSON: a text or a number that is pushed arrives as one. A text came with its quotes, `null` as the
+  text `null`. A payload that can't be read makes the job fail; the function ran with the raw text.
+- **A page that Studio made from a table** until 0.3.1 (`ui/pages/<table>_table.lyncpp`) shows every column but those with `password`,
+  `secret`, `token`, `api_key` and the like in their names, to every visitor unless you ticked that they sign in. So look at yours when
+  the table has columns such as `role`, `is_admin`, `apiKey`, `pwd` or `ssn`: take them out of its `SELECT`, or make the page anew.
+  A new page leaves them out.
 - **A redirect's address** is percent-encoded where it has letters outside ASCII or blanks: `/café` goes out as `/caf%C3%A9`.
 - **Live values:** the number of an event is a time now, so that pages that stay open over a restart miss nothing. It isn't 1, 2, 3
   any more; code that reads `/_lyn/live` itself should only compare numbers.
