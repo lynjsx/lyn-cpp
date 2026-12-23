@@ -20,6 +20,8 @@ typedef struct {
     void           *hook_ud;
     LynVal         *query_log;     /* profiler ring buffer (dev) */
     bool            log_queries;
+    char         *(*mask)(const void *with, const char *text); /* what the terminal gets of a message: without secrets (to free) */
+    const void     *mask_with;
     bool            quiet;         /* no log line for a failing statement (tests that mean it to fail) */
     char            last_err[512];
     size_t          query_count; /* all that were logged; query_log keeps the last ones */

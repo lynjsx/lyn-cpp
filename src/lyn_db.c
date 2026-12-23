@@ -205,7 +205,20 @@ static void db_failed(LynDb *db, const char *msg, const char *sql) {
     size_t i = 0;
     for (; sql[i] && i + 1 < sizeof(one_line); i++) one_line[i] = (unsigned char)sql[i] < 0x20 ? ' ' : sql[i];
     one_line[i] = '\0';
-    if (!db->quiet) fprintf(stderr, "[lyn] SQL: %s in: %s\n", msg, one_line);
+    if (db->quiet) return;
+    LynBuf b;
+    lynbuf_init(&b);
+    lynbuf_appendf(&b, "%s in: ", msg);
+    bool secret = lyn_db_names_a_secret(sql), in = false;
+    for (const char *p = one_line; *p; p++) { /* its texts may be the secret's */
+        if (*p == '\'') in = !in;
+        if (!secret || !in || *p == '\'') lynbuf_putc(&b, *p);
+        if (secret && in && *p == '\'') lynbuf_puts(&b, "...");
+    }
+    char *shown = db->mask ? db->mask(db->mask_with, b.data) : lyn_strdup(b.data);
+    fprintf(stderr, "[lyn] SQL: %s\n", shown);
+    free(shown);
+    lynbuf_free(&b);
 }
 
 LynVal *lyn_db_query(LynDb *db, const char *sql, const LynVal *params) {

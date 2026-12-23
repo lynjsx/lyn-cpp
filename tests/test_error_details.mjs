@@ -73,6 +73,14 @@ void save(std::string what) {
   if (what == "said") throw lyn::RpcError("Somebody else has it", 409);
   throw std::runtime_error("the disk is full");
 }
+// @Endpoint("GET", "/api/sql")
+lyn::Json failing() {
+  try { lyn::Db::query("SELECT 1 FROM nowhere WHERE password = 'hunter2secret'"); } catch (const std::exception &) {}
+  try { lyn::Db::query("SELECT 'postgres://app:hunter2secret@db/shop', '${KEY}', 'other-text' FROM nowhere"); } catch (const std::exception &) {}
+  return 1;
+}
+// @Scheduled("* * * * *")
+void nightly() { throw std::runtime_error("no answer from redis://app:hunter2secret@cache.example password=hunter2secret, ${KEY}"); }
 // @Endpoint("GET", "/api/export")
 lyn::Json exportAll() {
   throw std::runtime_error("nothing to export");
@@ -102,6 +110,10 @@ try {
   const masked = await ask(s, '/address');
   same([/no answer from postgres:/.test(masked.text), masked.text.includes('hunter2secret'), masked.text.includes(KEY)], [true, false, false], 'passwords are hidden from the developer too, in the message and in the source', masked.text);
   check(/no answer from postgres:/.test(s.log) && !s.log.includes('hunter2secret') && !s.log.includes(KEY), 'and in the terminal', s.log);
+  same((await ask(s, '/api/sql')).json, 1, 'statements that fail');
+  for (let i = 0; i < 200 && !/@Scheduled nightly: /.test(s.log); i++) await sleep(25);
+  const told = s.log.split('\n').filter(l => /SQL: |nightly/.test(l));
+  same([told.length, told.filter(l => l.includes('hunter2secret') || l.includes(KEY)), told.some(l => l.includes('WHERE password = ••')), told.some(l => l.includes("SELECT '...', '...'")), told.some(l => l.includes('no answer from redis:'))], [3, [], true, true, true], 'nor has the terminal those of statements and tasks', s.log);
   const said = await ask(s, '/said'), saidAway = await ask(s, '/said', { headers: AWAY['behind a proxy'] });
   same([said.status, said.text.includes('Somebody else has it'), said.text], [409, true, saidAway.text], 'what the app says to its visitors is the same for all');
 

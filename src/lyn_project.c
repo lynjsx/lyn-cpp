@@ -332,6 +332,8 @@ static int route_priority_cmp(const void *a, const void *b) {
     return strcmp(pa, pb);
 }
 
+static char *mask_message(const void *env, const char *text) { return lyn_mask_message((const LynEnv *)env, text); }
+
 static void db_table_live_hook(const char *table, bool is_write, void *ud) {
     LynApp *app = (LynApp *)ud;
     if (is_write && app) {
@@ -1004,6 +1006,8 @@ static LynApp *new_app(const char *root_dir, bool check, LynVal *errors) {
     }
     if (app->db) {
         app->db->log_queries = !lyn_env_is_prod(&app->env);
+        app->db->mask = mask_message;
+        app->db->mask_with = &app->env;
         lyn_session_ensure_schema(app->db);
         lyn_db_set_hook(app->db, db_table_live_hook, app);
     }
