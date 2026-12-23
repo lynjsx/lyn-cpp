@@ -11,6 +11,7 @@
 #include "lyn_html.h"
 #include "lyn_batteries.h"
 #include "lyn_cron.h"
+#include "lyn_ops.h"
 #include "lyn_sandbox.h"
 #include <arpa/inet.h>
 #include <assert.h>
@@ -209,6 +210,11 @@ static void taken_as_said(const char *key) {
     LynVal *halves = lyn_json_parse("[\"\\ud800x\", \"\\udc00\\ud800\", \"\\ud83d\\ude00\"]", why, sizeof(why));
     CHECK(strcmp(lyn_as_str(lyn_arr_get(halves, 0), ""), "\xEF\xBF\xBDx") == 0 && strcmp(lyn_as_str(lyn_arr_get(halves, 1), ""), "\xEF\xBF\xBD\xEF\xBF\xBD") == 0 && strcmp(lyn_as_str(lyn_arr_get(halves, 2), ""), "\xF0\x9F\x98\x80") == 0, "Half of a surrogate pair is no character: a text is always UTF-8");
     lyn_free(halves);
+
+    /* (counted to the end, this would take days) */
+    LynVal *nothing = lyn_str(""), *often = lyn_double(1e15), *none = lyn_js_call(nothing, "repeat", 1, (LynVal *const[]){often});
+    CHECK(strcmp(lyn_as_str(none, "?"), "") == 0, "Nothing, a very large number of times, is nothing");
+    lyn_free(nothing); lyn_free(often); lyn_free(none);
 
     LynDb *db = lyn_db_open(":memory:");
     LynPermissions *stored = lyn_perms_create(db);
