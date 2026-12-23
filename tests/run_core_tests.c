@@ -435,6 +435,55 @@ int main(void) {
     CHECK(!lyn_outbound_url_allowed("http://169.254.169.254/latest/meta-data", false, eb, sizeof(eb)), "SSRF metadata IP blocked");
     CHECK(!lyn_outbound_url_allowed("http://127.0.0.1:8080/admin", false, eb, sizeof(eb)), "SSRF loopback blocked");
 
+    /* The address of a visitor, behind a proxy or not */
+    {
+        static const char *const T[][4] = {
+            {"203.0.113.5", "10.0.0.1", "", "203.0.113.5"}, {"127.0.0.1", "203.0.113.5, 10.0.0.2", "127.0.0.1, 10.0.0.2", "203.0.113.5"},
+            {"127.0.0.1", NULL, "127.0.0.1", "127.0.0.1"}, {"127.0.0.1", "10.0.0.9, 10.0.0.2 ,, ", "127.0.0.1, 10.0.0.2, 10.0.0.9", "10.0.0.9"},
+            {"127.0.0.1", " , ", "127.0.0.1", "127.0.0.1"}, {"127.0.0.1", "1.1.1.1 , 203.0.113.5", "127.0.0.1", "203.0.113.5"}};
+        for (size_t i = 0; i < sizeof(T) / sizeof(*T); i++) {
+            char *ip = lyn_resolve_client_ip(T[i][0], T[i][1], T[i][2]);
+            CHECK(strcmp(ip, T[i][3]) == 0, ip);
+            free(ip);
+        }
+        /* what the proxy added at the end counts, however long the list is that came with the request */
+        static const int LONG[] = {62, 63, 64, 65, 200, 5000};
+        for (size_t i = 0; i < sizeof(LONG) / sizeof(*LONG); i++) {
+            LynBuf many;
+            lynbuf_init(&many);
+            for (int k = 0; k < LONG[i]; k++) lynbuf_puts(&many, "198.51.100.1, ");
+            lynbuf_puts(&many, "203.0.113.5");
+            char *who = lyn_resolve_client_ip("127.0.0.1", many.data, "127.0.0.1");
+            CHECK(strcmp(who, "203.0.113.5") == 0, "The visitor's address after a long list");
+            free(who);
+            lynbuf_free(&many);
+        }
+    }
+
+    /* .env: a comment, a byte order mark or `export` don't hide what the file says: the app would run as in development */
+    {
+        char dir[40], file[80];
+        snprintf(dir, sizeof(dir), "build/dotenv-%d", (int)getpid());
+        CHECK(mkdir(dir, 0700) == 0, "a folder for .env");
+        snprintf(file, sizeof(file), "%s/.env", dir);
+        static const struct { const char *text, *value; bool prod; } LINES[] = {
+            {"APP_KEY=k\nAPP_ENV=production", NULL, true}, {"APP_KEY=k\nAPP_ENV=\"production\" # live", NULL, true}, {"APP_KEY=k\nAPP_ENV='production'\t# live", NULL, true},
+            {"APP_KEY=k\nAPP_ENV=production # live", NULL, true}, {"\xEF\xBB\xBF" "APP_ENV=production\nAPP_KEY=k", NULL, true}, {"APP_KEY=k\r\nexport APP_ENV=\"production\" # live\r\n", NULL, true},
+            {"APP_KEY=k\nAPP_ENV=development # production", NULL, false}, {"APP_KEY=k\n# APP_ENV=production", NULL, false},
+            {"APP_KEY=k\nV=a#b", "a#b", false}, {"APP_KEY=k\nV=#fff", "#fff", false}, {"APP_KEY=k\nV= # nothing", "", false}, {"APP_KEY=k\nV=\"a # b\" # c", "a # b", false}, {"APP_KEY=k\nV='a' # it's", "a", false},
+            {"APP_KEY=k\nV=\"say \"hi\" now\"", "say \"hi\" now", false}, {"APP_KEY=k\nV=\"open", "\"open", false}, {"APP_KEY=k\nV=\"\"", "", false}, {"APP_KEY=k\nV=\"", "\"", false}, {"APP_KEY=k\nV=\"  kept  \"", "  kept  ", false}};
+        for (size_t i = 0; i < sizeof(LINES) / sizeof(*LINES); i++) {
+            CHECK(lyn_write_file_atomic(file, LINES[i].text, strlen(LINES[i].text), 0600), "written");
+            LynEnv e;
+            lyn_env_init(&e, dir);
+            CHECK(lyn_env_is_prod(&e) == LINES[i].prod && strcmp(lyn_env_get(&e, "APP_KEY", ""), "k") == 0, LINES[i].text);
+            if (LINES[i].value) CHECK(strcmp(lyn_env_get(&e, "V", "none"), LINES[i].value) == 0, LINES[i].text);
+            lyn_env_free(&e);
+        }
+        unlink(file);
+        CHECK(rmdir(dir) == 0, "nothing of it is left");
+    }
+
     /* 6. Amortization & payroll math */
     LynAmortResult am;
     lyn_amort_calc(12000.0, 12.0, 12, 1.5, 1, &am);

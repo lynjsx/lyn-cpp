@@ -334,6 +334,14 @@ try {
 s = await serve(dir, PORT, { env: { ...KEY, LYN_ADMIN_PASSWORD: 'a-new-operator-password' } });
 try { same((await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, Cookie: envAdmin.cookie } })).status, 401, 'another LYN_ADMIN_PASSWORD ends the sessions made with the old one'); } finally { await s.stop(); }
 
+// ---- behind a proxy: a visitor is counted by the address that the proxy added, however long the list in front of it is ----
+s = await serve(dir, PORT, { env: { LYN_JOBS: 'off', TRUSTED_PROXIES: '127.0.0.1' } });
+try {
+  const from = list => ask(s, '/busy', { headers: { 'X-Forwarded-For': list } }), got = [];
+  for (let i = 1; i <= 4; i++) got.push((await from(`${`198.51.100.${i}, `.repeat(100)}203.0.113.5`)).status);
+  same([got, (await from('203.0.113.6')).status], [[200, 200, 200, 429], 200], '@RateLimit behind a proxy');
+} finally { await s.stop(); }
+
 // ---- files that may not be served ----
 fs.mkdirSync(path.join(dir, 'public'), { recursive: true });
 fs.writeFileSync(path.join(dir, '.env'), 'SECRET_IN_ENV=1\n');

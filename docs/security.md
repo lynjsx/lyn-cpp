@@ -3,7 +3,8 @@
 ## Who may do what
 
 Guards are annotations in a comment of their own, above the function. They work above pages, components, endpoints and
-server functions. One that is misspelled, in the wrong place or in the middle of other text is an error when compiling.
+server functions. One that is misspelled, in the wrong place or in the middle of other text is an error when compiling,
+and so is one that comes after `@brief`, `@note` or another documentation word in the same comment.
 
 | | |
 |---|---|
