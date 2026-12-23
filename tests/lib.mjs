@@ -79,7 +79,7 @@ export function hub(name) {
   fs.writeFileSync(path.join(bin, 'curl'), `#!${process.execPath}
 const url = process.argv[process.argv.length - 1], world = JSON.parse(require('fs').readFileSync(${JSON.stringify(answers)}));
 const [status, text, ms = 0] = world[url] ?? [404, '{"message":"Not Found"}'];
-if (status === 0) process.exit(7);
+if (status === 0 || process.argv[2] !== '-q') process.exit(7); // (without -q curl would read ~/.curlrc)
 setTimeout(() => process.stdout.write(text + '\\n' + status), ms);
 `, { mode: 0o755 });
   return { tell, env: { PATH: `${bin}:${process.env.PATH}` } };

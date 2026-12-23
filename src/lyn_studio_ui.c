@@ -765,6 +765,7 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
     if (!app->paths->pages[0]) { fail(app, resp, 422, "This project has no pages folder (lyn.json \"pages\": false)"); return; }
     /* The table: one that is there under this name or as this model's, else made from the model's name */
     char table[200], slug[80], file[80], comp[96];
+    if (app->db && lyn_db_unreadable(app->db)) { fail(app, resp, 500, app->db->last_err); return; } /* not: "there is no such table" */
     bool exists = find_table(app, model, table, sizeof(table));
     if (!exists) {
         if (!ident(model)) { fail(app, resp, 422, "There is no table of this name, and the name of a new model or table takes letters, digits and _"); return; }
@@ -889,8 +890,8 @@ void lyn_studio_stop(void) {
     pthread_mutex_unlock(&g_demo_mu);
 }
 
-/* GET url with curl (https only, no redirects: a file and its commit come from GitHub itself or not at all); the
- * HTTP status, 0 when there was no answer */
+/* GET url with curl (https only, without what ~/.curlrc says, no redirects: a file and its commit come from GitHub itself or
+ * not at all); the HTTP status, 0 when there was no answer */
 static int curl_fetch(const char *url, LynBuf *out) {
     int fd[2];
     if (pipe(fd) != 0) return 0;
@@ -903,7 +904,7 @@ static int curl_fetch(const char *url, LynBuf *out) {
         if (null >= 0) dup2(null, 2);
         char maxsize[32];
         snprintf(maxsize, sizeof(maxsize), "%d", REMOTE_MAX_BYTES);
-        char *const argv[] = {"curl", "-sS", "--proto", "=https", "--max-time", "8", "--max-filesize", maxsize,
+        char *const argv[] = {"curl", "-q", "-sS", "--proto", "=https", "--max-time", "8", "--max-filesize", maxsize,
                               "-H", "User-Agent: lyn-studio", "-H", "Accept: application/vnd.github+json",
                               "-w", "\n%{http_code}", (char *)url, NULL};
         execvp("curl", argv);
