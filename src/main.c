@@ -31,7 +31,7 @@ static void print_help(void) {
         "  lyncpp ui:add <Name> [dir]                copies one into the components folder\n"
         "  lyncpp service:keygen                     keys for calls between services\n"
         "  lyncpp split:plan [dir]                   the functions with @Service\n"
-        "  lyncpp clear [dir]                        deletes the cache folder (.lyn-cache)\n"
+        "  lyncpp clear [dir]                        deletes the cache folder (.lyn-cache), or what Lyn made in another one\n"
         "  lyncpp lsp                                the language server, for editors\n"
         "  lyncpp version\n", LYN_VERSION);
 }
@@ -223,7 +223,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(cmd, "clear") == 0) {
-        if (!lyn_app_clear(folder(argc, argv))) { fprintf(stderr, "The cache folder of %s can't be deleted\n", folder(argc, argv)); return 1; }
+        char why[3 * PATH_MAX];
+        if (!lyn_app_clear(folder(argc, argv), why, sizeof(why))) { fprintf(stderr, "%s\n", why); return 1; }
         return 0;
     }
     fprintf(stderr, "Unknown command %s. See: lyncpp help\n", cmd);

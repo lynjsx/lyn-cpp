@@ -1,5 +1,10 @@
 # Changes for existing apps
 
+## Not released yet
+
+- **`lyncpp clear` never deletes the app.** With a `cache` in `lyn.json` that is the app's own folder, or has something of the app in
+  it, it deletes nothing and says so. In a folder that others use too, only the files that Lyn made go.
+
 ## 0.4.0
 
 **An app from before starts as it is.** Where it has an old name, the server says once what the new one is.
