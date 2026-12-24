@@ -307,13 +307,13 @@ const mixed = app('project-more', {
 }, { cc: ['-DGREETING="hello "', `-I${path.join(TMP, 'project-more/third')}`, '-Wl,-x', 5, ''] });
 const bin = path.join(mixed, '.lyn-cache/bin'), ago = new Date(Date.now() - 8 * 86400e3);
 fs.mkdirSync(bin, { recursive: true });
-for (const [f, old] of [['app_old.so', true], ['pre_old.hpp', true], ['pre_used.hpp', true], ['pre_used.hpp.gch', false], ['obj_new.o', false], ['mine.txt', true]]) {
+for (const [f, old] of [['app_0000000000000001.so', true], ['pre_0000000000000001.hpp', true], ['pre_0000000000000002.hpp', true], ['pre_0000000000000002.hpp.gch', false], ['obj_0000000000000002.o', false], ['mine.txt', true]]) {
   fs.writeFileSync(path.join(bin, f), '');
   if (old) fs.utimesSync(path.join(bin, f), ago, ago);
 }
 s = await serve(mixed, PORT);
 check((await ask(s, '/')).text.replace(/<!--.*?-->/g, '').includes('<b>hello 33</b>'), '"cc" of lyn.json gets to the compiler', (await ask(s, '/')).text.slice(0, 600));
-same(['app_old.so', 'pre_old.hpp', 'pre_used.hpp', 'pre_used.hpp.gch', 'obj_new.o', 'mine.txt'].filter(f => there(bin, f)), ['pre_used.hpp', 'pre_used.hpp.gch', 'obj_new.o', 'mine.txt'], 'old builds go from the cache folder after a week, and nothing that is in use or somebody else\'s');
+same(['app_0000000000000001.so', 'pre_0000000000000001.hpp', 'pre_0000000000000002.hpp', 'pre_0000000000000002.hpp.gch', 'obj_0000000000000002.o', 'mine.txt'].filter(f => there(bin, f)), ['pre_0000000000000002.hpp', 'pre_0000000000000002.hpp.gch', 'obj_0000000000000002.o', 'mine.txt'], 'old builds go from the cache folder after a week, and nothing that is in use or somebody else\'s');
 const graph = (await ask(s, '/_lyn/studio/api/graph')).json, twice = graph.components.find(c => c.name === 'Twice');
 same([twice.contexts, graph.contexts.map(c => [c.readers.length, c.writers.length, c.default])], [[{ id: 'client:basket', key: 'basket', kind: 'client', access: 'write', variable: 'seen' }], [[1, 1, '0']]], 'a component that has a context twice, and changes it by one of them');
 same([(await ask(s, '/api/mail/ann@example.com')).json, (await ask(s, '/api/mail/nobody@example.com')).json, (await ask(s, '/api/mail/no-address')).json], [true, false, false], 'mail goes to the relay, which may refuse it');

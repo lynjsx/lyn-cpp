@@ -77,7 +77,7 @@ relative to the folder `lyn.json` is in (absolute paths work too).
 | `components` | The components folder: where `lyncpp ui:add`, Studio's UI kit and its generator put components | `ui/components` |
 | `extension` | What new source files end in: `"lyncpp"` or `"lcpp"`. Files of both are always read | `"lyncpp"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | What was compiled, the cache's files, `mail.log` | `.lyn-cache` |
+| `cache` | What was compiled, the cache's files, `mail.log`: a folder of its own. `lyncpp clear` deletes only what Lyn made in it, and nothing at all when it is a folder of the app | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"mpa"`; new apps say `"spa"` |
 | `bootstrap` | The C++ file with `lyn_app_bootstrap`, which runs once at the start, after the database is open | `app/boot.cpp`, when it is there |
 | `database` | The SQLite database, or `":memory:"` | in memory |
