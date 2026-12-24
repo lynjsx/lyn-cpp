@@ -31,7 +31,7 @@ const page = async (url, want) => { let r; for (let i = 0; i < 600; i++) { r = a
 const fields = src => [...src.matchAll(/<input [^>]*name="(\w+)"/g)].map(m => m[1]);
 try {
   for (const virtual of [false, true]) {
-    const how = virtual ? 'a virtual list' : 'pages of 25', made = await crud('users', { virtual, force: virtual });
+    const how = virtual ? 'a virtual list' : 'pages of 25', made = await crud('users', { virtual, public: true, force: virtual });
     same([made.status, fields(made.source)], [200, ['name', 'email', 'joined_by', 'administrator', 'role_since']], `${how}: the fields`);
     check(made.source.includes('// Left out, as they hold secrets or rights: password_hash, remember_token, apiKey, pwd, user_ssn, role, isAdmin, is_staff, permissions.\n'), 'its author reads what is left out', made.source.slice(0, 600));
     check(!made.source.includes("can't be empty") && !/SELECT \*/.test(made.source), 'and it asks for its own columns only');
@@ -45,7 +45,7 @@ try {
     same(await sql('SELECT password_hash, role FROM users WHERE id = 1'), 'THEHASH|THEROLE', 'and those of the old row stay');
   }
 
-  const named = await crud('users', { fields: 'email:string, Remember_Token:string, role', force: true });
+  const named = await crud('users', { fields: 'email:string, Remember_Token:string, role', public: true, force: true });
   same([named.status, fields(named.source), named.source.includes('Left out')], [200, ['email', 'remember_token', 'role'], false], 'what the developer names is on the page');
   const admins = await crud('admins');
   same([admins.status, fields(admins.source)], [200, ['name']], 'a table that needs one of them');

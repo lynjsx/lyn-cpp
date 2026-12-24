@@ -9,6 +9,7 @@
 #define LYN_EXT_SHORT      "." LYN_EXT_SHORT_NAME
 #define LYN_SRC_EXT    ".cpp"
 #define LYN_TOOL       "lyncpp"
+#define LYN_FILES_UPPER true               /* do the files of pages begin with a capital? */
 #define LYN_LANG       "cpp20"
 #define LYN_VERSION    "lyncpp 0.4.0"
 

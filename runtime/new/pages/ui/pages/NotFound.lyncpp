@@ -1,0 +1,16 @@
+#include <lyn/lyn.hpp>
+
+namespace app::pages {
+
+// The page for an address that isn't there
+lyn::Node NotFound() {
+    lyn::Page::title("Not found");
+    return (
+        <section>
+            <h1>There is no such page</h1>
+            <p><a href="/">To the first page</a></p>
+        </section>
+    );
+}
+
+}  // namespace app::pages

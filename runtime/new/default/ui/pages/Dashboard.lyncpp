@@ -1,0 +1,20 @@
+#include <lyn/lyn.hpp>
+
+namespace app::pages {
+using namespace app::account;
+
+// Only for who is signed in: everybody else is sent to /login
+// @Auth
+lyn::Node Dashboard() {
+    const auto user = lyn::Auth::user();
+    lyn::Page::title("Dashboard");
+    return (
+        <section>
+            <h1>Hello, {user.str("name")}</h1>
+            <p>You are signed in as {user.str("email")}. This page is ui/pages/Dashboard.lyncpp.</p>
+            <button type="button" onClick={[&]{ sign_out(); lyn::navigate("/login"); }}>Sign out</button>
+        </section>
+    );
+}
+
+}  // namespace app::pages

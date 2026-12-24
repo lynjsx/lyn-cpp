@@ -101,7 +101,7 @@ try {
   check(JSON.stringify(await s.ask('textDocument/hover', { textDocument: { uri: 'file://' + short }, position: { line: 0, character: 0 } })).includes('`.lcpp`'), 'the hover names both');
   await s.change(index, CLEAN);
   // The examples
-  for (const page of ['examples/coop/ui/pages/Appliances.lyncpp', 'examples/kanban/ui/pages/Index.lyncpp', 'runtime/new/ui/pages/Index.lyncpp']) {
+  for (const page of ['examples/coop/ui/pages/Appliances.lyncpp', 'examples/kanban/ui/pages/Index.lyncpp', 'runtime/new/default/ui/pages/Index.lyncpp']) {
     const file = path.join(ROOT, page);
     same(lines(await s.open(file, fs.readFileSync(file, 'utf8'))), [], `${page}: nothing`);
   }

@@ -120,7 +120,11 @@ ALTER TABLE teas DROP COLUMN origin;
 
 ```bash
 lyncpp migrate            # runs what hasn't run yet
-lyncpp migrate --back     # undoes what the last one did
+lyncpp migrate:rollback   # undoes what the last one did
+lyncpp migrate:status     # which have run
 ```
 
-When one file fails, nothing of that run is kept. `serve` runs no migrations: do that before you start it.
+`lyncpp make:migration add_origin` makes a new file. Its name begins with the time in UTC and is always later than those that are
+there, so they run in the order in which they were made.
+
+When one file fails, nothing of that run is kept. `serve` runs no migrations: do that before you start it. It says when some wait.

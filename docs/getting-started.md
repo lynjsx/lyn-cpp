@@ -1,21 +1,42 @@
 # Getting started
 
-You need a C++20 compiler with `std::format` (Xcode 16, g++ 13 or later), `make` and SQLite 3:
+## What the machine needs
+
+git, a C++20 compiler with `std::format` (Xcode 16, g++ 13 or later), `make` and SQLite 3 with its header:
 
 ```bash
-xcode-select --install                                     # macOS: it has all three
-sudo apt-get install build-essential libsqlite3-dev        # Ubuntu, Debian
+sudo apt install git build-essential libsqlite3-dev        # Ubuntu, Debian
+xcode-select --install                                     # macOS: it has all of them
 ```
+
+A server that runs an app needs the compiler and SQLite, too.
+
+## The first app
 
 ```bash
-git clone https://github.com/lynjsx/lyn-cpp && cd lyn-cpp
-make
-./bin/lyncpp new my-app
-./bin/lyncpp serve my-app
+git clone https://github.com/lynjsx/lyn-cpp
+make -C lyn-cpp
+export PATH="$PWD/lyn-cpp/bin:$PATH"
+lyncpp new my-app
+cd my-app
+lyncpp migrate
+lyncpp serve
 ```
 
-Open http://127.0.0.1:8080. The guides write `lyncpp` for `./bin/lyncpp`: copy `bin/lyncpp` into a folder of your `PATH`. It is
-one file and needs nothing else from this folder. Apps are compiled with the same compiler that made it.
+Open http://127.0.0.1:8080, and sign up at http://127.0.0.1:8080/register. [Studio](studio.md), the developer's tools, is at
+http://127.0.0.1:8080/_lyn/studio.
+
+The line with `export` counts in this terminal only: put it into `~/.profile` (`~/.zprofile` on macOS) with the whole path, or
+copy or link `lyn-cpp/bin/lyncpp` into a folder of your `PATH`. It is one file and needs nothing else from its folder. Apps are
+compiled with the same compiler that made it. Make apps
+beside `lyn-cpp`, not in it: git would take them for a part of Lyn.
+
+| | |
+|---|---|
+| `lyncpp new my-app` | a page, sign-up, sign-in and a dashboard |
+| `lyncpp new my-app --saas` | the same with projects and settings, each account its own |
+| `lyncpp new my-app --minimal` | one page |
+| `lyncpp new my-app --api` | endpoints, no pages |
 
 `serve` compiles the app and compiles it again when a file changes; a mistake is shown in the browser.
 
@@ -28,15 +49,19 @@ one file and needs nothing else from this folder. Apps are compiled with the sam
 | `public/` | files served as they are |
 | `database/` | the database, and `migrations/` |
 | `ui/pages/Index.lyncpp` | `/` |
-| `ui/pages/About.lyncpp` | `/about` |
+| `ui/pages/Login.lyncpp`, `Register.lyncpp`, `Dashboard.lyncpp` | `/login`, `/register`, `/dashboard`: [signing in](auth.md) |
+| `ui/Account.lyncpp` | the server functions that they call |
 | `ui/pages/Layout.lyncpp` | goes around every page, which stands at `{children}` |
 | `ui/pages/NotFound.lyncpp` | the 404 page |
-| `ui/**/*.lyncpp` | components and server functions |
+| `ui/components/Tickets.lyncpp` | a component and the server function that it calls |
+| `ui/**/*.lyncpp` | everything else that you add: `ui/pages/About.lyncpp` is `/about` |
 | `app/boot.cpp`, `app/**/*.cpp`, `*.hpp` | ordinary C++, compiled with the app; `lyn_app_bootstrap` runs at the start |
 
 Every Lyn port has this layout: see [Project structure](project-structure.md).
 
 ## A page with data
+
+`ui/pages/ProductPage.lyncpp`, a new file:
 
 ```cpp
 struct Product { std::string sku, name; double price = 0; };
@@ -59,6 +84,9 @@ void make_tables() {
 }
 ```
 
+`/products/none` is a 404 until the table has rows. `lyncpp make:crud Product` makes a page that shows, adds and deletes
+them, for who is signed in.
+
 Values go into SQL through `?` and a list, never by `+` or `std::format`.
 
 ## C++ in a .lyncpp file
@@ -71,4 +99,4 @@ Values go into SQL through `?` and a list, never by `+` or `std::format`.
 
 - [Pages and addresses](pages.md), [Components](components.md), [Server functions](server-functions.md)
 - [Database](database.md), [Signing in](auth.md), [Every command](cli.md)
-- Four whole apps are in `examples/`: `./bin/lyncpp serve examples/kanban`
+- Four whole apps are in the clone: `lyncpp serve lyn-cpp/examples/kanban`

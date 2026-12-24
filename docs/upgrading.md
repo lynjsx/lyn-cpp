@@ -1,5 +1,14 @@
 # Changes for existing apps
 
+## New commands and starters
+
+- **A folder without an app is refused** by `serve`, `check`, `migrate` and the others: one that has no `lyn.json` in it or above it, and
+  no source files in `ui/` or `src/`. For an app that is laid out in another way and has no `lyn.json`, make one with `{}` in it.
+- **An option that a command doesn't know is an error**, and so is one word too many. They were ignored before.
+- **`lyncpp new` wants an empty folder** and makes an app with a sign-in; `--minimal` makes one without.
+- **Studio's "Create CRUD" for the table of the accounts** makes a page for the role `admin`. An unknown type of a field is an error; it was
+  text before.
+
 ## 0.4.0
 
 **An app from before starts as it is.** Where it has an old name, the server says once what the new one is.

@@ -35,8 +35,9 @@ void    lyn_c_helper_files(const LynPaths *p, LynVal *out_paths);
 LynVal *lyn_project_check(const char *root_dir);
 bool    lyn_app_clear(const char *root_dir);          /* deletes the compiled files */
 bool    lyn_delete_tree(const char *path);            /* a file, or a folder with what is in it; links aren't followed */
-/* ext: "lyncpp", "lcpp", or NULL for the usual one */
-bool    lyn_app_scaffold_new(const char *target_dir, const char *ext, char *err, size_t cap);
+/* A new app in a folder without files. preset: "default", "minimal", "api", "saas", or NULL for the first; ext: "lyncpp",
+ * "lcpp", or NULL for the usual one */
+bool    lyn_app_scaffold_new(const char *target_dir, const char *preset, const char *ext, char *err, size_t cap);
 /* The pages (routes: [{ path, component, file }]), the layout and the "not found" page of compiled .lyncpp files */
 void    lyn_app_pages(const LynPaths *where, LynCompileResult *const *files, const char *const *paths, size_t n,
                       LynVal *routes, char **layout, char **notfound);

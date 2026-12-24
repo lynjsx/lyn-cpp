@@ -33,16 +33,28 @@ This is an early release for macOS and Linux.
 
 ## Start
 
-You need a C++20 compiler with `std::format` (Xcode 16, g++ 13 or later), `make` and SQLite 3. macOS has them after `xcode-select --install`; on
-Ubuntu 24.04 `apt-get install build-essential libsqlite3-dev`.
+You need git, a C++20 compiler with `std::format` (Xcode 16, g++ 13 or later), `make` and SQLite 3 with its header:
 
 ```bash
-make                              # bin/lyncpp
-./bin/lyncpp new my-app
-./bin/lyncpp serve my-app         # http://127.0.0.1:8080
+sudo apt install git build-essential libsqlite3-dev        # Ubuntu, Debian
+xcode-select --install                                     # macOS: it has all of them
 ```
 
-`lyncpp check my-app` reports mistakes with file and line. `make test` runs all tests; it needs Node 22 or later, and Chrome for
+```bash
+git clone https://github.com/lynjsx/lyn-cpp
+make -C lyn-cpp                       # lyn-cpp/bin/lyncpp, one file that needs nothing beside it
+export PATH="$PWD/lyn-cpp/bin:$PATH"  # so that lyncpp is a command in this terminal
+lyncpp new my-app                     # beside lyn-cpp, not in it
+cd my-app
+lyncpp migrate
+lyncpp serve                          # http://127.0.0.1:8080
+```
+
+The new app has a page, sign-up at `/register`, sign-in and a dashboard. `lyncpp new my-app --saas` adds projects and settings for each
+account; `--minimal` is one page, `--api` endpoints without pages. The program above is a page: save it as `ui/pages/Tickets.lyncpp`
+and open `/tickets`. The [guide](docs/getting-started.md) goes on from there.
+
+`lyncpp check` reports mistakes with file and line. `make test` runs all tests; it needs Node 22 or later, and Chrome for
 the browser tests. `make coverage` runs them once more and shows which lines they reach; it needs clang.
 
 ## Demos

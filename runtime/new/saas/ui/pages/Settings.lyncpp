@@ -1,0 +1,74 @@
+#include <lyn/lyn.hpp>
+
+namespace app::pages {
+
+// @Auth
+// @RateLimit(20, 60)
+std::string rename_me(const std::string& name) {
+    if (name.empty() || name.size() > 80) throw lyn::RpcError("A name of up to 80 characters, please", 422);
+    lyn::Db::exec("UPDATE users SET name = ? WHERE id = ?", {name, lyn::Auth::id()});
+    return "Saved.";
+}
+
+// It signs the account out everywhere, here too
+// @Auth
+// @RateLimit(5, 300)
+void change_password(const std::string& old, const std::string& password) {
+    const auto id = lyn::Auth::id();
+    const auto row = lyn::Db::one("SELECT password_hash FROM users WHERE id = ?", {id});
+    if (!lyn::Auth::verify(old, row.str("password_hash"))) throw lyn::RpcError("The password now is another one", 422);
+    if (password.size() < 8 || password.size() > 200) throw lyn::RpcError("The new password needs 8 characters or more", 422);
+    lyn::Db::exec("UPDATE users SET password_hash = ? WHERE id = ?", {lyn::Auth::hash(password), id});
+    lyn::Auth::endSessions(id);
+}
+
+// @Auth
+lyn::Node Settings() {
+    const auto user = lyn::Auth::user();
+    auto name = lyn::state(user.str("name"));
+    auto old = lyn::state("");
+    auto password = lyn::state("");
+    auto said = lyn::state("");
+    auto error = lyn::state("");
+    lyn::Page::title("Settings");
+    auto save = [&](const lyn::Event& e) {
+        e.preventDefault();
+        try {
+            said = rename_me(name);
+            error = "";
+        } catch (const std::exception& problem) {
+            said = "";
+            error = problem.what();
+        }
+    };
+    auto change = [&](const lyn::Event& e) {
+        e.preventDefault();
+        try {
+            change_password(old, password);
+            lyn::navigate("/login");
+        } catch (const std::exception& problem) {
+            said = "";
+            error = problem.what();
+        }
+    };
+    return (
+        <section>
+            <h1>Your settings</h1>
+            <p>{user.str("email")}</p>
+            <form onSubmit={save}>
+                <label>Name <input type="text" name="name" required value={name} onInput={[&](const lyn::Event& e) { name = e.target.value; }} /></label>
+                <button type="submit">Save</button>
+            </form>
+            <form onSubmit={change}>
+                <label>Password now <input type="password" name="old" autocomplete="current-password" required value={old} onInput={[&](const lyn::Event& e) { old = e.target.value; }} /></label>
+                <label>New password, 8 characters or more <input type="password" name="password" autocomplete="new-password" minlength="8" required value={password} onInput={[&](const lyn::Event& e) { password = e.target.value; }} /></label>
+                <button type="submit">Change password</button>
+            </form>
+            {!said.empty() && <p>{said}</p>}
+            {!error.empty() && <p role="alert">{error}</p>}
+            <p><a href="/dashboard">Dashboard</a></p>
+        </section>
+    );
+}
+
+}  // namespace app::pages

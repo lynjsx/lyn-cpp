@@ -623,8 +623,11 @@ same((await fresh(() => fs.mkdirSync(into))).code, 0, 'new: into an empty folder
 const listed = () => fs.readdirSync(into).sort().join();
 const beside = await fresh(() => { fs.mkdirSync(into); fs.writeFileSync(path.join(into, 'README.md'), 'mine'); });
 same([beside.code, fs.readFileSync(path.join(into, 'README.md'), 'utf8')], [0, 'mine'], 'new: into a repository that has a README, which stays');
+const ignores = text => fresh(() => { fs.mkdirSync(into); fs.writeFileSync(path.join(into, '.gitignore'), text); }).then(r => [r.code, fs.readFileSync(path.join(into, '.gitignore'), 'utf8')]);
+const kept = await ignores('*.o'), whole = await ignores('.env\r\n.lyn-cache\n');
+same([kept[0], kept[1].startsWith('*.o\n.env\n'), whole], [0, true, [0, '.env\r\n.lyn-cache\n']], "new: a repository's .gitignore gets what it lacks");
 const again = await run(['new', into]), key = fs.readFileSync(path.join(into, '.env'), 'utf8');
-check(again.code !== 0 && again.out.includes('is already there') && fs.readFileSync(path.join(into, '.env'), 'utf8') === key, 'new: not twice', again.out);
+check(again.code !== 0 && again.out.includes('has files in it already') && fs.readFileSync(path.join(into, '.env'), 'utf8') === key, 'new: not twice', again.out);
 const full = await fresh(() => { fs.mkdirSync(path.join(into, 'app'), { recursive: true }); fs.writeFileSync(path.join(into, 'app/boot.cpp'), 'mine'); });
 check(full.code !== 0 && listed() === 'app' && fs.readFileSync(path.join(into, 'app/boot.cpp'), 'utf8') === 'mine', 'new: when one of its files is there, nothing is written', full.out);
 const file = await fresh(() => fs.writeFileSync(into, 'mine'));

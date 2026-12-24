@@ -60,11 +60,12 @@ same([(await run(['clear', own])).code, fs.existsSync(path.join(target, 'keep'))
 check((await run(['clear', path.join(TMP, 'odd-nowhere')])).code !== 0, 'a folder that isn\'t there');
 
 // ---------------------------------------------------------------------------------------------------------------------
-// An app without a database file, without pages, without anything: the pages of Studio and the console still work
+// An app without a database file, without pages, without anything but an empty lyn.json: the pages of Studio and the console still work
 // ---------------------------------------------------------------------------------------------------------------------
 const bare = path.join(TMP, 'odd-bare');
 fs.rmSync(bare, { recursive: true, force: true });
 fs.mkdirSync(bare);
+fs.writeFileSync(path.join(bare, 'lyn.json'), '{}');
 s = await serve(bare, PORT, { env });
 try {
   const seen = {};

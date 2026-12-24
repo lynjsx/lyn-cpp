@@ -1,0 +1,21 @@
+#include <lyn/lyn.hpp>
+#include <ctime>
+
+namespace app::api {
+
+// GET /api/ping. An app without pages: every .lyncpp file below ui/ may have endpoints.
+// @Endpoint("GET", "/api/ping")
+lyn::Json api_ping() {
+    return lyn::Json::object({{"ok", true}, {"time", std::to_string(std::time(nullptr))}});
+}
+
+// POST /api/greet with {"name": "Ann"}
+// @Endpoint("POST", "/api/greet")
+// @RateLimit(60, 60)
+lyn::Json api_greet(const lyn::Request& request) {
+    const auto name = request.body().str("name");
+    if (name.empty()) throw lyn::RpcError("Send a name", 422);
+    return lyn::Json::object({{"message", "Hello, " + name}});
+}
+
+}  // namespace app::api
