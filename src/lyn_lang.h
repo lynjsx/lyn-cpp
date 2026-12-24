@@ -16,6 +16,6 @@
     "bin/new_%-*.tmp", "bin/new_%_%-*.tmp", "gen/mod_%.cpp\n/* Made by lyncpp", "gen/lyn_manifest.cpp\n/* Made by lyncpp", "sdk/#/"
 #define LYN_FILES_UPPER true               /* do the files of pages begin with a capital? */
 #define LYN_LANG       "cpp20"
-#define LYN_VERSION    "lyncpp 0.4.0"
+#define LYN_VERSION    "lyncpp 0.5.0"
 
 #endif
