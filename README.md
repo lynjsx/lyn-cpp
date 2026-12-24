@@ -3,6 +3,8 @@
 Write web pages in C++20 with JSX. The C++ compiler of your system makes machine code of them for the server; the parts that react
 to clicks also become a little JavaScript.
 
+**[Lyn C++ on lynjsx.com](https://lynjsx.com/cpp)** · [Guides](https://lynjsx.com/cpp/docs) · [Live demos](https://lynjsx.com/cpp/demo)
+
 ```cpp
 // @Public
 std::string order_tickets(int quantity) {
