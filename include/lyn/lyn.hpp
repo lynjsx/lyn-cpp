@@ -121,7 +121,7 @@ public:
     const Json &operator[](const std::string &key) const { return get(key); }
     Json &operator[](const char *key) { return slot(key); }
     Json &operator[](const std::string &key) { return slot(key); }
-    void set(std::string_view key, Json value) { slot(key) = std::move(value); }
+    void set(std::string_view key, Json value) { need(true, "set", key); slot(key) = std::move(value); }
     size_t erase(std::string_view key);
     const Entries &entries() const;
     std::vector<std::string> keys() const;
@@ -131,15 +131,15 @@ public:
     /* Lists */
     size_t size() const;
     bool empty() const { return size() == 0; }
-    void push(Json value) { list().push_back(std::move(value)); }
+    void push(Json value) { need(false, "push"); list().push_back(std::move(value)); }
     void push_back(Json value) { push(std::move(value)); }
     void pop_back() { if (isArray() && !list().empty()) list().pop_back(); }
     void clear();
     void remove(size_t index) { if (isArray() && index < list().size()) list().erase(list().begin() + static_cast<std::ptrdiff_t>(index)); }
     const List &arr() const;
-    List &arr() { return list(); }
+    List &arr() { return isArray() || isNull() ? list() : spare(); }
     template <std::integral I> requires(!std::is_same_v<I, bool> && !std::is_same_v<I, char>) const Json &operator[](I i) const { const List &l = arr(); return i >= 0 && static_cast<size_t>(i) < l.size() ? l[static_cast<size_t>(i)] : none(); }
-    template <std::integral I> requires(!std::is_same_v<I, bool> && !std::is_same_v<I, char>) Json &operator[](I i) { return list().at(static_cast<size_t>(i)); }
+    template <std::integral I> requires(!std::is_same_v<I, bool> && !std::is_same_v<I, char>) Json &operator[](I i) { return arr().at(static_cast<size_t>(i)); }
     const Json &at(size_t i) const { return arr().at(i); }
     const Json &front() const { return (*this)[0]; }
     const Json &back() const { return empty() ? none() : (*this)[size() - 1]; }
@@ -181,6 +181,7 @@ private:
     static bool same(const Json &a, const Json &b);
     static bool before(const Json &a, const Json &b);
     const Json *find_key(std::string_view key) const;
+    void need(bool object, const char *what, std::string_view key = {}) const;
     Json &slot(std::string_view key);
     List &list();
     friend struct JsonVal;
