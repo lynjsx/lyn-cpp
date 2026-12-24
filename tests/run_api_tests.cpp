@@ -36,6 +36,15 @@ int main() {
     CHECK(!Json::parse("{\"a\":", &why) && !why.empty());
     o.set("n", 4); o.erase("s");
     CHECK(o.integer("n") == 4 && !o.has("s") && o.keys() == (std::vector<std::string>{"n", "d", "list"}));
+    // Only nothing becomes an object or a list: a value of another kind stays, also when a key is only looked for
+    Json list = Json::array({1, 2}), text = "tea", fresh, items;
+    CHECK(list["error"].isNull() && !list["error"] && list.size() == 2 && text["x"].isNull() && text.asStr() == "tea");
+    list["k"] = 5;
+    CHECK(list == Json::array({1, 2}) && list["k"].isNull());
+    CHECK(throws<std::logic_error>([&] { list.set("k", 1); }) && throws<std::logic_error>([&] { text.push(1); }) && throws<std::logic_error>([&] { o.push(1); }));
+    CHECK(throws<std::out_of_range>([&] { o[0] = 1; }) && o.arr().empty() && list.size() == 2 && o.integer("n") == 4);
+    fresh["a"]["b"] = 1; items.push(1); items.push(2);
+    CHECK(fresh.stringify() == R"({"a":{"b":1}})" && items.size() == 2);
     Json big = Json::object();
     for (int i = 0; i < 2000; i++) big.set("k" + std::to_string(i), i);
     bool all = true;

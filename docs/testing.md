@@ -41,13 +41,14 @@ try {
 This one passes in a new app made with `lyncpp new`.
 
 - Give the tests a database of their own: a copy of the app with `"database": ":memory:"` in `lyn.json`.
+- `MAIL_DRIVER=fake` sends no mail, and none is kept for Studio.
 - A wrong answer for a function: `{"ok": false, "error": "..."}`, with the status of `@Auth` (401, 403), `@RateLimit` (429) or
   `lyn::RpcError`.
 - For clicks, use a browser tool such as Playwright.
 
 ## Your own C++
 
-Put what you want to test alone into a `.cpp` file under `src/`, and compile it with a test of yours.
+Put what you want to test alone into a `.cpp` file in `app/`, and compile it with a test of yours.
 
 To find memory mistakes in the C++ of an app, build Lyn with sanitizers and run the app with that:
 
@@ -60,6 +61,6 @@ make SAN=1
 
 ```yaml
 - run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev build-essential
-- run: git clone --depth 1 -b v0.3.2 https://github.com/lynjsx/lyn-cpp /tmp/lyn && make -C /tmp/lyn
+- run: git clone --depth 1 -b v0.4.0 https://github.com/lynjsx/lyn-cpp /tmp/lyn && make -C /tmp/lyn
 - run: /tmp/lyn/bin/lyncpp check .
 ```

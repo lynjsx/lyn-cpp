@@ -44,6 +44,7 @@ They are in `namespace lyn`, in every `.lyncpp` file, and in `.cpp` files with `
 | `request.files()` | [files of a form](forms.md#files) |
 | `Response::json(value, status)` `Response::text` `Response::html` `Response::csv(filename, rows)` `Response::file(filename, type, data)` `Response::redirect(address)` | answers |
 | `throw lyn::RpcError(message, status)` | fail; the visitor sees the message |
+| `throw lyn::Invalid(errors)` | fail with 422 and what `Validator::check` found; the Admin Console shows each message beside its field |
 | `isDev()` | a request from this computer while developing, [not through a tunnel](security.md#while-developing) |
 
 ## Database
@@ -119,8 +120,17 @@ lyn::Json api_model_note(const lyn::Request& request) {
 |---|---|
 | `Cache::get(key)`, `Cache::set(key, value, seconds)`, `Cache::del(key)` | `get` is `null` when it isn't there |
 | `Mailer::send(to, subject, text)`, `Mailer::sent()` | was it sent? What `MAIL_DRIVER=fake` kept |
-| `Storage::put(path, data)` `Storage::get(path)` `Storage::exists(path)` `Storage::del(path)` | files in `data/storage` |
+| `Storage::put(path, data)` `Storage::get(path)` `Storage::exists(path)` `Storage::del(path)` | files in `storage/` |
 | `Storage::url(path, seconds)` | an address that works for so long |
+
+## Admin Console
+
+[Guide](admin.md#tabs)
+
+| | |
+|---|---|
+| `Admin::group(name, icon, order, description)` | how a tab looks |
+| `Admin::add({.id = "...", .run = function})` | a plain C++ function in the console |
 
 ## Values, text, dates
 

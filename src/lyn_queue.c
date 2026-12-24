@@ -29,6 +29,7 @@ static const char *QUEUE_SQL =
     "progress_msg TEXT DEFAULT '',"
     "result TEXT DEFAULT '',"
     "last_error TEXT DEFAULT '',"
+    "failure TEXT DEFAULT '',"
     "lease TEXT DEFAULT '',"
     "lease_until INTEGER NOT NULL DEFAULT 0,"
     "available_at INTEGER NOT NULL,"
@@ -59,12 +60,16 @@ void lyn_queue_init(LynQueue *q, LynDb *db, LynLive *live) {
     pthread_mutex_init(&q->mu, NULL);
     if (!db) return;
     lyn_db_exec_script(db, QUEUE_SQL);
-    /* a table made before jobs had leases */
+    /* a table made before jobs had leases, or kept what they failed with */
     LynVal *cols = lyn_db_table_info(db, "lyn_jobs");
-    bool lease = false;
-    for (size_t i = 0; i < lyn_arr_len(cols); i++)
-        lease = lease || strcmp(lyn_obj_get_str(lyn_arr_get(cols, i), "name", ""), "lease") == 0;
+    bool lease = false, failure = false;
+    for (size_t i = 0; i < lyn_arr_len(cols); i++) {
+        const char *name = lyn_obj_get_str(lyn_arr_get(cols, i), "name", "");
+        lease = lease || strcmp(name, "lease") == 0;
+        failure = failure || strcmp(name, "failure") == 0;
+    }
     lyn_free(cols);
+    if (!failure) lyn_db_exec_script(db, "ALTER TABLE lyn_jobs ADD COLUMN failure TEXT DEFAULT '';");
     if (!lease) lyn_db_exec_script(db, "ALTER TABLE lyn_jobs ADD COLUMN lease TEXT DEFAULT '';"
                                        "ALTER TABLE lyn_jobs ADD COLUMN lease_until INTEGER NOT NULL DEFAULT 0;");
     lyn_db_exec_script(db, SAME_KEY);
@@ -150,13 +155,19 @@ int64_t lyn_queue_push(LynQueue *q, const char *job_type, const LynVal *payload,
     return id;
 }
 
+/* What pages may read of a failed job. Until 0.3.1 the table was given these texts, too */
+static void hide_reason(LynVal *j) {
+    const char *said = lyn_obj_get_str(j, "last_error", "");
+    if (strcmp(said, "Server error") == 0 || strcmp(said, "the worker stopped before the job was done") == 0 || strncmp(said, "No @Job handler for ", 20) == 0)
+        lyn_obj_set_str(j, "last_error", LYN_JOB_FAILED);
+}
+
 static void normalize_job_row(LynVal *j) {
     if (!j || j->type != LYN_OBJ) return;
-    LynVal *pl = lyn_obj_get(j, "payload");
-    if (pl && pl->type == LYN_STR && pl->u.s.ptr && (pl->u.s.ptr[0] == '{' || pl->u.s.ptr[0] == '[')) {
-        LynVal *parsed = lyn_json_parse(pl->u.s.ptr, NULL, 0);
-        if (parsed) lyn_obj_set(j, "payload", parsed);
-    }
+    hide_reason(j);
+    LynVal *pl = lyn_obj_get(j, "payload"), *read = pl && pl->type == LYN_STR ? lyn_json_parse_ex(pl->u.s.ptr, pl->u.s.len, pl->u.s.len + 1, LYN_JSON_MAX_DEPTH, NULL, 0) : NULL;
+    if (read) lyn_obj_set(j, "payload", read); /* also a text or a number */
+    else lyn_obj_set_bool(j, "unreadable", true); /* lyn_run_job doesn't run it */
     LynVal *res = lyn_obj_get(j, "result");
     if (res && res->type == LYN_STR && res->u.s.ptr && (res->u.s.ptr[0] == '{' || res->u.s.ptr[0] == '[')) {
         LynVal *parsed = lyn_json_parse(res->u.s.ptr, NULL, 0);
@@ -182,7 +193,7 @@ LynVal *lyn_queue_pop(LynQueue *q, int lease_seconds) {
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_int(now));
         lyn_arr_push(a, lyn_int(now));
-        lyn_db_exec(q->db, "UPDATE lyn_jobs SET status='dead', lease='', last_error='the worker stopped before the job was done', updated_at=? "
+        lyn_db_exec(q->db, "UPDATE lyn_jobs SET status='dead', lease='', last_error='" LYN_JOB_FAILED "', failure='std::exception: the worker stopped before the job was done', updated_at=? "
                            "WHERE status='running' AND lease_until<=? AND attempts>=max_attempts", a);
         lyn_free(a);
         a = lyn_arr();
@@ -205,7 +216,7 @@ LynVal *lyn_queue_pop(LynQueue *q, int lease_seconds) {
             if (late && lyn_obj_get_int(j, "attempts", 0) >= lyn_obj_get_int(j, "max_attempts", 3)) {
                 lyn_obj_set_str(j, "status", "dead");
                 lyn_obj_set_str(j, "lease", "");
-                lyn_obj_set_str(j, "last_error", "the worker stopped before the job was done");
+                lyn_obj_set_str(j, "last_error", LYN_JOB_FAILED);
                 continue;
             }
             if (!late && (strcmp(st, "pending") != 0 || lyn_obj_get_int(j, "available_at", 0) > now)) continue;
@@ -240,9 +251,10 @@ static LynVal *leased(LynQueue *q, int64_t id, const char *lease) {
 static bool while_leased(LynQueue *q, const char *sql, LynVal *args, int64_t id, const char *lease) {
     lyn_arr_push(args, lyn_int(id));
     lyn_arr_push(args, lyn_str(lease));
-    bool ok = lease && *lease && lyn_db_exec(q->db, sql, args) == 1;
+    int64_t n = lease && *lease ? lyn_db_exec(q->db, sql, args) : 0;
+    q->away = n < 0;
     lyn_free(args);
-    return ok;
+    return n == 1;
 }
 
 bool lyn_queue_progress(LynQueue *q, int64_t job_id, const char *lease, int pct, const char *message) {
@@ -310,8 +322,9 @@ bool lyn_queue_complete(LynQueue *q, int64_t job_id, const char *lease, const Ly
     return ok;
 }
 
-/* Tries again after 10, 20, 40 ... seconds; after the last attempt the job is "dead" and stays for a look */
-bool lyn_queue_fail(LynQueue *q, int64_t job_id, const char *lease, const char *error) {
+/* Tries again after 10, 20, 40 ... seconds; after the last attempt the job is "dead" and stays for a look. error: for the
+ * pages; what: the reason, for Studio */
+bool lyn_queue_fail(LynQueue *q, int64_t job_id, const char *lease, const char *error, const char *what) {
     if (!q) return false;
     const char *why = error && *error ? error : "failed";
     int64_t now = now_s();
@@ -320,10 +333,11 @@ bool lyn_queue_fail(LynQueue *q, int64_t job_id, const char *lease, const char *
     if (q->db) {
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_str(why));
+        lyn_arr_push(a, lyn_str(what ? what : ""));
         lyn_arr_push(a, lyn_int(now));
         lyn_arr_push(a, lyn_int(now));
         ok = while_leased(q, "UPDATE lyn_jobs SET status=CASE WHEN attempts>=max_attempts THEN 'dead' ELSE 'pending' END, "
-                             "last_error=?, lease='', available_at=?+(5<<min(attempts,10)), updated_at=? "
+                             "last_error=?, failure=?, lease='', available_at=?+(5<<min(attempts,10)), updated_at=? "
                              "WHERE id=? AND lease=? AND status='running'", a, job_id, lease);
     } else {
         LynVal *j = leased(q, job_id, lease);
@@ -359,7 +373,9 @@ LynVal *lyn_queue_get_job(LynQueue *q, int64_t job_id, const char *requester_id,
     const char *owner = lyn_obj_get_str(j, "owner_id", "");
     if (!is_admin && *owner && (!requester_id || strcmp(owner, requester_id) != 0)) { lyn_free(j); return NULL; }
     lyn_obj_del(j, "lease"); /* the worker's, nobody else's */
+    lyn_obj_del(j, "failure"); /* Studio's */
     normalize_job_row(j);
+    lyn_obj_del(j, "unreadable");
     return j;
 }
 
@@ -394,9 +410,66 @@ LynVal *lyn_queue_list(LynQueue *q, int limit) {
     for (size_t i = 0; i < lyn_arr_len(out); i++) {
         LynVal *row = lyn_arr_get(out, i);
         lyn_obj_del(row, "lease");
+        lyn_obj_del(row, "failure");
         normalize_job_row(row);
+        lyn_obj_del(row, "unreadable");
     }
     return out;
+}
+
+/* A job that failed for good ("dead") runs again: once more from the start. id 0: every one of them.
+ * The number that runs again. */
+int64_t lyn_queue_retry(LynQueue *q, int64_t job_id) {
+    if (!q) return 0;
+    int64_t n = 0, now = now_s();
+    pthread_mutex_lock(&q->mu);
+    if (q->db) {
+        LynVal *a = lyn_arr();
+        lyn_arr_push(a, lyn_int(now));
+        lyn_arr_push(a, lyn_int(now));
+        if (job_id > 0) lyn_arr_push(a, lyn_int(job_id));
+        n = lyn_db_exec(q->db, job_id > 0
+            ? "UPDATE lyn_jobs SET status='pending', attempts=0, last_error='', failure='', lease='', lease_until=0, available_at=?, updated_at=? WHERE status='dead' AND id=?"
+            : "UPDATE lyn_jobs SET status='pending', attempts=0, last_error='', failure='', lease='', lease_until=0, available_at=?, updated_at=? WHERE status='dead'", a);
+        lyn_free(a);
+    } else {
+        for (size_t i = 0; i < lyn_arr_len(q->mem_jobs); i++) {
+            LynVal *j = lyn_arr_get(q->mem_jobs, i);
+            if (strcmp(lyn_obj_get_str(j, "status", ""), "dead") != 0 || (job_id > 0 && lyn_obj_get_int(j, "id", 0) != job_id)) continue;
+            lyn_obj_set_str(j, "status", "pending");
+            lyn_obj_set_int(j, "attempts", 0);
+            lyn_obj_set_str(j, "last_error", "");
+            lyn_obj_set_int(j, "available_at", now);
+            n++;
+        }
+    }
+    pthread_mutex_unlock(&q->mu);
+    return n < 0 ? 0 : n;
+}
+
+/* Removes a job that failed for good; id 0: all of them. The number removed. */
+int64_t lyn_queue_forget(LynQueue *q, int64_t job_id) {
+    if (!q) return 0;
+    int64_t n = 0;
+    pthread_mutex_lock(&q->mu);
+    if (q->db) {
+        LynVal *a = lyn_arr();
+        if (job_id > 0) lyn_arr_push(a, lyn_int(job_id));
+        n = lyn_db_exec(q->db, job_id > 0 ? "DELETE FROM lyn_jobs WHERE status='dead' AND id=?" : "DELETE FROM lyn_jobs WHERE status='dead'", a);
+        lyn_free(a);
+    } else {
+        LynVal *keep = lyn_arr();
+        for (size_t i = 0; i < lyn_arr_len(q->mem_jobs); i++) {
+            LynVal *j = lyn_arr_get(q->mem_jobs, i);
+            bool gone = strcmp(lyn_obj_get_str(j, "status", ""), "dead") == 0 && (job_id <= 0 || lyn_obj_get_int(j, "id", 0) == job_id);
+            if (gone) n++;
+            else lyn_arr_push(keep, lyn_clone(j));
+        }
+        lyn_free(q->mem_jobs);
+        q->mem_jobs = keep;
+    }
+    pthread_mutex_unlock(&q->mu);
+    return n < 0 ? 0 : n;
 }
 
 /* ================= By the clock (lyn_cron.c reads the five fields) ================= */
@@ -430,9 +503,24 @@ void lyn_schedule_add(LynSchedule *s, const char *name, const char *cron_expr) {
     pthread_mutex_unlock(&s->mu);
 }
 
+/* The place where it is written when this task began; NULL when there is none */
+static LynBegun *begun(const LynSchedule *s, const LynCronTask *t) {
+    uint64_t h = 1469598103934665603ULL;
+    for (const char *p = t->name; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ULL;
+    h = (h ^ ' ') * 1099511628211ULL;
+    for (const char *p = t->cron_expr; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ULL;
+    LynBegun *oldest = s->begun;
+    for (int i = 0; s->begun && i < LYN_BEGUN; i++) {
+        if (s->begun[i].task == h) return &s->begun[i];
+        if (s->begun[i].at < oldest->at) oldest = &s->begun[i];
+    }
+    if (oldest) *oldest = (LynBegun){h, 0};
+    return oldest;
+}
+
 /* The name of a task that is due in this minute and hasn't run in it yet; it counts as running until
- * lyn_schedule_unlock. Free it. */
-char *lyn_schedule_due(LynSchedule *s, int64_t now) {
+ * lyn_schedule_release(s, *index). Free it. */
+char *lyn_schedule_due(LynSchedule *s, int64_t now, size_t *index) {
     time_t tt = (time_t)now;
     struct tm t;
     localtime_r(&tt, &t);
@@ -441,30 +529,29 @@ char *lyn_schedule_due(LynSchedule *s, int64_t now) {
     for (size_t i = 0; i < s->count && !name; i++) {
         LynCronTask *k = &s->tasks[i];
         if (k->running || k->last_run_ts / 60 == now / 60 || !lyn_cron_matches(k->cron_expr, &t)) continue;
-        k->running = true;
+        LynBegun *b = begun(s, k);
         k->last_run_ts = now;
+        if (b && b->at / 60 == now / 60) continue; /* by the worker before this one */
+        if (b) b->at = now;
+        k->running = true;
         name = lyn_strdup(k->name);
+        *index = i;
     }
     pthread_mutex_unlock(&s->mu);
     return name;
 }
 
-bool lyn_schedule_try_lock(LynSchedule *s, const char *name) {
-    bool got = false;
+bool lyn_schedule_take(LynSchedule *s, size_t index) {
     pthread_mutex_lock(&s->mu);
-    for (size_t i = 0; i < s->count; i++) {
-        if (strcmp(s->tasks[i].name, name) != 0 || s->tasks[i].running) continue;
-        s->tasks[i].running = got = true;
-        s->tasks[i].last_run_ts = now_s();
-        break;
-    }
+    bool got = index < s->count && !s->tasks[index].running;
+    if (got) s->tasks[index].running = true;
     pthread_mutex_unlock(&s->mu);
     return got;
 }
 
-void lyn_schedule_unlock(LynSchedule *s, const char *name) {
+void lyn_schedule_release(LynSchedule *s, size_t index) {
     pthread_mutex_lock(&s->mu);
-    for (size_t i = 0; i < s->count; i++) if (strcmp(s->tasks[i].name, name) == 0) s->tasks[i].running = false;
+    if (index < s->count) s->tasks[index].running = false;
     pthread_mutex_unlock(&s->mu);
 }
 

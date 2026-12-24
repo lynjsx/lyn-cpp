@@ -121,7 +121,7 @@ public:
     const Json &operator[](const std::string &key) const { return get(key); }
     Json &operator[](const char *key) { return slot(key); }
     Json &operator[](const std::string &key) { return slot(key); }
-    void set(std::string_view key, Json value) { slot(key) = std::move(value); }
+    void set(std::string_view key, Json value) { need(true, "set", key); slot(key) = std::move(value); }
     size_t erase(std::string_view key);
     const Entries &entries() const;
     std::vector<std::string> keys() const;
@@ -131,15 +131,15 @@ public:
     /* Lists */
     size_t size() const;
     bool empty() const { return size() == 0; }
-    void push(Json value) { list().push_back(std::move(value)); }
+    void push(Json value) { need(false, "push"); list().push_back(std::move(value)); }
     void push_back(Json value) { push(std::move(value)); }
     void pop_back() { if (isArray() && !list().empty()) list().pop_back(); }
     void clear();
     void remove(size_t index) { if (isArray() && index < list().size()) list().erase(list().begin() + static_cast<std::ptrdiff_t>(index)); }
     const List &arr() const;
-    List &arr() { return list(); }
+    List &arr() { return isArray() || isNull() ? list() : spare(); }
     template <std::integral I> requires(!std::is_same_v<I, bool> && !std::is_same_v<I, char>) const Json &operator[](I i) const { const List &l = arr(); return i >= 0 && static_cast<size_t>(i) < l.size() ? l[static_cast<size_t>(i)] : none(); }
-    template <std::integral I> requires(!std::is_same_v<I, bool> && !std::is_same_v<I, char>) Json &operator[](I i) { return list().at(static_cast<size_t>(i)); }
+    template <std::integral I> requires(!std::is_same_v<I, bool> && !std::is_same_v<I, char>) Json &operator[](I i) { return arr().at(static_cast<size_t>(i)); }
     const Json &at(size_t i) const { return arr().at(i); }
     const Json &front() const { return (*this)[0]; }
     const Json &back() const { return empty() ? none() : (*this)[size() - 1]; }
@@ -181,6 +181,7 @@ private:
     static bool same(const Json &a, const Json &b);
     static bool before(const Json &a, const Json &b);
     const Json *find_key(std::string_view key) const;
+    void need(bool object, const char *what, std::string_view key = {}) const;
     Json &slot(std::string_view key);
     List &list();
     friend struct JsonVal;
@@ -398,7 +399,8 @@ struct Response {
 };
 
 /* Throw it in a function that the browser calls: its text goes to the visitor. Of every other exception only
- * "Server error" does, and the text goes to the log of the server. */
+ * "Server error" does, and the text goes to the log of the server (while developing the browser at this computer gets it
+ * too, with the file and the line). */
 class __attribute__((visibility("default"))) RpcError : public std::runtime_error {
 public:
     explicit RpcError(const std::string &text, int status = 400) : std::runtime_error(text), status_(status) {}
@@ -406,6 +408,17 @@ public:
     int status() const { return status_; }
 private:
     int status_;
+};
+
+/* What a form was filled in wrong: the visitor gets 422 and the first message, a form of the Admin Console shows each
+ * one beside its field. errors: what lyn::Validator::check gave. */
+class __attribute__((visibility("default"))) Invalid : public RpcError {
+public:
+    explicit Invalid(const Json &errors);
+    ~Invalid() override;
+    const Json &errors() const { return errors_; }
+private:
+    Json errors_;
 };
 
 struct Job { int64_t id = 0; Json payload; std::string lease; void progress(int percent, const std::string &message = "") const; };
@@ -528,6 +541,25 @@ Json roles(const std::string &userId);
 Json inspect(const std::string &userId, const std::string &permission);
 } // namespace Perms
 
+/* ================= The Admin Console ================= */
+
+/* What the console runs without a function of a .lyncpp file. The browser never reaches it any other way. */
+struct AdminItem {
+    std::string id, title, description, group, type, icon;
+    std::string params;                                  /* what a form asks for: "tag, limit:int, dry_run:bool" */
+    Json fields;                                         /* {"tag": {"options": ["all", "routes"]}}, as in @Admin(fields='...') */
+    std::vector<std::string> columns;
+    std::string ability, confirm, submitLabel;           /* ability: the permission it needs */
+    int order = 100;
+    bool danger = false;
+    std::function<Json(const Json &args)> run;           /* args: {"tag": "all", "limit": 5, "dry_run": true} */
+};
+/* Both work while the app starts: in lyn_app_bootstrap and in // @Init functions */
+namespace Admin {
+void group(const std::string &name, const std::string &icon = "", int order = 100, const std::string &description = "");
+void add(const AdminItem &item);
+} // namespace Admin
+
 /* ================= Live, queue, files, mail ================= */
 
 namespace Live {
@@ -546,7 +578,7 @@ int work(int most = 1);                                  /* runs waiting jobs he
 } // namespace Queue
 
 namespace Cache { Json get(const std::string &key); bool set(const std::string &key, const Json &value, int seconds = 60); bool del(const std::string &key); }
-namespace Storage {                                      /* files in data/storage */
+namespace Storage {                                      /* files in storage/ */
 bool put(const std::string &path, const std::string &data);
 std::optional<std::string> get(const std::string &path);
 bool exists(const std::string &path);

@@ -87,7 +87,7 @@ that you made, never for a visitor's text.
 They are plain values: `n` is an `int`, `lyn::state("")` a `std::string`. A struct as state needs `LYN_JSON(Type, member, member)`
 below it.
 
-Only values that the browser code uses are sent to the browser. A page without state and events has no JavaScript in
+Only values that the browser code uses are sent to the browser. Of a map whose `size()` or `empty()` it uses, those are the keys. A page without state and events has no JavaScript in
 production.
 
 ## Conditions and calculations on the state

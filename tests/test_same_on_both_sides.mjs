@@ -156,17 +156,18 @@ ${MARKUP.map(m => `            <section>${m}</section>`).join('\n')}
 
 // The markup without the marks by which the browser code finds its places
 // (what is in a field the browser keeps as a property, so that counts and not the attribute)
-const BARE = `(e => { const c = e.cloneNode(true); c.querySelectorAll('input').forEach(x => { if (x.type === 'checkbox') x.toggleAttribute('checked', x.checked); else { const v = x.value; x.removeAttribute('value'); x.setAttribute('value', v); } }); c.querySelectorAll('script').forEach(x => x.remove()); return c.innerHTML.replace(/<!--.*?-->/g, '').replace(/ data-pe[a-z-]*(="[^"]*")?/g, ''); })`;
+const BARE = `(e => { const c = e.cloneNode(true); c.querySelectorAll('input').forEach(x => { if (x.type === 'checkbox') x.toggleAttribute('checked', x.checked); else { const v = x.value; x.removeAttribute('value'); x.setAttribute('value', v); } }); c.querySelectorAll('textarea').forEach(x => { x.textContent = x.value; }); c.querySelectorAll('script').forEach(x => x.remove()); return c.innerHTML.replace(/<!--.*?-->/g, '').replace(/ data-pe[a-z-]*(="[^"]*")?/g, ''); })`;
 
 let server, browser;
 try {
-  [server, browser] = await Promise.all([serve(dir, PORT), chrome(PORT + 5)]);
+  [server, browser] = await Promise.all([serve(dir, PORT), chrome(PORT + 5, 'jsdom')]);
   if (!browser) console.log('  no Chrome on this computer: only checked that the pages compile and are drawn');
   else {
     const p = await browser.page();
     await p.go(server.base + '/');
     const rows = `[...document.querySelectorAll('#all > *')].map(${BARE})`;
     const drawn = await p.js(rows);
+    check((await ask(server, '/')).text.includes('1e-7<') && drawn[EXPRESSIONS.indexOf('0.0000001')] === '1e-7', 'the server writes a small number as the browser does');
     same(drawn.length, EXPRESSIONS.length + MARKUP.length, 'the server draws every row');
     await p.js(`document.querySelector('#toggle').click()`);
     await p.until(`!document.querySelector('#all')`, 'the part goes away');

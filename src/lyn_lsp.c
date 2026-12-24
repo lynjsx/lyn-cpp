@@ -131,6 +131,21 @@ static void doc_free(LspDoc *d) {
     memset(d, 0, sizeof(*d));
 }
 
+/* A task that never runs is no error, but its author should see it: beside the errors, once they are counted */
+static void add_warnings(LynVal *errors, const LynVal *ast) {
+    const LynVal *l = lyn_obj_get(ast, "scheduled");
+    for (size_t i = 0; i < lyn_arr_len(l); i++) {
+        const LynVal *t = lyn_arr_get(l, i);
+        if (!lyn_obj_has(t, "problem")) continue;
+        LynVal *e = lyn_obj();
+        lyn_obj_set_int(e, "line", lyn_obj_get_int(t, "line", 1));
+        lyn_obj_set_int(e, "severity", 2);
+        lyn_obj_set_str(e, "code", "SCHEDULE");
+        lyn_obj_set_str(e, "message", lyn_obj_get_str(t, "problem", ""));
+        lyn_arr_push(errors, e);
+    }
+}
+
 /* With the other files of the app, as lync check compiles it: what is open in the editor as it is there */
 static void compile_doc(const char *uri, const char *text, LspDoc *d) {
     memset(d, 0, sizeof(*d));
@@ -142,13 +157,17 @@ static void compile_doc(const char *uri, const char *text, LspDoc *d) {
         LynCompileResult *cr = lyn_compile_source(text, uri);
         d->errors = cr->errors;
         cr->errors = NULL;
-        lyn_compile_free(cr);
         if (!d->errors) d->errors = lyn_arr();
+        add_warnings(d->errors, cr->ast);
+        lyn_compile_free(cr);
         return;
     }
     LynVal *files = lyn_arr(), *helpers = lyn_arr();
-    lyn_source_files(d->root, files);
-    lyn_c_helper_files(d->root, helpers);
+    LynPaths *where = (LynPaths *)calloc(1, sizeof(LynPaths));
+    lyn_paths_resolve(d->root, NULL, where, false);
+    lyn_project_sources(where, files);
+    lyn_c_helper_files(where, helpers);
+    free(where);
     size_t n = lyn_arr_len(files), nh = lyn_arr_len(helpers), at = (size_t)-1;
     const char **paths = (const char **)calloc(n + 2, sizeof(char *)), **sources = (const char **)calloc(n + 2, sizeof(char *));
     const char **hp = (const char **)calloc(nh + 1, sizeof(char *));
@@ -167,6 +186,7 @@ static void compile_doc(const char *uri, const char *text, LspDoc *d) {
     for (size_t i = 0; i < n; i++) sources[i] = i == at ? text : lyn_obj_get_str(opened, paths[i], NULL);
     LynCompileResult **all = lyn_compile_files(d->root, paths, sources, n, hp, nh);
     bool others_ok = true;
+    LynVal *tasks = lyn_obj();
     d->errors = lyn_arr();
     for (size_t i = 0; i < n; i++) {
         LynCompileResult *cr = all[i];
@@ -176,12 +196,15 @@ static void compile_doc(const char *uri, const char *text, LspDoc *d) {
             if (!*f || strcmp(f, d->file) == 0) lyn_arr_push(d->errors, lyn_clone(e));
         }
         if (i != at && lyn_arr_len(cr->errors)) others_ok = false;
+        if (i == at) lyn_obj_set(tasks, "scheduled", lyn_clone(lyn_obj_get(cr->ast, "scheduled")));
         if (i == at && cr->c_src && *cr->c_src) { d->c_src = cr->c_src; cr->c_src = NULL; }
         lyn_compile_free(cr);
     }
     free(all);
     /* With a mistake in another file, what this file gets of it may be missing: the C++ compiler would blame this one */
     if (!others_ok || lyn_arr_len(d->errors)) { free(d->c_src); d->c_src = NULL; }
+    add_warnings(d->errors, tasks);
+    lyn_free(tasks);
     lyn_free(opened);
     free(paths); free(sources); free(hp);
     lyn_free(files); lyn_free(helpers);
@@ -198,7 +221,7 @@ static LynVal *lyn_diags(const LynVal *errors) {
         lyn_obj_set_int(en, "line", ln); lyn_obj_set_int(en, "character", 80);
         lyn_obj_set(rng, "start", st); lyn_obj_set(rng, "end", en);
         lyn_obj_set(d, "range", rng);
-        lyn_obj_set_int(d, "severity", 1);
+        lyn_obj_set_int(d, "severity", lyn_obj_get_int(e, "severity", 1));
         lyn_obj_set_str(d, "source", LSP_SOURCE);
         lyn_obj_set_str(d, "code", lyn_obj_get_str(e, "code", LSP_CODE));
         lyn_obj_set_str(d, "message", lyn_obj_get_str(e, "message", "Syntax error"));
@@ -443,6 +466,8 @@ static LynVal *host_check(const LspDoc *d, const char *text) {
     lyn_arr_push(args, lyn_str(t));
     snprintf(t, sizeof(t), "-I%s", d->root);
     lyn_arr_push(args, lyn_str(t));
+    snprintf(t, sizeof(t), "-I%s/app", d->root);
+    lyn_arr_push(args, lyn_str(t));
 #if defined(__APPLE__)
     if (access("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/sqlite3.h", R_OK) == 0) /* for a compiler that isn't Apple's */
         lyn_arr_push(args, lyn_str("-idirafter/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include"));
@@ -494,7 +519,7 @@ static void check_doc(const char *uri) {
     LspDoc d;
     compile_doc(uri, text, &d);
     LynVal *diags = lyn_diags(d.errors);
-    if (!d.c_src || lyn_arr_len(diags)) {
+    if (!d.c_src) { /* there are errors, or nothing to compile (diags may be a warning only) */
         lyn_obj_set_bool(g_lyn_said, uri, lyn_arr_len(diags) > 0);
         publish(uri, diags);
         doc_free(&d);
@@ -507,7 +532,12 @@ static void check_doc(const char *uri) {
     LynVal *found = host_check(&d, text);
     pthread_mutex_lock(&g_mu);
     if (lyn_obj_get_int(g_gen, uri, 0) == gen && lyn_obj_has(g_open_docs, uri)) { /* else a newer check follows */
-        if (found) { publish(uri, found); found = NULL; lyn_free(diags); }
+        if (found) {
+            for (size_t i = 0; i < lyn_arr_len(diags); i++) lyn_arr_push(found, lyn_clone(lyn_arr_get(diags, i)));
+            publish(uri, found);
+            found = NULL;
+            lyn_free(diags);
+        }
         else publish(uri, diags);
         diags = NULL;
     }
@@ -699,7 +729,7 @@ LynVal *lyn_lsp_handle_message(const LynVal *msg, LynVal **notification_out) {
         lyn_obj_set_str(resp, "jsonrpc", "2.0");
         lyn_obj_set(resp, "id", lyn_clone(id));
         lyn_obj_set_str(cnt, "kind", "markdown");
-        lyn_obj_set_str(cnt, "value", "**Lyn C++ (`" LYN_EXT "`)** — C++20 and JSX in one file: pages, server functions and browser code");
+        lyn_obj_set_str(cnt, "value", "**Lyn C++ (`" LYN_EXT "`, `" LYN_EXT_SHORT "`)** — C++20 and JSX in one file: pages, server functions and browser code");
         lyn_obj_set(res, "contents", cnt);
         lyn_obj_set(resp, "result", res);
         return resp;

@@ -1,92 +1,171 @@
+/* Lyn Studio (/_lyn/studio, development only): the page every Lyn port serves (runtime/ui/studio.html, the same file
+ * as lyn-php's) and its API, as lyn-php's docs/studio-api.md says. What differs in this port (names, texts and code
+ * samples in C) comes from lyn_devtools.c; the UI & Generator tab is in lyn_studio_ui.c. */
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_http.h"
-#include "lyn_core.h"
-#include "lyn_runtime_files.h"
+#include "lyn_activity.h"
+#include "lyn_devtools.h"
 #include "lyn_project.h"
+#include "lyn_runtime_files.h"
+#include "lyn_worker.h"
 
 #include <ctype.h>
-#include <dirent.h>
-#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
-#include <unistd.h>
 
 /* =========================================================================
- * Helpers: Security, Annotations, Accounts, SQL Guard
+ * Answers
  * ========================================================================= */
 
-static void studio_sec_headers(LynHttpResponse *resp) {
+static void no_store(LynHttpResponse *resp) {
     lyn_obj_set_str(resp->headers, "Cache-Control", "no-store");
     lyn_obj_set_str(resp->headers, "X-Content-Type-Options", "nosniff");
     lyn_obj_set_str(resp->headers, "X-Frame-Options", "DENY");
     lyn_obj_set_str(resp->headers, "Referrer-Policy", "no-referrer");
 }
 
-static bool studio_require_mutation(LynReqCtx *rc, LynHttpResponse *resp) {
-    const char *method = lyn_obj_get_str(rc->req, "method", "GET");
-    if (strcmp(method, "POST") != 0) {
+/* Answers v (and frees it) */
+static void reply(LynHttpResponse *resp, int status, LynVal *v) { lyn_dev_reply(resp, status, v); }
+
+static void fail(const LynApp *app, LynHttpResponse *resp, int status, const char *msg) { lyn_studio_fail(app, resp, status, msg); }
+
+/* A database that can't be read isn't an empty one: the answer says why, and nothing is changed */
+static bool unreadable(LynApp *app, LynHttpResponse *resp) {
+    if (!app->db || !lyn_db_unreadable(app->db)) return false;
+    fail(app, resp, 500, app->db->last_err);
+    return true;
+}
+
+/* What a program said: without its secrets */
+static void set_message(const LynApp *app, LynVal *o, const char *key, const char *text) {
+    char *m = lyn_mask_message(&app->env, text);
+    lyn_obj_set_str(o, key, m);
+    free(m);
+}
+
+/* Why a job failed, or how far it is: the same, but whole. NULL or "" is or_null */
+static void set_job_text(const LynApp *app, LynVal *o, const char *key, const char *text, bool or_null) {
+    char *m = lyn_mask_secrets(&app->env, text);
+    lyn_obj_set(o, key, or_null && !*m ? lyn_null() : lyn_str(m));
+    free(m);
+}
+
+static LynVal *ok_obj(void) {
+    LynVal *o = lyn_obj();
+    lyn_obj_set_bool(o, "ok", true);
+    return o;
+}
+
+/* A text field of a call; when it is something else, NULL, and the call is answered */
+static char *text_field(LynReqCtx *rc, const char *key, LynHttpResponse *resp) {
+    const LynApp *app = rc->app;
+    char err[160] = "", *v = lyn_body_text(lyn_body(rc->req), key, err, sizeof(err));
+    if (!*err) return v;
+    free(v);
+    fail(app, resp, 422, err);
+    return NULL;
+}
+
+static double ms_since(const struct timespec *t0) {
+    struct timespec t1;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double ms = (t1.tv_sec - t0->tv_sec) * 1000.0 + (t1.tv_nsec - t0->tv_nsec) / 1e6;
+    return (double)(int64_t)(ms * 100 + 0.5) / 100;
+}
+
+/* =========================================================================
+ * Guards (docs/studio-api.md: host, cross-site, who; then per action)
+ * ========================================================================= */
+
+/* NULL when the request may reach Studio, else why not (and the status); more is room for a longer reason */
+static const char *refused(LynApp *app, LynReqCtx *rc, int *status, char *more, size_t cap) {
+    *status = 403;
+    /* Off in production: as if there were no Studio */
+    if (!app || lyn_env_is_prod(&app->env)) { *status = 404; return "Not Found"; }
+    /* Who: only a browser on this computer, not for a visitor of a proxy or tunnel, and only at names that another site's DNS
+     * can't point here (DNS rebinding) */
+    const char *why = "";
+    if (!lyn_http_is_this_computer_as(app, "LYN_STUDIO_HOSTS", rc->req, &why)) {
+        if (strcmp(why, LYN_WHY_NAME) == 0)
+            return "Lyn Studio doesn't answer to this host name: only to localhost, *.localhost, 127.0.0.1, [::1] and the names "
+                   "you allow, so that a page on another site can't reach it through DNS rebinding. To open Studio at this "
+                   "name, add LYN_STUDIO_HOSTS=<name> to .env";
+        snprintf(more, cap, "Lyn Studio is restricted to localhost: %s", why);
+        return more;
+    }
+    /* (stricter than the contract: neither from another port of this computer, nor with Origin: null) */
+    if (lyn_http_is_cross_site(rc->req)) return "Lyn dev tools do not answer requests from other sites. Open the URL directly.";
+    return NULL;
+}
+
+/* A call made by Studio's own page: X-Lyn-Studio: 1, which another site can't add without a preflight Studio never
+ * answers, and nothing says it came from elsewhere */
+static bool studio_call(LynReqCtx *rc, LynHttpResponse *resp) {
+    const LynApp *app = rc->app;
+    const LynVal *hdrs = lyn_obj_get(rc->req, "headers");
+    const char *x = lyn_http_header(hdrs, "X-Lyn-Studio");
+    if (!x || strcmp(x, "1") != 0) { fail(app, resp, 403, "Missing X-Lyn-Studio header"); return false; }
+    const char *site = lyn_http_header(hdrs, "Sec-Fetch-Site");
+    if (site && lyn_strcasecmp(site, "same-origin") != 0 && lyn_strcasecmp(site, "none") != 0) {
+        fail(app, resp, 403, "Cross-site requests to Lyn Studio are not allowed");
+        return false;
+    }
+    if (lyn_origin_mismatch(rc->req)) { fail(app, resp, 403, "Cross-origin requests to Lyn Studio are not allowed"); return false; }
+    return true;
+}
+
+static bool mutation(LynReqCtx *rc, LynHttpResponse *resp) {
+    const LynApp *app = rc->app;
+    if (strcmp(lyn_obj_get_str(rc->req, "method", "GET"), "POST") != 0) {
         lyn_obj_set_str(resp->headers, "Allow", "POST");
-        LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Method Not Allowed");
-        lyn_http_resp_set_json(resp, 405, e); lyn_free(e);
+        fail(app, resp, 405, "Method Not Allowed");
         return false;
     }
-    const char *xh = lyn_http_header(lyn_obj_get(rc->req, "headers"), "X-Lyn-Studio");
-    if (!xh || strcmp(xh, "1") != 0) {
-        LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Missing X-Lyn-Studio header");
-        lyn_http_resp_set_json(resp, 403, e); lyn_free(e);
-        return false;
-    }
-    if (lyn_http_is_cross_site(rc->req)) {
-        LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Cross-site requests to Lyn Studio are not allowed");
-        lyn_http_resp_set_json(resp, 403, e); lyn_free(e);
-        return false;
-    }
+    if (!studio_call(rc, resp)) return false;
+    if (!lyn_body_is_object(rc->req)) { fail(app, resp, 400, "Send a JSON object"); return false; }
     return true;
 }
 
-static bool is_valid_ident(const char *s) {
-    if (!s || !*s || strlen(s) > 96) return false;
-    for (const char *p = s; *p; p++)
-        if (!isalnum((unsigned char)*p) && *p != '_') return false;
+/* A page Studio shows in its own frame, which can't carry a header: the browser must say it is same-origin */
+static bool frame(LynReqCtx *rc, LynHttpResponse *resp) {
+    const LynApp *app = rc->app;
+    const char *site = lyn_http_header(lyn_obj_get(rc->req, "headers"), "Sec-Fetch-Site");
+    if (!site || lyn_strcasecmp(site, "same-origin") != 0) {
+        const char *msg = "Lyn Studio only shows this page inside Studio itself (it needs a browser that sends Sec-Fetch-Site: same-origin).";
+        lyn_http_resp_set_body(resp, 403, "text/plain; charset=utf-8", msg, strlen(msg));
+        return false;
+    }
+    if (lyn_origin_mismatch(rc->req)) { fail(app, resp, 403, "Cross-origin requests to Lyn Studio are not allowed"); return false; }
     return true;
 }
 
-static bool env_key_is_secret(const char *k) {
-    if (!k) return false;
-    char low[128]; size_t i = 0;
-    for (; k[i] && i + 1 < sizeof(low); i++) low[i] = (char)tolower((unsigned char)k[i]);
-    low[i] = '\0';
-    return strstr(low, "secret") || strstr(low, "password") || strstr(low, "pass") ||
-           strstr(low, "token") || strstr(low, "key") || strstr(low, "private") ||
-           strstr(low, "credential") || strstr(low, "auth");
-}
+/* =========================================================================
+ * Overview
+ * ========================================================================= */
 
-/* Hides the middle of a secret, by character (UTF-8), keeping a few characters at each end so two values can be
- * told apart: shorter than 8 characters is hidden whole, 8-15 keeps 2 at each end, 16 or more keeps 4. */
+/* The middle of a secret hidden, by character: shorter than 8 hidden whole, 8-15 keeps 2 at each end, else 4 */
 static char *mask_middle(const char *v) {
     size_t n = 0, len = strlen(v);
     for (size_t i = 0; i < len; i++) if (((unsigned char)v[i] & 0xC0) != 0x80) n++;
     if (n < 8) return lyn_strdup("••••••••");
     size_t keep = n >= 16 ? 4 : 2, head, tail = len, seen = 0;
     for (head = 0; head < len; head++) if (((unsigned char)v[head] & 0xC0) != 0x80 && seen++ == keep) break;
-    for (seen = 0; tail > 0 && seen < keep; ) { tail--; if (((unsigned char)v[tail] & 0xC0) != 0x80) seen++; }
-    LynBuf b; lynbuf_init(&b);
+    for (seen = 0; tail > 0 && seen < keep;) { tail--; if (((unsigned char)v[tail] & 0xC0) != 0x80) seen++; }
+    LynBuf b;
+    lynbuf_init(&b);
     lynbuf_appendf(&b, "%.*s••••••••%s", (int)head, v, v + tail);
-    return b.data ? b.data : lyn_strdup("••••••••");
+    return lynbuf_steal(&b);
 }
 
-/* The .env variables for Studio: [{key, value, masked}], a secret with its middle hidden. Its full value is only
- * sent by env/reveal. */
+/* .env's variables: [{key, value, masked}]; a secret's full value only comes from env/reveal */
 static LynVal *partly_masked_env(const LynEnv *env) {
     LynVal *out = lyn_arr();
     if (!env || !env->vars || env->vars->type != LYN_OBJ) return out;
     for (size_t i = 0; i < env->vars->u.o.len; i++) {
-        const char *k = env->vars->u.o.entries[i].key;
-        const char *v = lyn_as_str(env->vars->u.o.entries[i].val, "");
-        bool secret = env_key_is_secret(k) && *v;
+        const char *k = env->vars->u.o.entries[i].key, *v = lyn_as_str(env->vars->u.o.entries[i].val, "");
+        bool secret = *v && lyn_env_key_is_secret(k);
         LynVal *o = lyn_obj();
         lyn_obj_set_str(o, "key", k);
         if (secret) { char *m = mask_middle(v); lyn_obj_set_str(o, "value", m); free(m); }
@@ -97,1121 +176,774 @@ static LynVal *partly_masked_env(const LynEnv *env) {
     return out;
 }
 
-static LynVal *describe_annotations(const LynVal *anns) {
-    LynVal *arr = lyn_arr();
-    if (!anns || anns->type != LYN_OBJ) return arr;
-    for (size_t i = 0; i < anns->u.o.len; i++) {
-        const char *k = anns->u.o.entries[i].key;
-        const LynVal *v = anns->u.o.entries[i].val;
-        LynBuf b; lynbuf_init(&b);
-        lynbuf_appendf(&b, "@%s", k);
-        LynVal *pa = v ? lyn_obj_get(v, "_args") : NULL;
-        if (pa && lyn_arr_len(pa) > 0) {
-            lynbuf_putc(&b, '(');
-            for (size_t j = 0; j < lyn_arr_len(pa); j++) {
-                if (j) lynbuf_puts(&b, ", ");
-                char *s = lyn_to_cstr_alloc(lyn_arr_get(pa, j));
-                lynbuf_appendf(&b, "\"%s\"", s);
-                free(s);
-            }
-            lynbuf_putc(&b, ')');
-        }
-        lyn_arr_push(arr, lyn_str(b.data ? b.data : ""));
-        lynbuf_free(&b);
-    }
-    return arr;
+/* A server function browser code calls; the others in app->functions are for the Admin Console, the clock or a service */
+static bool is_rpc(const LynVal *f) { return lyn_obj_get_bool(f, "browser", false); }
+
+static size_t server_function_count(const LynApp *app) {
+    size_t n = 0;
+    for (size_t i = 0; app->functions && i < app->functions->u.o.len; i++) n += is_rpc(app->functions->u.o.entries[i].val);
+    return n;
 }
 
-static bool anns_has_auth(const LynVal *anns) {
-    if (!anns || anns->type != LYN_OBJ) return false;
-    return lyn_obj_has(anns, "Auth") || lyn_obj_has(anns, "Permission") || lyn_obj_has(anns, "Admin");
-}
+static void api_overview(LynApp *app, LynHttpResponse *resp) {
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    size_t comps = app->components ? app->components->u.o.len : 0, inter = app->comp_js ? app->comp_js->u.o.len : 0;
+    LynVal *tables = app->db ? lyn_db_tables(app->db) : lyn_arr();
+    size_t reqs = 0, errs = 0;
+    pthread_mutex_lock(&app->mu);
+    reqs = lyn_arr_len(app->profiler_reqs);
+    for (size_t i = 0; i < reqs; i++) {
+        const LynVal *e = lyn_arr_get(app->profiler_reqs, i);
+        const LynVal *er = lyn_obj_get(e, "error");
+        if (lyn_obj_get_int(e, "status", 200) >= 500 || (er && er->type == LYN_STR)) errs++;
+    }
+    pthread_mutex_unlock(&app->mu);
 
-static LynVal *list_accounts(LynApp *app, int limit) {
-    LynDb *db = app ? app->db : NULL;
-    char tbl[97];
-    if (!lyn_app_accounts_table(app, tbl)) return lyn_arr();
-    char sql[192];
-    snprintf(sql, sizeof(sql), "SELECT * FROM \"%s\" ORDER BY id ASC LIMIT %d", tbl, limit > 0 ? limit : 50);
-    LynVal *rows = lyn_db_query(db, sql, NULL);
-    if (!rows) return lyn_arr();
-    lyn_db_drop_secrets(rows);
-    for (size_t i = 0; i < lyn_arr_len(rows); i++) {
-        LynVal *r = lyn_arr_get(rows, i);
-        if (!lyn_obj_has(r, "name")) {
-            if (lyn_obj_has(r, "full_name")) lyn_obj_set(r, "name", lyn_clone(lyn_obj_get(r, "full_name")));
-            else if (lyn_obj_has(r, "email")) lyn_obj_set(r, "name", lyn_clone(lyn_obj_get(r, "email")));
-        }
-    }
-    return rows;
-}
-
-static const char *sql_write_problem(const char *sql) {
-    if (!sql) return "empty query";
-    const char *p = sql;
-    while (*p && isspace((unsigned char)*p)) p++;
-    /* Reject multiple statements */
-    bool in_sq = false, in_dq = false;
-    for (const char *c = p; *c; c++) {
-        if (*c == '\'' && !in_dq) in_sq = !in_sq;
-        else if (*c == '"' && !in_sq) in_dq = !in_dq;
-        else if (*c == ';' && !in_sq && !in_dq) {
-            const char *after = c + 1;
-            while (*after && isspace((unsigned char)*after)) after++;
-            if (*after) return "multiple SQL statements are not allowed in read-only mode";
-        }
-    }
-    char kw[24]; size_t k = 0;
-    while (p[k] && isalpha((unsigned char)p[k]) && k + 1 < sizeof(kw)) {
-        kw[k] = (char)toupper((unsigned char)p[k]);
-        k++;
-    }
-    kw[k] = '\0';
-    if (strcmp(kw, "SELECT") == 0 || strcmp(kw, "EXPLAIN") == 0 || strcmp(kw, "WITH") == 0) {
-        /* Make sure WITH CTE does not perform INSERT/UPDATE/DELETE */
-        char *up = lyn_strdup(p);
-        for (char *c = up; *c; c++) *c = (char)toupper((unsigned char)*c);
-        bool bad = strstr(up, "INSERT ") || strstr(up, "UPDATE ") || strstr(up, "DELETE ") ||
-                   strstr(up, "DROP ") || strstr(up, "ALTER ") || strstr(up, "ATTACH ") ||
-                   strstr(up, "DETACH ") || strstr(up, "REPLACE ");
-        free(up);
-        return bad ? "it modifies the database" : NULL;
-    }
-    if (strcmp(kw, "PRAGMA") == 0) {
-        return strchr(p, '=') ? "PRAGMA assignment writes database state" : NULL;
-    }
-    return "only read-only SELECT / EXPLAIN queries run by default";
-}
-
-static void collect_source_files_rec(const char *dir, const char *base, LynVal *out) {
-    DIR *dp = opendir(dir);
-    if (!dp) return;
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL) {
-        if (de->d_name[0] == '.') continue;
-        if (strcmp(de->d_name, "data") == 0 || strcmp(de->d_name, "public") == 0 ||
-            strcmp(de->d_name, "build") == 0 || strcmp(de->d_name, "node_modules") == 0) continue;
-        char full[PATH_MAX];
-        snprintf(full, sizeof(full), "%s/%s", dir, de->d_name);
-        struct stat st;
-        if (stat(full, &st) != 0) continue;
-        if (S_ISDIR(st.st_mode)) {
-            collect_source_files_rec(full, base, out);
-        } else {
-            size_t nl = strlen(de->d_name);
-            if (nl > LYN_EXT_LEN && strcmp(de->d_name + nl - LYN_EXT_LEN, LYN_EXT) == 0) {
-                const char *rel = full;
-                size_t bl = strlen(base);
-                if (strncmp(full, base, bl) == 0 && full[bl] == '/') rel = full + bl + 1;
-                lyn_arr_push(out, lyn_str(rel));
-            }
-        }
-    }
-    closedir(dp);
-}
-
-static const char *studio_migrations_dir(LynApp *app, char *buf, size_t cap) {
-    snprintf(buf, cap, "%s/database/migrations", app->root_dir ? app->root_dir : ".");
-    if (access(buf, F_OK) == 0) return buf;
-    snprintf(buf, cap, "%s/migrations", app->root_dir ? app->root_dir : ".");
-    return buf;
-}
-
-static LynVal *studio_migrations_list(LynApp *app, const char *dir) {
-    LynVal *list = lyn_arr();
-    LynVal *ran_map = lyn_obj();
-    if (app && app->db) {
-        LynVal *tables = lyn_db_tables(app->db);
-        bool has_mig = false;
-        for (size_t i = 0; i < lyn_arr_len(tables); i++) {
-            const char *t = lyn_as_str(lyn_arr_get(tables, i), "");
-            if (strcmp(t, "lyn_migrations") == 0 || strcmp(t, "_lyn_migrations") == 0) {
-                has_mig = true;
-                char sql[128];
-                snprintf(sql, sizeof(sql), "SELECT * FROM \"%s\"", t);
-                LynVal *rows = lyn_db_query(app->db, sql, NULL);
-                for (size_t r = 0; r < lyn_arr_len(rows); r++) {
-                    LynVal *row = lyn_arr_get(rows, r);
-                    const char *id = lyn_obj_get_str(row, "id", lyn_obj_get_str(row, "migration", ""));
-                    if (*id) lyn_obj_set(ran_map, id, lyn_clone(row));
-                }
-                lyn_free(rows);
-                break;
-            }
-        }
-        lyn_free(tables);
-        (void)has_mig;
-    }
-    DIR *dp = opendir(dir);
-    if (dp) {
-        struct dirent *de;
-        while ((de = readdir(dp)) != NULL) {
-            if (de->d_name[0] == '.') continue;
-            size_t nl = strlen(de->d_name);
-            if (nl > 4 && strcmp(de->d_name + nl - 4, ".sql") == 0) {
-                LynVal *m = lyn_obj();
-                lyn_obj_set_str(m, "migration", de->d_name);
-                LynVal *ran = lyn_obj_get(ran_map, de->d_name);
-                lyn_obj_set_str(m, "status", ran ? "ran" : "pending");
-                if (ran) {
-                    lyn_obj_set(m, "batch", lyn_clone(lyn_obj_get(ran, "batch")));
-                    lyn_obj_set(m, "ran_at", lyn_str(lyn_obj_get_str(ran, "applied_at", "")));
-                } else {
-                    lyn_obj_set(m, "batch", lyn_null());
-                    lyn_obj_set(m, "ran_at", lyn_null());
-                }
-                lyn_arr_push(list, m);
-            }
-        }
-        closedir(dp);
-    }
-    lyn_free(ran_map);
-    return list;
+    LynVal *o = lyn_obj();
+    lyn_obj_set_str(o, "root", app->root_dir ? app->root_dir : "");
+    lyn_obj_set_str(o, "navigation", app->paths ? app->paths->navigation : "mpa");
+    lyn_obj_set_int(o, "filesCount", (int64_t)app->file_count);
+    lyn_obj_set_int(o, "componentsCount", (int64_t)comps);
+    lyn_obj_set_int(o, "interactiveComponentsCount", (int64_t)inter);
+    lyn_obj_set_int(o, "staticComponentsCount", (int64_t)(comps >= inter ? comps - inter : 0));
+    lyn_obj_set_int(o, "pagesCount", (int64_t)lyn_arr_len(app->routes));
+    lyn_obj_set_int(o, "endpointsCount", (int64_t)lyn_arr_len(app->endpoints));
+    lyn_obj_set_int(o, "serverFunctionsCount", (int64_t)server_function_count(app));
+    lyn_obj_set_bool(o, "dbConnected", app->db && !lyn_db_unreadable(app->db)); /* (never an error: Studio asks for this first) */
+    lyn_obj_set(o, "dbDriver", app->db ? lyn_str("sqlite") : lyn_null());
+    lyn_obj_set_int(o, "tablesCount", (int64_t)lyn_arr_len(tables));
+    lyn_obj_set_int(o, "recentRequests", (int64_t)reqs);
+    lyn_obj_set_int(o, "recentErrors", (int64_t)errs);
+    lyn_obj_set(o, "lastCompile", app->last_compile ? lyn_clone(app->last_compile) : lyn_null());
+    lyn_obj_set(o, "env", partly_masked_env(&app->env));
+    lyn_obj_set(o, "framework", lyn_port_framework(app->paths->ext));
+    lyn_obj_set(o, "features", lyn_port_studio_features());
+    lyn_obj_set(o, "text", lyn_port_studio_text());
+    lyn_obj_set_double(o, "refreshMs", ms_since(&t0));
+    lyn_free(tables);
+    reply(resp, 200, o);
 }
 
 /* =========================================================================
- * Main Studio Router (/_lyn/studio)
+ * Routes, middlewares, services
  * ========================================================================= */
 
-bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
-    const char *reason = "";
-    if (!lyn_http_dev_allowed(app, rc->req, &reason)) {
-        LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false); lyn_obj_set_str(e, "error", reason);
-        studio_sec_headers(resp);
-        lyn_http_resp_set_json(resp, 403, e); lyn_free(e);
-        return true;
+static bool is_protected(const LynVal *anns) {
+    return lyn_obj_has(anns, "Auth") || lyn_obj_has(anns, "Permission");
+}
+
+static void api_routes(LynApp *app, LynHttpResponse *resp) {
+    LynVal *pages = lyn_arr(), *eps = lyn_arr(), *fns = lyn_arr();
+    for (size_t i = 0; i < lyn_arr_len(app->routes); i++) {
+        const LynVal *r = lyn_arr_get(app->routes, i);
+        const char *comp = lyn_obj_get_str(r, "component", "");
+        const LynVal *anns = lyn_obj_get(lyn_obj_get(app->components, comp), "annotations");
+        LynVal *p = lyn_obj(), *lays = lyn_arr();
+        if (app->layout_comp && !lyn_obj_has(anns, "NoLayout")) lyn_arr_push(lays, lyn_str(app->layout_comp));
+        lyn_obj_set_str(p, "method", "GET");
+        lyn_obj_set_str(p, "path", lyn_obj_get_str(r, "path", "/"));
+        lyn_obj_set_str(p, "component", comp);
+        lyn_obj_set(p, "layouts", lays);
+        lyn_obj_set(p, "attributes", lyn_describe_annotations(anns));
+        lyn_arr_push(pages, p);
     }
-
-    studio_sec_headers(resp);
-    const char *path = lyn_obj_get_str(rc->req, "path", "");
-    char cver[80]; lyn_version_str(cver, sizeof(cver));
-
-    /* 1. The page */
-    if (strcmp(path, "/_lyn/studio") == 0 || strcmp(path, "/_lyn/studio/") == 0) {
-        const LynRuntimeFile *f = lyn_runtime_file("studio/index.html"), *graph = lyn_runtime_file("studio/studio-graph.js");
-        const char *end = f ? strstr((const char *)f->data, "</body>") : NULL;
-        if (f && graph && end) {
-            /* The component graph view is one file shared by every Lyn port */
-            LynBuf b; lynbuf_init(&b);
-            lynbuf_append(&b, (const char *)f->data, (size_t)(end - (const char *)f->data));
-            lynbuf_puts(&b, "<script>\n");
-            lynbuf_append(&b, (const char *)graph->data, graph->len);
-            lynbuf_puts(&b, "</script>\n");
-            lynbuf_puts(&b, end);
-            lyn_http_resp_set_body(resp, 200, "text/html; charset=utf-8", b.data, b.len);
-            lynbuf_free(&b);
-        } else if (f) {
-            lyn_http_resp_set_body(resp, 200, "text/html; charset=utf-8", f->data, f->len);
-        } else {
-            const char *fb = "<!doctype html><html><head><title>Lyn Studio</title></head><body><h1>Lyn Studio</h1></body></html>";
-            lyn_http_resp_set_body(resp, 200, "text/html; charset=utf-8", fb, strlen(fb));
+    for (size_t i = 0; i < lyn_arr_len(app->endpoints); i++) {
+        const LynVal *e = lyn_arr_get(app->endpoints, i), *ps = lyn_obj_get(e, "params");
+        LynVal *o = lyn_obj(), *params = lyn_arr();
+        for (size_t j = 0; j < lyn_arr_len(ps); j++) lyn_arr_push(params, lyn_str(lyn_obj_get_str(lyn_arr_get(ps, j), "name", "")));
+        lyn_obj_set_str(o, "method", lyn_obj_get_str(e, "method", "GET"));
+        lyn_obj_set_str(o, "path", lyn_obj_get_str(e, "path", "/"));
+        lyn_obj_set_str(o, "function", lyn_obj_get_str(e, "fn", ""));
+        lyn_obj_set(o, "params", params);
+        lyn_obj_set(o, "attributes", lyn_describe_annotations(lyn_obj_get(e, "annotations")));
+        lyn_arr_push(eps, o);
+    }
+    for (size_t i = 0; app->functions && i < app->functions->u.o.len; i++) {
+        const LynVal *f = app->functions->u.o.entries[i].val, *ps = lyn_obj_get(f, "params"), *callers = lyn_obj_get(f, "callers");
+        if (!is_rpc(f)) continue;
+        LynVal *o = lyn_obj(), *params = lyn_arr();
+        for (size_t j = 0; j < lyn_arr_len(ps); j++) {
+            const LynVal *pm = lyn_arr_get(ps, j);
+            LynVal *po = lyn_obj();
+            lyn_obj_set_str(po, "name", lyn_obj_get_str(pm, "name", ""));
+            lyn_obj_set_str(po, "type", lyn_obj_get_str(pm, "type", "any"));
+            lyn_obj_set_bool(po, "optional", lyn_obj_get_bool(pm, "optional", false));
+            lyn_arr_push(params, po);
         }
-        return true;
+        lyn_obj_set_str(o, "function", lyn_obj_get_str(f, "wire", lyn_obj_get_str(f, "name", ""))); /* what /_lyn/rpc calls it */
+        lyn_obj_set_str(o, "path", lyn_paths_rel(app->paths, lyn_obj_get_str(f, "file", "")));
+        lyn_obj_set_int(o, "line", lyn_obj_get_int(f, "line", 0));
+        lyn_obj_set(o, "callers", callers ? lyn_clone(callers) : lyn_arr());
+        lyn_obj_set(o, "params", params);
+        lyn_obj_set_str(o, "signature", lyn_obj_get_str(f, "signature", ""));
+        lyn_obj_set(o, "attributes", lyn_describe_annotations(lyn_obj_get(f, "annotations")));
+        lyn_arr_push(fns, o);
     }
+    LynVal *out = lyn_obj();
+    lyn_obj_set(out, "pages", pages);
+    lyn_obj_set(out, "endpoints", eps);
+    lyn_obj_set(out, "serverFunctions", fns);
+    reply(resp, 200, out);
+}
 
+static void api_services(LynApp *app, LynHttpResponse *resp) {
+    /* A lyn-cpp app calls no remote services through a mesh: @Service only marks what `lyncpp split:plan` would move */
+    LynVal *o = lyn_obj();
+    lyn_obj_set_str(o, "self", lyn_obj_get_str(app->config, "name", "app"));
+    lyn_obj_set(o, "services", lyn_arr());
+    reply(resp, 200, o);
+}
+
+static void builtin(LynVal *list, const char *name, const char *usage, const char *description) {
+    LynVal *o = lyn_obj();
+    lyn_obj_set_str(o, "name", name);
+    lyn_obj_set_str(o, "usage", usage);
+    lyn_obj_set_str(o, "description", description);
+    lyn_arr_push(list, o);
+}
+
+static void matrix_row(LynVal *rows, const char *kind, const char *method, const char *target, const char *symbol, const LynVal *anns) {
+    LynVal *o = lyn_obj();
+    lyn_obj_set_str(o, "kind", kind);
+    lyn_obj_set_str(o, "method", method);
+    lyn_obj_set_str(o, "target", target);
+    lyn_obj_set_str(o, "symbol", symbol);
+    lyn_obj_set(o, "middlewares", lyn_describe_annotations(anns));
+    lyn_obj_set_bool(o, "protected", is_protected(anns));
+    lyn_arr_push(rows, o);
+}
+
+static void api_middlewares(LynApp *app, LynHttpResponse *resp) {
+    LynVal *b = lyn_arr(), *rows = lyn_arr();
+    builtin(b, "Security headers", "(always on)", "X-Content-Type-Options, X-Frame-Options, Referrer-Policy, Cross-Origin-Opener-Policy, Permissions-Policy on every answer, and HSTS in production");
+    builtin(b, "Cross-site check", "(always on)", "A request that changes something and comes from another site (Sec-Fetch-Site, Origin) is refused before any function runs");
+    builtin(b, "@Public", "// @Public", "Browser code may call this server function; without @Public, @Auth or @Permission it can't");
+    builtin(b, "@Auth", "// @Auth or // @Auth(\"admin\")", "A signed-in account (with that role): pages answer 302 to /login or 401, functions and endpoints 401/403");
+    builtin(b, "@Permission", "// @Permission(\"loans.approve\")", "The signed-in account needs this permission object (roles, groups, deny before allow)");
+    builtin(b, "@RateLimit", "// @RateLimit(10, 60)", "At most 10 calls in 60 seconds per address; then 429 with Retry-After");
+    builtin(b, "permission=\"...\"", "<button permission=\"loans.approve\">", "Shows a tag only to accounts with the permission (hides it; the server function must check too)");
+    for (size_t i = 0; i < lyn_arr_len(app->routes); i++) {
+        const LynVal *r = lyn_arr_get(app->routes, i);
+        const char *comp = lyn_obj_get_str(r, "component", "");
+        matrix_row(rows, "page", "GET", lyn_obj_get_str(r, "path", "/"), comp, lyn_obj_get(lyn_obj_get(app->components, comp), "annotations"));
+    }
+    for (size_t i = 0; i < lyn_arr_len(app->endpoints); i++) {
+        const LynVal *e = lyn_arr_get(app->endpoints, i);
+        matrix_row(rows, "endpoint", lyn_obj_get_str(e, "method", "GET"), lyn_obj_get_str(e, "path", "/"), lyn_obj_get_str(e, "fn", ""), lyn_obj_get(e, "annotations"));
+    }
+    for (size_t i = 0; app->functions && i < app->functions->u.o.len; i++) {
+        const LynVal *f = app->functions->u.o.entries[i].val;
+        if (!is_rpc(f)) continue;
+        char target[300];
+        snprintf(target, sizeof(target), "%s()", lyn_obj_get_str(f, "wire", lyn_obj_get_str(f, "name", "")));
+        matrix_row(rows, "rpc", "RPC", target, lyn_obj_get_str(f, "name", ""), lyn_obj_get(f, "annotations"));
+    }
+    LynVal *o = lyn_obj();
+    lyn_obj_set(o, "global", lyn_arr());
+    lyn_obj_set(o, "builtin", b);
+    lyn_obj_set(o, "routes", rows);
+    reply(resp, 200, o);
+}
+
+/* =========================================================================
+ * Impersonation: the session's account is another one until stop; the real one waits in the session
+ * ========================================================================= */
+
+static LynVal *current_user(LynReqCtx *rc) {
+    LynVal *u = rc->user ? lyn_clone(rc->user) : lyn_null();
+    lyn_db_drop_secrets(u);
+    return u;
+}
+
+static void impersonation_state(LynReqCtx *rc, LynVal *o) {
+    const LynVal *id = lyn_session_get(&rc->session, "_lyn_impersonator_id");
+    lyn_obj_set(o, "currentUser", current_user(rc));
+    lyn_obj_set_bool(o, "isImpersonating", id != NULL);
+    lyn_obj_set(o, "impersonatorId", id ? lyn_clone(id) : lyn_null());
+}
+
+static void api_impersonation(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
+    if (unreadable(app, resp)) return;
+    LynVal *o = lyn_obj();
+    impersonation_state(rc, o);
+    lyn_obj_set(o, "accounts", lyn_accounts_list(app, 50));
+    reply(resp, 200, o);
+}
+
+static bool is_text(const LynVal *v, const char *text) {
+    char *x = v ? lyn_to_cstr_alloc(v) : NULL;
+    bool same = x && strcmp(x, text) == 0;
+    free(x);
+    return same;
+}
+
+static void api_impersonate_start(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
+    char *id = text_field(rc, "id", resp), *email = id ? text_field(rc, "email", resp) : NULL;
+    if (!email || (!*id && !*email)) {
+        if (email) fail(app, resp, 400, "Specify an account id or email to impersonate");
+        free(id);
+        free(email);
+        return;
+    }
+    if (unreadable(app, resp)) { free(id); free(email); return; }
+    LynVal *accounts = lyn_accounts_with(app, *id ? NULL : "email", (const char *const[]){*id ? id : email, NULL}, 50);
+    const LynVal *target = NULL;
+    for (size_t i = 0; i < lyn_arr_len(accounts) && !target; i++) {
+        const LynVal *a = lyn_arr_get(accounts, i);
+        if (*id ? is_text(lyn_obj_get(a, "id"), id) : lyn_strcasecmp(lyn_obj_get_str(a, "email", ""), email) == 0) target = a;
+    }
+    free(id);
+    free(email);
+    if (!target) { lyn_free(accounts); fail(app, resp, 404, "There is no such account in the accounts table"); return; }
+    /* The account that started it, kept until stop (also across several switches); "studio" when nobody was signed in */
+    LynVal *was = rc->user ? lyn_clone(rc->user) : NULL;
+    bool first = !lyn_session_get(&rc->session, "_lyn_impersonator_id");
+    LynVal *made = was ? lyn_clone(lyn_session_get(&rc->session, "_by")) : NULL;
+    bool in = lyn_req_login(rc, target);
+    lyn_free(accounts);
+    if (!in) { lyn_free(was); lyn_free(made); fail(app, resp, 404, "This account can't be signed in"); return; }
+    if (made) lyn_session_set(&rc->session, "_by", made); /* a quick sign-in stays one (lyn_req_init) */
+    if (first) {
+        const LynVal *wid = was ? lyn_obj_get(was, "id") : NULL;
+        lyn_session_set(&rc->session, "_lyn_impersonator_id", wid ? lyn_clone(wid) : lyn_str("studio"));
+        if (was) { lyn_db_drop_secrets(was); lyn_session_set(&rc->session, "_lyn_impersonator", lyn_clone(was)); }
+    }
+    lyn_free(was);
+    LynVal *o = ok_obj();
+    impersonation_state(rc, o);
+    reply(resp, 200, o);
+}
+
+static void api_impersonate_stop(LynReqCtx *rc, LynHttpResponse *resp) {
+    if (lyn_session_get(&rc->session, "_lyn_impersonator_id")) {
+        const LynVal *by = lyn_session_get(&rc->session, "_lyn_impersonator");
+        LynVal *back = by ? lyn_clone(by) : NULL;
+        LynVal *made = lyn_clone(lyn_session_get(&rc->session, "_by"));
+        lyn_session_del(&rc->session, "_lyn_impersonator_id");
+        lyn_session_del(&rc->session, "_lyn_impersonator");
+        lyn_req_logout(rc);
+        if (back && lyn_req_login(rc, back)) lyn_session_set(&rc->session, "_by", made);
+        else lyn_free(made);
+        lyn_free(back);
+    }
+    LynVal *o = ok_obj();
+    impersonation_state(rc, o);
+    reply(resp, 200, o);
+}
+
+/* =========================================================================
+ * Database, migrations
+ * ========================================================================= */
+
+/* One of the database's tables, whatever its name: only these get into SQL, quoted */
+static bool good_table(LynApp *app, const char *t) {
+    LynVal *all = lyn_db_tables(app->db);
+    bool found = false;
+    for (size_t i = 0; i < lyn_arr_len(all) && !found; i++) found = strcmp(lyn_as_str(lyn_arr_get(all, i), ""), t) == 0;
+    lyn_free(all);
+    return found;
+}
+
+/* This app has one connection, "default". False: the call names another one, or none by its type, and is answered */
+static bool known_connection(LynApp *app, const LynVal *from, LynHttpResponse *resp) {
+    const LynVal *v = lyn_obj_get(from, "connection");
+    if (!v || v->type == LYN_NULL) return true;
+    if (v->type != LYN_STR) { fail(app, resp, 422, "\"connection\" has to be text"); return false; }
+    if (v->u.s.len == 0 || (v->u.s.len == 7 && memcmp(v->u.s.ptr, "default", 7) == 0)) return true;
+    LynBuf b;
+    lynbuf_init(&b);
+    lynbuf_appendf(&b, "No connection is called \"%s\"", v->u.s.ptr);
+    fail(app, resp, 404, b.data);
+    lynbuf_free(&b);
+    return false;
+}
+
+/* Every row of the table, or its number when count; NULL: it can't be read (app->db->last_err), for instance a virtual
+ * table whose module this program doesn't have */
+static LynVal *table_rows(LynApp *app, const char *t, bool count, const LynVal *limit_offset) {
+    char *q = lyn_db_name(t);
+    LynBuf sql;
+    lynbuf_init(&sql);
+    lynbuf_appendf(&sql, "SELECT %s FROM %s%s", count ? "COUNT(*) AS n" : "*", q, limit_offset ? " LIMIT ? OFFSET ?" : "");
+    LynVal *rows = lyn_db_query(app->db, sql.data, limit_offset);
+    free(q);
+    lynbuf_free(&sql);
+    if (!app->db->last_err[0]) return rows;
+    lyn_free(rows);
+    return NULL;
+}
+
+/* -1: it can't be read */
+static int64_t count_rows(LynApp *app, const char *t) {
+    LynVal *rows = table_rows(app, t, true, NULL);
+    int64_t n = rows ? lyn_obj_get_int(lyn_arr_get(rows, 0), "n", 0) : -1;
+    lyn_free(rows);
+    return n;
+}
+
+/* What the page shows of a table's columns */
+static LynVal *columns_of(LynApp *app, const char *t) {
+    LynVal *info = lyn_db_table_info(app->db, t), *cols = lyn_arr();
+    for (size_t i = 0; i < lyn_arr_len(info); i++) {
+        const LynVal *c = lyn_arr_get(info, i), *def = lyn_obj_get(c, "dflt_value");
+        bool pk = lyn_obj_get_int(c, "pk", 0) > 0;
+        LynVal *o = lyn_obj();
+        lyn_obj_set_str(o, "name", lyn_obj_get_str(c, "name", ""));
+        lyn_obj_set_str(o, "type", lyn_obj_get_str(c, "type", ""));
+        lyn_obj_set_bool(o, "nullable", !pk && !lyn_obj_get_int(c, "notnull", 0));
+        lyn_obj_set(o, "default", !def || def->type == LYN_NULL ? lyn_null() : lyn_str(lyn_as_str(def, "")));
+        lyn_obj_set_bool(o, "pk", pk);
+        lyn_arr_push(cols, o);
+    }
+    lyn_free(info);
+    return cols;
+}
+
+static void api_db_tables(LynApp *app, LynHttpResponse *resp) {
+    LynVal *o = lyn_obj();
+    if (!app->db) {
+        lyn_obj_set_bool(o, "connected", false);
+        lyn_obj_set(o, "tables", lyn_arr());
+        reply(resp, 200, o);
+        return;
+    }
+    LynVal *names = lyn_db_tables(app->db), *tables = lyn_arr();
+    if (!lyn_arr_len(names) && app->db->last_err[0]) { /* not an empty database: one that can't be read */
+        fail(app, resp, 500, app->db->last_err);
+        lyn_free(names); lyn_free(tables); lyn_free(o);
+        return;
+    }
+    for (size_t i = 0; i < lyn_arr_len(names); i++) {
+        const char *t = lyn_as_str(lyn_arr_get(names, i), "");
+        LynVal *tb = lyn_obj();
+        lyn_obj_set_str(tb, "name", t);
+        int64_t rows = count_rows(app, t);
+        lyn_obj_set(tb, "rows", rows < 0 ? lyn_null() : lyn_int(rows));
+        if (rows < 0) set_message(app, tb, "error", app->db->last_err); /* the others are shown */
+        lyn_obj_set(tb, "columns", rows < 0 ? lyn_arr() : columns_of(app, t));
+        lyn_arr_push(tables, tb);
+    }
+    lyn_free(names);
+    lyn_obj_set_bool(o, "connected", true);
+    lyn_obj_set_str(o, "driver", "sqlite");
+    lyn_obj_set(o, "tables", tables);
+    reply(resp, 200, o);
+}
+
+static void api_db_rows(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
+    if (!app->db) { fail(app, resp, 400, "Database is not connected"); return; }
+    const LynVal *q = lyn_obj_get(rc->req, "query");
+    const char *t = lyn_obj_get_str(q, "table", "");
+    if (unreadable(app, resp)) return;
+    if (!good_table(app, t)) { fail(app, resp, 404, "Unknown table"); return; }
+    /* The sessions table holds every visitor's session: not for browsing */
+    if (strcmp(t, "lyn_sessions") == 0) { fail(app, resp, 403, "lyn_sessions holds every visitor's session and isn't shown"); return; }
+    char ignored[160] = ""; /* (a page that is no number is the first one) */
+    int64_t page = lyn_body_int(q, "page", 1, 1, ignored, sizeof(ignored)), per = lyn_body_int(q, "perPage", 25, 1, ignored, sizeof(ignored));
+    if (per > 100) per = 100;
+    int64_t total = count_rows(app, t);
+    if (page > INT64_MAX / 100) page = INT64_MAX / 100;
+    LynVal *at = lyn_arr();
+    lyn_arr_push(at, lyn_int(per));
+    lyn_arr_push(at, lyn_int((page - 1) * per));
+    LynVal *rows = total < 0 ? NULL : table_rows(app, t, false, at);
+    lyn_free(at);
+    if (!rows) { fail(app, resp, 500, app->db->last_err); return; }
+    lyn_dev_cells(rows);
+    LynVal *o = lyn_obj();
+    lyn_obj_set(o, "items", rows);
+    lyn_obj_set_int(o, "total", total);
+    lyn_obj_set_int(o, "page", page);
+    lyn_obj_set_int(o, "perPage", per);
+    lyn_obj_set_int(o, "lastPage", total ? (total + per - 1) / per : 1);
+    lyn_obj_set_bool(o, "hasMore", page * per < total);
+    lyn_obj_set(o, "columns", columns_of(app, t));
+    reply(resp, 200, o);
+}
+
+static void api_db_query(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
+    if (!app->db) { fail(app, resp, 400, "Database is not connected"); return; }
+    char wrong[160] = "", *sql = lyn_body_text(lyn_body(rc->req), "sql", wrong, sizeof(wrong));
+    bool allow_write = lyn_body_flag(lyn_body(rc->req), "allowWrite", wrong, sizeof(wrong));
+    const LynVal *given = lyn_obj_get(lyn_body(rc->req), "sql");
+    if (given && (given->type == LYN_INT || given->type == LYN_DOUBLE) && !*wrong) snprintf(wrong, sizeof(wrong), "\"sql\" has to be text");
+    if (*wrong) { free(sql); fail(app, resp, 422, wrong); return; }
+    if (!*sql) { free(sql); fail(app, resp, 400, "SQL query is required"); return; }
+    /* Every visitor's session is in this table: not to be read or changed here, also not as a "write query" */
+    for (const char *p = sql; *p; p++) if (lyn_strncasecmp(p, "lyn_sessions", 12) == 0) { free(sql); fail(app, resp, 403, "lyn_sessions holds every visitor's session: Studio neither shows nor changes it"); return; }
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    char why[600] = "";
+    bool refused_ = false;
+    int64_t count = 0;
+    LynVal *rows = lyn_db_query_readonly(app->db, sql, 200, &count, why, sizeof(why), &refused_);
+    if (rows) {
+        lyn_dev_cells(rows);
+        LynVal *o = lyn_obj();
+        lyn_obj_set_str(o, "type", "select");
+        lyn_obj_set(o, "rows", rows);
+        lyn_obj_set_int(o, "count", count);
+        lyn_obj_set_double(o, "durationMs", ms_since(&t0));
+        free(sql);
+        reply(resp, 200, o);
+        return;
+    }
+    if (!refused_) { free(sql); fail(app, resp, 500, why); return; }
+    if (!allow_write) {
+        char msg[800];
+        snprintf(msg, sizeof(msg), "Not run, because %s. To run it anyway, enable \"Allow write queries\"", why);
+        free(sql);
+        fail(app, resp, 403, msg);
+        return;
+    }
+    int64_t affected = 0;
+    bool left_open = false, ok = lyn_db_run_sql(app->db, sql, &affected, &left_open, why, sizeof(why));
+    free(sql);
+    if (!ok) { fail(app, resp, left_open ? 422 : 500, why); return; }
+    LynVal *o = lyn_obj();
+    lyn_obj_set_str(o, "type", "statement");
+    lyn_obj_set_int(o, "affected", affected);
+    lyn_obj_set_double(o, "durationMs", ms_since(&t0));
+    reply(resp, 200, o);
+}
+
+static const char *migrations_dir(LynApp *app) {
+    return app->paths && app->paths->migrations[0] ? app->paths->migrations : "database/migrations";
+}
+
+static void api_migrations(LynApp *app, LynHttpResponse *resp) {
+    if (unreadable(app, resp)) return;
+    LynVal *o = lyn_obj();
+    lyn_obj_set_bool(o, "connected", app->db != NULL);
+    if (app->db) lyn_obj_set_str(o, "directory", migrations_dir(app));
+    lyn_obj_set(o, "migrations", app->db ? lyn_migrate_dir_status(app->db, migrations_dir(app)) : lyn_arr());
+    reply(resp, 200, o);
+}
+
+static void api_migrate(LynApp *app, LynHttpResponse *resp, bool back) {
+    if (!app->db) { fail(app, resp, 400, "Database is not connected"); return; }
+    LynVal *done = lyn_migrate_dir(app->db, migrations_dir(app), back);
+    if (!done) { fail(app, resp, 500, app->db->last_err); return; }
+    LynVal *o = ok_obj();
+    lyn_obj_set(o, back ? "rolledBack" : "applied", done);
+    lyn_obj_set(o, "migrations", lyn_migrate_dir_status(app->db, migrations_dir(app)));
+    reply(resp, 200, o);
+}
+
+/* =========================================================================
+ * Queue: lyn_jobs, as the page shows queues (this port has one, "default")
+ * ========================================================================= */
+
+static bool has_table(LynApp *app, const char *t) {
+    LynVal *p = lyn_arr();
+    lyn_arr_push(p, lyn_str(t));
+    LynVal *row = lyn_db_query_one(app->db, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", p);
+    lyn_free(p);
+    bool there = row != NULL;
+    lyn_free(row);
+    return there;
+}
+
+static LynVal *queue_stats(LynApp *app) {
+    LynVal *s = lyn_obj();
+    int64_t now = (int64_t)time(NULL);
+    LynVal *p = lyn_arr();
+    lyn_arr_push(p, lyn_int(now));
+    lyn_arr_push(p, lyn_int(now));
+    LynVal *row = lyn_db_query_one(app->db,
+        "SELECT COALESCE(SUM(status='pending' AND available_at<=?),0) AS pending, COALESCE(SUM(status='pending' AND available_at>?),0) AS delayed, "
+        "COALESCE(SUM(status='running'),0) AS reserved, COALESCE(SUM(status='dead'),0) AS failed FROM lyn_jobs", p);
+    lyn_free(p);
+    int64_t pending = lyn_obj_get_int(row, "pending", 0), delayed = lyn_obj_get_int(row, "delayed", 0), reserved = lyn_obj_get_int(row, "reserved", 0);
+    lyn_obj_set_int(s, "pending", pending);
+    lyn_obj_set_int(s, "delayed", delayed);
+    lyn_obj_set_int(s, "reserved", reserved);
+    lyn_obj_set_int(s, "failed", lyn_obj_get_int(row, "failed", 0));
+    LynVal *queues = lyn_obj();
+    if (pending + delayed + reserved > 0) lyn_obj_set_int(queues, "default", pending + delayed + reserved);
+    lyn_obj_set(s, "queues", queues);
+    lyn_free(row);
+    return s;
+}
+
+static LynVal *payload_of(const LynVal *row) {
+    const char *raw = lyn_obj_get_str(row, "payload", "");
+    LynVal *v = lyn_json_parse(raw, NULL, 0);
+    return v ? v : lyn_str(raw);
+}
+
+/* The text of the exception itself; what the app gives to the browser is "Server error" then */
+static const char *why_failed(const LynVal *row) {
+    const char *said = strstr(lyn_obj_get_str(row, "failure", ""), ": ");
+    return said ? said + 2 : lyn_obj_get_str(row, "last_error", "");
+}
+
+static void api_queue(LynApp *app, LynHttpResponse *resp) {
+    if (unreadable(app, resp)) return;
+    LynVal *o = lyn_obj();
+    bool init = app->db && has_table(app, "lyn_jobs");
+    lyn_obj_set_bool(o, "connected", app->db != NULL);
+    lyn_obj_set_bool(o, "initialized", init);
+    if (!init) {
+        if (app->db) {
+            LynVal *s = lyn_obj();
+            static const char *const K[] = {"pending", "delayed", "reserved", "failed", NULL};
+            for (int i = 0; K[i]; i++) lyn_obj_set_int(s, K[i], 0);
+            lyn_obj_set(s, "queues", lyn_obj());
+            lyn_obj_set(o, "stats", s);
+        } else lyn_obj_set(o, "stats", lyn_null());
+        lyn_obj_set(o, "jobs", lyn_arr());
+        lyn_obj_set(o, "failed", lyn_arr());
+        lyn_obj_set(o, "progress", lyn_arr());
+        reply(resp, 200, o);
+        return;
+    }
+    lyn_obj_set(o, "stats", queue_stats(app));
+    LynVal *rows = lyn_db_query(app->db, "SELECT * FROM lyn_jobs WHERE status IN ('pending','running') ORDER BY priority DESC, id LIMIT 50", NULL);
+    LynVal *jobs = lyn_arr();
+    for (size_t i = 0; i < lyn_arr_len(rows); i++) {
+        const LynVal *r = lyn_arr_get(rows, i);
+        bool running = strcmp(lyn_obj_get_str(r, "status", ""), "running") == 0;
+        const char *key = lyn_obj_get_str(r, "unique_key", "");
+        const char *err = why_failed(r);
+        LynVal *j = lyn_obj();
+        lyn_obj_set_int(j, "id", lyn_obj_get_int(r, "id", 0));
+        lyn_obj_set_str(j, "queue", "default");
+        lyn_obj_set_str(j, "name", lyn_obj_get_str(r, "type", ""));
+        lyn_obj_set(j, "payload", payload_of(r));
+        lyn_obj_set_int(j, "attempts", lyn_obj_get_int(r, "attempts", 0));
+        lyn_obj_set_int(j, "maxAttempts", lyn_obj_get_int(r, "max_attempts", 3));
+        lyn_obj_set_int(j, "priority", lyn_obj_get_int(r, "priority", 0));
+        lyn_obj_set_int(j, "availableAt", lyn_obj_get_int(r, "available_at", 0));
+        lyn_obj_set(j, "reservedAt", running ? lyn_int(lyn_obj_get_int(r, "lease_until", 0) - LYN_QUEUE_LEASE) : lyn_null());
+        lyn_obj_set(j, "reservedBy", running ? lyn_str("worker") : lyn_null()); /* the lease itself is the worker's secret */
+        lyn_obj_set(j, "uniqueKey", key && *key ? lyn_str(key) : lyn_null());
+        set_job_text(app, j, "lastError", err, true);
+        lyn_obj_set_int(j, "createdAt", lyn_obj_get_int(r, "created_at", 0));
+        lyn_arr_push(jobs, j);
+    }
+    lyn_free(rows);
+    lyn_obj_set(o, "jobs", jobs);
+    rows = lyn_db_query(app->db, "SELECT * FROM lyn_jobs WHERE status='dead' ORDER BY updated_at DESC, id DESC LIMIT 50", NULL);
+    LynVal *failed = lyn_arr();
+    for (size_t i = 0; i < lyn_arr_len(rows); i++) {
+        const LynVal *r = lyn_arr_get(rows, i);
+        LynVal *j = lyn_obj();
+        lyn_obj_set_int(j, "id", lyn_obj_get_int(r, "id", 0));
+        lyn_obj_set_str(j, "queue", "default");
+        lyn_obj_set_str(j, "name", lyn_obj_get_str(r, "type", ""));
+        lyn_obj_set_str(j, "payload", lyn_obj_get_str(r, "payload", "")); /* the JSON text: the page shows it as it is */
+        const char *failure = lyn_obj_get_str(r, "failure", ""), *said = strstr(failure, ": ");
+        lyn_obj_set(j, "exception_class", said ? lyn_strn(failure, (size_t)(said - failure)) : lyn_str("std::exception"));
+        set_job_text(app, j, "error_message", why_failed(r), false);
+        lyn_obj_set(j, "trace", lyn_null());
+        lyn_obj_set_int(j, "attempts", lyn_obj_get_int(r, "attempts", 0));
+        lyn_obj_set_int(j, "failed_at", lyn_obj_get_int(r, "updated_at", 0));
+        lyn_arr_push(failed, j);
+    }
+    lyn_free(rows);
+    lyn_obj_set(o, "failed", failed);
+    rows = lyn_db_query(app->db, "SELECT id, type, status, progress, progress_msg, last_error, failure, result, updated_at FROM lyn_jobs "
+                                 "WHERE progress > 0 OR progress_msg <> '' OR status IN ('completed','dead') ORDER BY updated_at DESC, id DESC LIMIT 25", NULL);
+    LynVal *progress = lyn_arr();
+    for (size_t i = 0; i < lyn_arr_len(rows); i++) {
+        const LynVal *r = lyn_arr_get(rows, i);
+        const char *st = lyn_obj_get_str(r, "status", "");
+        const char *err = why_failed(r);
+        LynVal *j = lyn_obj();
+        lyn_obj_set_int(j, "jobId", lyn_obj_get_int(r, "id", 0));
+        lyn_obj_set_str(j, "queue", "default");
+        lyn_obj_set_str(j, "name", lyn_obj_get_str(r, "type", ""));
+        lyn_obj_set_str(j, "status", strcmp(st, "dead") == 0 ? "failed" : st);
+        lyn_obj_set_int(j, "progress", lyn_obj_get_int(r, "progress", 0));
+        set_job_text(app, j, "message", lyn_obj_get_str(r, "progress_msg", ""), false);
+        LynVal *result = lyn_json_parse(lyn_obj_get_str(r, "result", ""), NULL, 0);
+        lyn_obj_set(j, "result", result ? result : lyn_null());
+        set_job_text(app, j, "error", err, true);
+        lyn_obj_set_int(j, "updatedAt", lyn_obj_get_int(r, "updated_at", 0));
+        lyn_arr_push(progress, j);
+    }
+    lyn_free(rows);
+    lyn_obj_set(o, "progress", progress);
+    reply(resp, 200, o);
+}
+
+static void api_queue_work(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
+    if (!app->db) { fail(app, resp, 400, "Database is not connected"); return; }
+    char wrong[160] = "", *queue = lyn_body_text(lyn_body(rc->req), "queue", wrong, sizeof(wrong));
+    int64_t max = lyn_body_int(lyn_body(rc->req), "maxJobs", 25, 1, wrong, sizeof(wrong));
+    if (!*wrong && *queue && strcmp(queue, "default") != 0) snprintf(wrong, sizeof(wrong), "This app has one queue: default");
+    free(queue);
+    if (*wrong) { fail(app, resp, 422, wrong); return; }
+    if (max > 100) max = 100;
+    if (unreadable(app, resp)) return;
+    bool any = has_table(app, "lyn_jobs");
+    int64_t done = 0;
+    while (any && done < max && lyn_work_one_job(app)) done++;
+    if (any && done < max && app->db->last_err[0]) { fail(app, resp, 500, app->db->last_err); return; } /* the next one couldn't be taken */
+    LynVal *o = ok_obj();
+    lyn_obj_set_int(o, "processed", done);
+    lyn_obj_set(o, "stats", queue_stats(app));
+    reply(resp, 200, o);
+}
+
+static void api_queue_change(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp, bool retry) {
+    if (!app->db) { fail(app, resp, 400, "Database is not connected"); return; }
+    char wrong[160] = "";
+    bool all = lyn_body_flag(lyn_body(rc->req), "all", wrong, sizeof(wrong));
+    int64_t id = lyn_body_int(lyn_body(rc->req), "id", 0, 1, wrong, sizeof(wrong));
+    if (*wrong) { fail(app, resp, 422, wrong); return; }
+    if (!all && id <= 0) { fail(app, resp, 400, "Specify a failed job id or all=true"); return; }
+    if (unreadable(app, resp)) return;
+    int64_t n = !has_table(app, "lyn_jobs") ? 0 : retry ? lyn_queue_retry(&app->queue, all ? 0 : id) : lyn_queue_forget(&app->queue, all ? 0 : id);
+    if (n == 0 && app->db->last_err[0]) { fail(app, resp, 500, app->db->last_err); return; }
+    if (!all && n == 0) {
+        snprintf(wrong, sizeof(wrong), "There is no failed job %lld: it was retried or removed already", (long long)id);
+        fail(app, resp, 404, wrong);
+        return;
+    }
+    LynVal *o = lyn_obj();
+    lyn_obj_set_bool(o, "ok", true);
+    lyn_obj_set_int(o, retry ? "retried" : "removed", n);
+    if (retry && !all && n > 0) lyn_obj_set_int(o, "jobId", id); /* the same job runs again */
+    lyn_obj_set(o, "stats", queue_stats(app));
+    reply(resp, 200, o);
+}
+
+/* =========================================================================
+ * Cache: keys, never values
+ * ========================================================================= */
+
+#define NO_CACHE "The cache can't be changed: Redis doesn't answer (REDIS_HOST and REDIS_PORT in .env), or this user may not delete files in the cache folder"
+
+static void api_cache(LynApp *app, LynHttpResponse *resp) {
+    LynVal *o = lyn_obj(), *list = lyn_cache_list(&app->cache, 200);
+    lyn_obj_set_str(o, "store", lyn_cache_store_name(&app->cache));
+    lyn_obj_set_bool(o, "listed", list != NULL);
+    lyn_obj_set(o, "entries", list ? list : lyn_arr());
+    lyn_obj_set_int(o, "now", (int64_t)time(NULL));
+    lyn_obj_set(o, "error", list ? lyn_null() : lyn_str("Redis doesn't answer, or refuses to list its keys: see REDIS_HOST and REDIS_PORT in .env"));
+    reply(resp, 200, o);
+}
+
+/* =========================================================================
+ * Profiler
+ * ========================================================================= */
+
+static void api_profiler(LynApp *app, LynHttpResponse *resp) {
+    LynVal *entries = lyn_arr();
+    pthread_mutex_lock(&app->mu);
+    for (size_t i = lyn_arr_len(app->profiler_reqs); i > 0; i--) lyn_arr_push(entries, lyn_clone(lyn_arr_get(app->profiler_reqs, i - 1)));
+    pthread_mutex_unlock(&app->mu);
+    for (size_t i = 0; i < lyn_arr_len(entries); i++) {
+        LynVal *e = lyn_arr_get(entries, i);
+        char *why = lyn_strdup(lyn_obj_get_str(e, "error", ""));
+        if (*why) set_message(app, e, "error", why);
+        free(why);
+    }
+    LynVal *o = lyn_obj();
+    lyn_obj_set(o, "entries", entries);
+    reply(resp, 200, o);
+}
+
+static void api_profiler_clear(LynApp *app, LynHttpResponse *resp) {
+    pthread_mutex_lock(&app->mu);
+    lyn_free(app->profiler_reqs);
+    app->profiler_reqs = lyn_arr();
+    pthread_mutex_unlock(&app->mu);
+    reply(resp, 200, ok_obj());
+}
+
+/* =========================================================================
+ * The page and the dispatcher
+ * ========================================================================= */
+
+static void page(const LynApp *app, LynHttpResponse *resp) {
+    const LynRuntimeFile *graph = lyn_runtime_file("ui/studio-graph.js");
+    const char *keys[] = {"__STUDIO_GRAPH_JS__"};
+    char *js = graph ? lyn_strndup((const char *)graph->data, graph->len) : lyn_strdup("");
+    const char *vals[] = {js};
+    size_t len = 0;
+    char *html = lyn_ui_page("studio.html", keys, vals, 1, &len);
+    free(js);
+    if (!html) { fail(app, resp, 500, "studio.html is missing from this build"); return; }
+    lyn_http_resp_set_body(resp, 200, "text/html; charset=utf-8", html, len);
+    free(html);
+}
+
+bool lyn_studio_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
+    no_store(resp);
+    int status = 403;
+    char more[480];
+    const char *why = refused(app, rc, &status, more, sizeof(more));
+    if (why) { fail(app, resp, status, why); return true; }
+
+    lyn_activity_renew(app);
+    const char *path = lyn_obj_get_str(rc->req, "path", "");
+    if (strcmp(path, "/_lyn/studio") == 0 || strcmp(path, "/_lyn/studio/") == 0) { page(app, resp); return true; }
     if (strncmp(path, "/_lyn/studio/api/", 17) != 0) {
         lyn_http_resp_set_body(resp, 404, "text/plain; charset=utf-8", "Not Found", 9);
         return true;
     }
-    const char *act = path + 17;
-
-    /* 2. Overview */
-    if (strcmp(act, "overview") == 0) {
-        size_t total_comps = app && app->components ? app->components->u.o.len : 0;
-        size_t inter_comps = app && app->comp_js ? app->comp_js->u.o.len : 0;
-        size_t static_comps = total_comps >= inter_comps ? total_comps - inter_comps : 0;
-        LynVal *tables = app && app->db ? lyn_db_tables(app->db) : lyn_arr();
-        size_t recent_reqs = app && app->profiler_reqs ? lyn_arr_len(app->profiler_reqs) : 0;
-        size_t recent_errs = 0;
-        for (size_t i = 0; i < recent_reqs; i++) {
-            if (lyn_obj_get_int(lyn_arr_get(app->profiler_reqs, i), "status", 200) >= 500) recent_errs++;
-        }
-
-        LynVal *o = lyn_obj();
-        lyn_obj_set_bool(o, "ok", true);
-        lyn_obj_set_str(o, "engine", cver);
-        lyn_obj_set_str(o, "cVersion", cver);
-        lyn_obj_set_str(o, "extension", LYN_EXT);
-        lyn_obj_set_str(o, "root", app && app->root_dir ? app->root_dir : "");
-        lyn_obj_set_str(o, "navigation", app && app->config ? lyn_obj_get_str(app->config, "navigation", "mpa") : "mpa");
-        lyn_obj_set_int(o, "filesCount", (int64_t)(app ? app->file_count : 0));
-        lyn_obj_set_int(o, "componentsCount", (int64_t)total_comps);
-        lyn_obj_set_int(o, "interactiveComponentsCount", (int64_t)inter_comps);
-        lyn_obj_set_int(o, "staticComponentsCount", (int64_t)static_comps);
-        lyn_obj_set_int(o, "pagesCount", (int64_t)(app && app->routes ? lyn_arr_len(app->routes) : 0));
-        lyn_obj_set_int(o, "endpointsCount", (int64_t)(app && app->endpoints ? lyn_arr_len(app->endpoints) : 0));
-        lyn_obj_set_int(o, "serverFunctionsCount", (int64_t)(app && app->functions ? app->functions->u.o.len : 0));
-        lyn_obj_set_bool(o, "dbConnected", app && app->db != NULL);
-        if (app && app->db) lyn_obj_set_str(o, "dbDriver", "sqlite");
-        else lyn_obj_set(o, "dbDriver", lyn_null());
-        lyn_obj_set_int(o, "tablesCount", (int64_t)lyn_arr_len(tables));
-        lyn_obj_set_int(o, "recentRequests", (int64_t)recent_reqs);
-        lyn_obj_set_int(o, "recentErrors", (int64_t)recent_errs);
-        lyn_obj_set(o, "env", partly_masked_env(app ? &app->env : NULL));
-
-        /* Backward-compatible fields */
-        lyn_obj_set(o, "routes", app && app->routes ? lyn_clone(app->routes) : lyn_arr());
-        lyn_obj_set(o, "endpoints", app && app->endpoints ? lyn_clone(app->endpoints) : lyn_arr());
-        lyn_obj_set(o, "tables", tables);
-        lyn_obj_set(o, "queue", app ? lyn_queue_stats(&app->queue) : lyn_obj());
-        lyn_obj_set(o, "schedule", app ? lyn_schedule_list(&app->schedule) : lyn_arr());
-        lyn_obj_set(o, "uikit", lyn_uikit_catalog());
-        lyn_http_resp_set_json(resp, 200, o); lyn_free(o);
-        return true;
+    const char *a = path + 17;
+    const LynVal *query = lyn_obj_get(rc->req, "query");
+#define IS(x) (strcmp(a, (x)) == 0)
+    if (IS("overview")) api_overview(app, resp);
+    else if (IS("routes")) api_routes(app, resp);
+    else if (IS("graph")) {
+        LynVal *g = app->root_dir ? lyn_app_graph(app->root_dir, app->config) : NULL;
+        if (!g) { g = lyn_obj(); lyn_obj_set(g, "components", lyn_arr()); lyn_obj_set(g, "contexts", lyn_arr()); lyn_obj_set(g, "problems", lyn_arr()); }
+        reply(resp, 200, g);
     }
-
-    /* Components: props, what renders what, and the contexts each component reads or writes */
-    if (strcmp(act, "graph") == 0) {
-        LynVal *g = lyn_app_graph(app && app->root_dir ? app->root_dir : ".", app ? app->config : NULL);
-        lyn_http_resp_set_json(resp, 200, g); lyn_free(g);
-        return true;
+    else if (IS("services")) api_services(app, resp);
+    else if (IS("middlewares")) api_middlewares(app, resp);
+    else if (IS("impersonation")) api_impersonation(app, rc, resp);
+    else if (IS("impersonation/start")) { if (mutation(rc, resp)) api_impersonate_start(app, rc, resp); }
+    else if (IS("impersonation/stop")) { if (mutation(rc, resp)) api_impersonate_stop(rc, resp); }
+    else if (IS("env/reveal")) {
+        char *key = mutation(rc, resp) ? text_field(rc, "key", resp) : NULL;
+        const LynVal *v = key && *key && app->env.vars ? lyn_obj_get(app->env.vars, key) : NULL;
+        if (v) { LynVal *o = lyn_obj(); lyn_obj_set_str(o, "key", key); lyn_obj_set(o, "value", lyn_clone(v)); reply(resp, 200, o); }
+        else if (key) fail(app, resp, 404, "Unknown .env variable");
+        free(key);
     }
-
-        /* 3. Routes & RPC */
-    if (strcmp(act, "routes") == 0) {
-        LynVal *pages = lyn_arr();
-        for (size_t i = 0; app && app->routes && i < lyn_arr_len(app->routes); i++) {
-            LynVal *r = lyn_arr_get(app->routes, i);
-            const char *cname = lyn_obj_get_str(r, "component", "");
-            LynVal *cm = app->components ? lyn_obj_get(app->components, cname) : NULL;
-            LynVal *p = lyn_obj();
-            lyn_obj_set_str(p, "method", "GET");
-            lyn_obj_set_str(p, "path", lyn_obj_get_str(r, "path", "/"));
-            lyn_obj_set_str(p, "component", cname);
-            LynVal *lays = lyn_arr();
-            if (app->layout_comp) lyn_arr_push(lays, lyn_str(app->layout_comp));
-            lyn_obj_set(p, "layouts", lays);
-            lyn_obj_set(p, "attributes", describe_annotations(cm ? lyn_obj_get(cm, "annotations") : NULL));
-            lyn_arr_push(pages, p);
+    else if (IS("db/tables")) { if (known_connection(app, query, resp)) api_db_tables(app, resp); }
+    else if (IS("db/rows")) { if (known_connection(app, query, resp)) api_db_rows(app, rc, resp); }
+    else if (IS("db/query")) { if (mutation(rc, resp) && known_connection(app, lyn_body(rc->req), resp)) api_db_query(app, rc, resp); }
+    else if (IS("migrations")) { if (known_connection(app, query, resp)) api_migrations(app, resp); }
+    else if (IS("migrations/run")) { if (mutation(rc, resp) && known_connection(app, lyn_body(rc->req), resp)) api_migrate(app, resp, false); }
+    else if (IS("migrations/rollback")) { if (mutation(rc, resp) && known_connection(app, lyn_body(rc->req), resp)) api_migrate(app, resp, true); }
+    else if (IS("queue")) api_queue(app, resp);
+    else if (IS("queue/work")) { if (mutation(rc, resp)) api_queue_work(app, rc, resp); }
+    else if (IS("queue/retry")) { if (mutation(rc, resp)) api_queue_change(app, rc, resp, true); }
+    else if (IS("queue/forget")) { if (mutation(rc, resp)) api_queue_change(app, rc, resp, false); }
+    else if (IS("cache")) api_cache(app, resp);
+    else if (IS("cache/forget")) {
+        const LynVal *key = mutation(rc, resp) ? lyn_obj_get(lyn_body(rc->req), "key") : NULL; /* as it is: a key may begin with a blank */
+        if (key && key->type == LYN_STR && key->u.s.len) {
+            bool gone = lyn_cache_del(&app->cache, key->u.s.ptr);
+            LynVal *there = gone ? NULL : lyn_cache_list(&app->cache, 1); /* not there, or no answer? */
+            if (gone || there) { LynVal *o = lyn_obj(); lyn_obj_set_bool(o, "ok", gone); reply(resp, 200, o); }
+            else fail(app, resp, 500, NO_CACHE);
+            lyn_free(there);
         }
-
-        LynVal *eps = lyn_arr();
-        for (size_t i = 0; app && app->endpoints && i < lyn_arr_len(app->endpoints); i++) {
-            LynVal *e = lyn_arr_get(app->endpoints, i);
-            LynVal *eo = lyn_obj();
-            lyn_obj_set_str(eo, "method", lyn_obj_get_str(e, "method", "GET"));
-            lyn_obj_set_str(eo, "path", lyn_obj_get_str(e, "path", "/"));
-            lyn_obj_set_str(eo, "function", lyn_obj_get_str(e, "fn", ""));
-            lyn_obj_set(eo, "params", lyn_obj_get(e, "params") ? lyn_clone(lyn_obj_get(e, "params")) : lyn_arr());
-            lyn_obj_set(eo, "attributes", describe_annotations(lyn_obj_get(e, "annotations")));
-            lyn_arr_push(eps, eo);
-        }
-
-        LynVal *sfns = lyn_arr();
-        if (app && app->functions && app->functions->type == LYN_OBJ) {
-            for (size_t i = 0; i < app->functions->u.o.len; i++) {
-                LynVal *f = app->functions->u.o.entries[i].val;
-                LynVal *fo = lyn_obj();
-                lyn_obj_set_str(fo, "function", lyn_obj_get_str(f, "wire", lyn_obj_get_str(f, "name", "")));
-                lyn_obj_set_str(fo, "path", lyn_obj_get_str(f, "file", ""));
-                lyn_obj_set_int(fo, "line", 0);
-                lyn_obj_set(fo, "callers", lyn_arr());
-                lyn_obj_set(fo, "params", lyn_obj_get(f, "params") ? lyn_clone(lyn_obj_get(f, "params")) : lyn_arr());
-                lyn_obj_set(fo, "attributes", describe_annotations(lyn_obj_get(f, "annotations")));
-                lyn_arr_push(sfns, fo);
-            }
-        }
-
-        LynVal *out = lyn_obj();
-        lyn_obj_set(out, "pages", pages);
-        lyn_obj_set(out, "endpoints", eps);
-        lyn_obj_set(out, "serverFunctions", sfns);
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
+        else if (resp->status == 200) fail(app, resp, 422, key && key->type != LYN_NULL && key->type != LYN_STR ? "\"key\" has to be text" : "Missing key");
     }
-
-    /* 4. Microservices Mesh */
-    if (strcmp(act, "services") == 0) {
-        LynVal *out = lyn_obj();
-        lyn_obj_set_str(out, "self", app && app->config ? lyn_obj_get_str(app->config, "name", "app") : "app");
-        LynVal *svcs = lyn_arr();
-        for (size_t i = 0; app && app->services && i < lyn_arr_len(app->services); i++) {
-            LynVal *s = lyn_arr_get(app->services, i);
-            LynVal *so = lyn_obj();
-            lyn_obj_set_str(so, "name", lyn_obj_get_str(s, "service", "default"));
-            LynVal *pref = lyn_arr();
-            lyn_arr_push(pref, lyn_str(lyn_obj_get_str(s, "fn", "")));
-            lyn_obj_set(so, "prefixes", pref);
-            lyn_arr_push(svcs, so);
-        }
-        lyn_obj_set(out, "services", svcs);
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
+    else if (IS("cache/flush")) { if (mutation(rc, resp)) { if (lyn_cache_flush(&app->cache)) reply(resp, 200, ok_obj()); else fail(app, resp, 500, NO_CACHE); } }
+    else if (IS("profiler")) api_profiler(app, resp);
+    else if (IS("profiler/clear")) { if (mutation(rc, resp)) api_profiler_clear(app, resp); }
+    else if (IS("live") || IS("schedules")) lyn_studio_activity(app, rc, a, resp);
+    else if (IS("mail") || IS("mail/message")) { if (studio_call(rc, resp)) lyn_studio_activity(app, rc, a, resp); }
+    else if (IS("live/send") || IS("schedules/run") || IS("mail/clear")) { if (mutation(rc, resp)) lyn_studio_activity(app, rc, a, resp); }
+    else if (IS("diagnostics")) reply(resp, 200, lyn_project_check(app->root_dir ? app->root_dir : "."));
+    else if (IS("ui/catalog")) lyn_studio_ui(app, rc, a, resp);
+    else if (IS("ui/remote") || IS("ui/remote/preview")) { if (studio_call(rc, resp)) lyn_studio_ui(app, rc, a, resp); }
+    else if (IS("ui/remote/demo")) { if (frame(rc, resp)) lyn_studio_ui(app, rc, a, resp); }
+    else if (IS("ui/remote/install") || IS("ui/add") || IS("ui/crud") || IS("ui/export") || IS("ui/install")) {
+        if (mutation(rc, resp)) lyn_studio_ui(app, rc, a, resp);
     }
-
-    /* 5. Middlewares Matrix */
-    if (strcmp(act, "middlewares") == 0) {
-        LynVal *global = lyn_arr();
-        lyn_arr_push(global, lyn_str("Security headers (X-Frame-Options, nosniff, Referrer-Policy, COOP, HSTS)"));
-        lyn_arr_push(global, lyn_str("Requests of another site are refused (Origin, Sec-Fetch-Site)"));
-        lyn_arr_push(global, lyn_str("Signed session cookie (HMAC-SHA256, HttpOnly, SameSite=Lax)"));
-
-        LynVal *builtin = lyn_arr();
-        static const char *const B[][3] = {
-            {"SecurityHeaders", "Enabled globally", "Adds X-Content-Type-Options, X-Frame-Options, Referrer-Policy, COOP, Permissions-Policy, and HSTS in production"},
-            {"// @Auth", "// @Auth or // @Auth(\"admin\")", "Requires signed-in session user & optional role/ability check (302 on pages, 401/403 on API/RPC)"},
-            {"// @Permission", "// @Permission(\"tasks.edit\")", "Granular RBAC permission object gate with wildcards; a refusal wins"},
-            {"// @RateLimit", "// @RateLimit(60, 60)", "Per-IP sliding window rate limiter with HTTP 429 & Retry-After"},
-            {"// @Admin", "// @Admin(group=\"...\", type=\"table\")", "Auto-discovers endpoints & functions into /_lyn/admin Console with typed UI renderers"},
-        };
-        for (size_t i = 0; i < sizeof(B)/sizeof(B[0]); i++) {
-            LynVal *bo = lyn_obj();
-            lyn_obj_set_str(bo, "name", B[i][0]);
-            lyn_obj_set_str(bo, "usage", B[i][1]);
-            lyn_obj_set_str(bo, "description", B[i][2]);
-            lyn_arr_push(builtin, bo);
-        }
-
-        LynVal *matrix = lyn_arr();
-        for (size_t i = 0; app && app->routes && i < lyn_arr_len(app->routes); i++) {
-            LynVal *r = lyn_arr_get(app->routes, i);
-            const char *cname = lyn_obj_get_str(r, "component", "");
-            LynVal *cm = app->components ? lyn_obj_get(app->components, cname) : NULL;
-            LynVal *anns = cm ? lyn_obj_get(cm, "annotations") : NULL;
-            LynVal *m = lyn_obj();
-            lyn_obj_set_str(m, "kind", "page");
-            lyn_obj_set_str(m, "method", "GET");
-            lyn_obj_set_str(m, "target", lyn_obj_get_str(r, "path", "/"));
-            lyn_obj_set_str(m, "symbol", cname);
-            lyn_obj_set(m, "middlewares", describe_annotations(anns));
-            lyn_obj_set_bool(m, "protected", anns_has_auth(anns));
-            lyn_arr_push(matrix, m);
-        }
-        for (size_t i = 0; app && app->endpoints && i < lyn_arr_len(app->endpoints); i++) {
-            LynVal *e = lyn_arr_get(app->endpoints, i);
-            LynVal *anns = lyn_obj_get(e, "annotations");
-            LynVal *m = lyn_obj();
-            lyn_obj_set_str(m, "kind", "endpoint");
-            lyn_obj_set_str(m, "method", lyn_obj_get_str(e, "method", "GET"));
-            lyn_obj_set_str(m, "target", lyn_obj_get_str(e, "path", "/"));
-            lyn_obj_set_str(m, "symbol", lyn_obj_get_str(e, "fn", ""));
-            lyn_obj_set(m, "middlewares", describe_annotations(anns));
-            lyn_obj_set_bool(m, "protected", anns_has_auth(anns));
-            lyn_arr_push(matrix, m);
-        }
-        if (app && app->functions && app->functions->type == LYN_OBJ) {
-            for (size_t i = 0; i < app->functions->u.o.len; i++) {
-                LynVal *f = app->functions->u.o.entries[i].val;
-                LynVal *anns = lyn_obj_get(f, "annotations");
-                const char *fn = lyn_obj_get_str(f, "wire", lyn_obj_get_str(f, "name", ""));
-                char target[192]; snprintf(target, sizeof(target), "%s()", fn);
-                LynVal *m = lyn_obj();
-                lyn_obj_set_str(m, "kind", "rpc");
-                lyn_obj_set_str(m, "method", "RPC");
-                lyn_obj_set_str(m, "target", target);
-                lyn_obj_set_str(m, "symbol", fn);
-                lyn_obj_set(m, "middlewares", describe_annotations(anns));
-                lyn_obj_set_bool(m, "protected", anns_has_auth(anns));
-                lyn_arr_push(matrix, m);
-            }
-        }
-
-        LynVal *out = lyn_obj();
-        lyn_obj_set(out, "global", global);
-        lyn_obj_set(out, "builtin", builtin);
-        lyn_obj_set(out, "routes", matrix);
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-
-    /* 6. Impersonation */
-    if (strcmp(act, "impersonation") == 0) {
-        LynVal *imp_id = lyn_session_get(&rc->session, "_lyn_impersonator_id");
-        LynVal *out = lyn_obj();
-        lyn_obj_set(out, "currentUser", rc->user ? lyn_clone(rc->user) : lyn_null());
-        lyn_obj_set_bool(out, "isImpersonating", imp_id != NULL && imp_id->type != LYN_NULL);
-        lyn_obj_set(out, "impersonatorId", imp_id ? lyn_clone(imp_id) : lyn_null());
-        lyn_obj_set(out, "accounts", list_accounts(app, 50));
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    if (strcmp(act, "impersonation/start") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        LynVal *body = lyn_obj_get(rc->req, "body");
-        char *want_id = lyn_obj_has(body, "id") ? lyn_to_cstr_alloc(lyn_obj_get(body, "id")) : lyn_strdup("");
-        const char *want_email = lyn_obj_get_str(body, "email", "");
-        LynVal *accs = list_accounts(app, 100);
-        LynVal *target = NULL;
-        for (size_t i = 0; i < lyn_arr_len(accs); i++) {
-            LynVal *a = lyn_arr_get(accs, i);
-            char *aid = lyn_to_cstr_alloc(lyn_obj_get(a, "id"));
-            const char *ae = lyn_obj_get_str(a, "email", "");
-            if ((*want_id && strcmp(aid, want_id) == 0) || (*want_email && lyn_strcasecmp(ae, want_email) == 0)) {
-                target = lyn_clone(a);
-                free(aid);
-                break;
-            }
-            free(aid);
-        }
-        lyn_free(accs);
-        bool asked = *want_id || *want_email;
-        free(want_id);
-        if (!target) {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", asked ? "There is no such account" : "Specify an account id or email to impersonate");
-            lyn_http_resp_set_json(resp, asked ? 404 : 400, e); lyn_free(e);
-            return true;
-        }
-        /* who it was before, to go back to */
-        LynVal *was = rc->user ? lyn_clone(rc->user) : NULL;
-        bool first = !lyn_session_get(&rc->session, "_lyn_impersonator_id");
-        LynVal *by = lyn_clone(lyn_session_get(&rc->session, "_by"));
-        if (lyn_req_login(rc, target) && was) lyn_session_set(&rc->session, "_by", by); /* a quick sign-in stays one */
-        else lyn_free(by);
-        lyn_free(target);
-        if (first) {
-            lyn_session_set(&rc->session, "_lyn_impersonator_id", was && lyn_obj_has(was, "id") ? lyn_clone(lyn_obj_get(was, "id")) : lyn_str("studio"));
-            if (was) lyn_session_set(&rc->session, "_lyn_impersonator", lyn_clone(was));
-        }
-        lyn_free(was);
-
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", true);
-        lyn_obj_set(out, "currentUser", lyn_clone(rc->user));
-        lyn_obj_set_bool(out, "isImpersonating", true);
-        lyn_obj_set(out, "impersonatorId", lyn_clone(lyn_session_get(&rc->session, "_lyn_impersonator_id")));
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    if (strcmp(act, "impersonation/stop") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        LynVal *was = lyn_session_get(&rc->session, "_lyn_impersonator");
-        was = was ? lyn_clone(was) : NULL;
-        lyn_session_del(&rc->session, "_lyn_impersonator_id");
-        lyn_session_del(&rc->session, "_lyn_impersonator");
-        LynVal *by = lyn_clone(lyn_session_get(&rc->session, "_by"));
-        lyn_req_logout(rc);
-        if (was && lyn_req_login(rc, was)) lyn_session_set(&rc->session, "_by", by);
-        else lyn_free(by);
-        lyn_free(was);
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", true);
-        lyn_obj_set(out, "currentUser", rc->user ? lyn_clone(rc->user) : lyn_null());
-        lyn_obj_set_bool(out, "isImpersonating", false);
-        lyn_obj_set(out, "impersonatorId", lyn_null());
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-
-    /* 7. Database Tables, Rows, SQL Runner (+ backward-compat `db`) */
-    if (strcmp(act, "db/tables") == 0) {
-        LynVal *out = lyn_obj();
-        if (!app || !app->db) {
-            lyn_obj_set_bool(out, "connected", false);
-            lyn_obj_set(out, "tables", lyn_arr());
-            lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-            return true;
-        }
-        lyn_obj_set_bool(out, "connected", true);
-        lyn_obj_set_str(out, "driver", "sqlite");
-        LynVal *tnames = lyn_db_tables(app->db);
-        LynVal *tlist = lyn_arr();
-        for (size_t i = 0; i < lyn_arr_len(tnames); i++) {
-            const char *t = lyn_as_str(lyn_arr_get(tnames, i), "");
-            if (!is_valid_ident(t)) continue;
-            char sql[160]; snprintf(sql, sizeof(sql), "SELECT COUNT(*) AS n FROM \"%s\"", t);
-            LynVal *c = lyn_db_query_one(app->db, sql, NULL);
-            int64_t cnt = c ? lyn_obj_get_int(c, "n", 0) : 0;
-            lyn_free(c);
-            LynVal *to = lyn_obj();
-            lyn_obj_set_str(to, "name", t);
-            lyn_obj_set_int(to, "rows", cnt);
-            lyn_obj_set(to, "columns", lyn_db_table_info(app->db, t));
-            lyn_arr_push(tlist, to);
-        }
-        lyn_free(tnames);
-        lyn_obj_set(out, "tables", tlist);
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    if (strcmp(act, "db/rows") == 0) {
-        if (!app || !app->db) {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Database is not connected");
-            lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-        }
-        LynVal *q = lyn_obj_get(rc->req, "query");
-        const char *tbl = lyn_obj_get_str(q, "table", "");
-        if (!is_valid_ident(tbl) || strcmp(tbl, "lyn_sessions") == 0) {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Unknown or protected table");
-            lyn_http_resp_set_json(resp, 404, e); lyn_free(e); return true;
-        }
-        int page = (int)strtol(lyn_obj_get_str(q, "page", "1"), NULL, 10);
-        int per_page = (int)strtol(lyn_obj_get_str(q, "perPage", "25"), NULL, 10);
-        if (page < 1) page = 1;
-        if (per_page < 1) per_page = 25;
-        if (per_page > 100) per_page = 100;
-        int offset = (page - 1) * per_page;
-
-        char csql[160]; snprintf(csql, sizeof(csql), "SELECT COUNT(*) AS n FROM \"%s\"", tbl);
-        LynVal *c = lyn_db_query_one(app->db, csql, NULL);
-        int64_t total = c ? lyn_obj_get_int(c, "n", 0) : 0;
-        lyn_free(c);
-
-        char sql[220]; snprintf(sql, sizeof(sql), "SELECT * FROM \"%s\" LIMIT %d OFFSET %d", tbl, per_page, offset);
-        LynVal *items = lyn_db_query(app->db, sql, NULL);
-        if (!items) items = lyn_arr();
-        lyn_db_drop_secrets(items);
-
-        LynVal *out = lyn_obj();
-        lyn_obj_set(out, "items", items);
-        lyn_obj_set_int(out, "total", total);
-        lyn_obj_set_int(out, "page", page);
-        lyn_obj_set_int(out, "perPage", per_page);
-        lyn_obj_set(out, "columns", lyn_db_table_info(app->db, tbl));
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    /* A secret's full value: a POST from Studio's own page only, so no other site can read it. Only values loaded
-     * from the .env file, never the process environment. */
-    if (strcmp(act, "env/reveal") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        const char *key = lyn_as_str(lyn_obj_get(lyn_obj_get(rc->req, "body"), "key"), "");
-        const LynVal *vars = app ? app->env.vars : NULL;
-        if (!*key || !vars || !lyn_obj_has(vars, key)) {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Unknown .env variable");
-            lyn_http_resp_set_json(resp, 404, e); lyn_free(e); return true;
-        }
-        LynVal *out = lyn_obj();
-        lyn_obj_set_str(out, "key", key);
-        lyn_obj_set_str(out, "value", lyn_obj_get_str(vars, key, ""));
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    if (strcmp(act, "db/query") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        if (!app || !app->db) {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Database is not connected");
-            lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-        }
-        LynVal *body = lyn_obj_get(rc->req, "body");
-        const char *sql = lyn_obj_get_str(body, "sql", "");
-        bool allow_write = lyn_obj_get_bool(body, "allowWrite", false);
-        while (*sql && isspace((unsigned char)*sql)) sql++;
-        if (!*sql) {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "SQL query is required");
-            lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-        }
-        bool sessions = false;
-        for (const char *c = sql; *c && !sessions; c++) sessions = lyn_strncasecmp(c, "lyn_sessions", 12) == 0;
-        if (sessions) {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Querying lyn_sessions is blocked for session security");
-            lyn_http_resp_set_json(resp, 403, e); lyn_free(e); return true;
-        }
-        const char *problem = sql_write_problem(sql);
-        if (problem && !allow_write) {
-            char msg[256];
-            snprintf(msg, sizeof(msg), "Not run, because %s. To run it anyway, enable \"Allow write queries\"", problem);
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", msg);
-            lyn_http_resp_set_json(resp, 403, e); lyn_free(e); return true;
-        }
-        struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
-        if (!problem) {
-            LynVal *rows = lyn_db_query(app->db, sql, NULL);
-            clock_gettime(CLOCK_MONOTONIC, &t1);
-            double ms = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
-            if (!rows) {
-                LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", app->db->last_err[0] ? app->db->last_err : "SQL query failed");
-                lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-            }
-            lyn_db_drop_secrets(rows);
-            size_t total = lyn_arr_len(rows);
-            LynVal *capped = lyn_arr();
-            for (size_t i = 0; i < total && i < 200; i++) lyn_arr_push(capped, lyn_clone(lyn_arr_get(rows, i)));
-            lyn_free(rows);
-            LynVal *out = lyn_obj();
-            lyn_obj_set_str(out, "type", "select");
-            lyn_obj_set(out, "rows", capped);
-            lyn_obj_set_int(out, "count", (int64_t)total);
-            lyn_obj_set_double(out, "durationMs", (double)((int64_t)(ms * 100.0 + 0.5)) / 100.0);
-            lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-            return true;
-        } else {
-            int64_t aff = lyn_db_exec(app->db, sql, NULL);
-            clock_gettime(CLOCK_MONOTONIC, &t1);
-            double ms = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
-            if (aff < 0) {
-                LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", app->db->last_err[0] ? app->db->last_err : "SQL statement failed");
-                lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-            }
-            LynVal *out = lyn_obj();
-            lyn_obj_set_str(out, "type", "statement");
-            lyn_obj_set_int(out, "affected", aff);
-            lyn_obj_set_double(out, "durationMs", (double)((int64_t)(ms * 100.0 + 0.5)) / 100.0);
-            lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-            return true;
-        }
-    }
-    if (strcmp(act, "db") == 0 && app && app->db) {
-        LynVal *q = lyn_obj_get(rc->req, "query");
-        const char *tbl = lyn_obj_get_str(q, "table", "");
-        LynVal *o = lyn_obj();
-        lyn_obj_set_bool(o, "ok", true);
-        lyn_obj_set(o, "tables", lyn_db_tables(app->db));
-        if (is_valid_ident(tbl) && strcmp(tbl, "lyn_sessions") != 0) {
-            lyn_obj_set(o, "columns", lyn_db_table_info(app->db, tbl));
-            char sql[192]; snprintf(sql, sizeof(sql), "SELECT * FROM \"%.100s\" LIMIT 100", tbl);
-            LynVal *rows = lyn_db_query(app->db, sql, NULL);
-            lyn_db_drop_secrets(rows);
-            lyn_obj_set(o, "rows", rows);
-        }
-        lyn_http_resp_set_json(resp, 200, o); lyn_free(o);
-        return true;
-    }
-
-    /* 8. Migrations */
-    if (strcmp(act, "migrations") == 0) {
-        LynVal *out = lyn_obj();
-        if (!app || !app->db) {
-            lyn_obj_set_bool(out, "connected", false);
-            lyn_obj_set(out, "migrations", lyn_arr());
-        } else {
-            char mdir[PATH_MAX];
-            studio_migrations_dir(app, mdir, sizeof(mdir));
-            lyn_obj_set_bool(out, "connected", true);
-            lyn_obj_set_str(out, "directory", mdir);
-            lyn_obj_set(out, "migrations", studio_migrations_list(app, mdir));
-        }
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    if (strcmp(act, "migrations/run") == 0 || strcmp(act, "migrations/rollback") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        bool back = strcmp(act, "migrations/rollback") == 0;
-        char mdir[PATH_MAX];
-        studio_migrations_dir(app, mdir, sizeof(mdir));
-        LynVal *done = app && app->db ? lyn_migrate_dir(app->db, mdir, back) : NULL;
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", done != NULL);
-        if (!done) lyn_obj_set_str(out, "error", app && app->db ? app->db->last_err : "Database is not connected");
-        lyn_obj_set(out, "applied", back || !done ? lyn_arr() : lyn_clone(done));
-        lyn_obj_set(out, "rolledBack", back && done ? lyn_clone(done) : lyn_arr());
-        lyn_free(done);
-        lyn_obj_set(out, "migrations", studio_migrations_list(app, mdir));
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-
-    /* 9. Queue & Jobs */
-    if (strcmp(act, "queue") == 0) {
-        LynVal *raw_stats = app ? lyn_queue_stats(&app->queue) : lyn_obj();
-        LynVal *raw_jobs  = app ? lyn_queue_list(&app->queue, 50) : lyn_arr();
-        LynVal *stats = lyn_obj();
-        lyn_obj_set_int(stats, "pending",  lyn_obj_get_int(raw_stats, "pending", 0));
-        lyn_obj_set_int(stats, "delayed",  lyn_obj_get_int(raw_stats, "delayed", 0));
-        lyn_obj_set_int(stats, "reserved", lyn_obj_get_int(raw_stats, "running", lyn_obj_get_int(raw_stats, "reserved", 0)));
-        lyn_obj_set_int(stats, "failed",   lyn_obj_get_int(raw_stats, "failed", 0));
-        lyn_obj_set(stats, "queues", lyn_obj());
-        lyn_free(raw_stats);
-
-        LynVal *jobs = lyn_arr();
-        LynVal *failed = lyn_arr();
-        LynVal *progress = lyn_arr();
-        for (size_t i = 0; i < lyn_arr_len(raw_jobs); i++) {
-            LynVal *j = lyn_arr_get(raw_jobs, i);
-            const char *st = lyn_obj_get_str(j, "status", "pending");
-            int64_t jid = lyn_obj_get_int(j, "id", 0);
-            const char *jtype = lyn_obj_get_str(j, "job_type", lyn_obj_get_str(j, "name", "job"));
-
-            LynVal *pr = lyn_obj();
-            lyn_obj_set_int(pr, "jobId", jid);
-            lyn_obj_set_str(pr, "queue", "default");
-            lyn_obj_set_str(pr, "name", jtype);
-            lyn_obj_set_str(pr, "status", st);
-            lyn_obj_set_int(pr, "progress", lyn_obj_get_int(j, "progress", strcmp(st, "completed") == 0 ? 100 : 0));
-            lyn_obj_set_str(pr, "message", lyn_obj_get_str(j, "message", lyn_obj_get_str(j, "progress_msg", "")));
-            lyn_obj_set_str(pr, "error", lyn_obj_get_str(j, "error", lyn_obj_get_str(j, "last_error", "")));
-            lyn_obj_set_int(pr, "updatedAt", lyn_obj_get_int(j, "updated_at", lyn_obj_get_int(j, "created_at", (int64_t)time(NULL))));
-            lyn_arr_push(progress, pr);
-
-            if (strcmp(st, "failed") == 0) {
-                LynVal *fo = lyn_obj();
-                lyn_obj_set_int(fo, "id", jid);
-                lyn_obj_set_str(fo, "queue", "default");
-                lyn_obj_set_str(fo, "name", jtype);
-                lyn_obj_set_str(fo, "exception_class", "JobError");
-                lyn_obj_set_str(fo, "error_message", lyn_obj_get_str(j, "error", lyn_obj_get_str(j, "last_error", "")));
-                char *ps = lyn_json_stringify(lyn_obj_get(j, "payload"));
-                lyn_obj_set_str(fo, "payload", ps ? ps : "{}");
-                free(ps);
-                lyn_arr_push(failed, fo);
-            } else if (strcmp(st, "completed") != 0) {
-                LynVal *jo = lyn_obj();
-                lyn_obj_set_int(jo, "id", jid);
-                lyn_obj_set_str(jo, "queue", "default");
-                lyn_obj_set_str(jo, "name", jtype);
-                lyn_obj_set(jo, "payload", lyn_obj_get(j, "payload") ? lyn_clone(lyn_obj_get(j, "payload")) : lyn_obj());
-                lyn_obj_set_int(jo, "attempts", lyn_obj_get_int(j, "attempts", 0));
-                lyn_obj_set_int(jo, "maxAttempts", lyn_obj_get_int(j, "max_attempts", 3));
-                lyn_obj_set_int(jo, "priority", lyn_obj_get_int(j, "priority", 0));
-                lyn_obj_set_int(jo, "availableAt", lyn_obj_get_int(j, "available_at", 0));
-                if (strcmp(st, "running") == 0) lyn_obj_set_int(jo, "reservedAt", lyn_obj_get_int(j, "lease_until", 1));
-                else lyn_obj_set(jo, "reservedAt", lyn_null());
-                lyn_obj_set_str(jo, "lastError", lyn_obj_get_str(j, "error", ""));
-                lyn_arr_push(jobs, jo);
-            }
-        }
-        lyn_free(raw_jobs);
-
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", true);
-        lyn_obj_set_bool(out, "connected", app && app->db != NULL);
-        lyn_obj_set_bool(out, "initialized", true);
-        lyn_obj_set(out, "stats", stats);
-        lyn_obj_set(out, "jobs", jobs);
-        lyn_obj_set(out, "failed", failed);
-        lyn_obj_set(out, "progress", progress);
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    if (strcmp(act, "queue/work") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        int processed = 0;
-        for (int i = 0; i < 25; i++) {
-            LynVal *job = lyn_queue_pop(&app->queue, LYN_QUEUE_LEASE);
-            if (!job) break;
-            char eb[256] = "";
-            LynVal *res = lyn_run_job(rc, job, eb, sizeof(eb));
-            int64_t jid = lyn_obj_get_int(job, "id", 0);
-            const char *lease = lyn_obj_get_str(job, "lease", "");
-            if (res) {
-                lyn_queue_complete(&app->queue, jid, lease, res);
-                lyn_free(res);
-            } else {
-                lyn_queue_fail(&app->queue, jid, lease, eb[0] ? eb : "Job handler failed");
-            }
-            lyn_free(job);
-            processed++;
-        }
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", true);
-        lyn_obj_set_int(out, "processed", processed);
-        lyn_obj_set(out, "stats", lyn_queue_stats(&app->queue));
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    if (strcmp(act, "queue/retry") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        LynVal *body = lyn_obj_get(rc->req, "body");
-        int64_t retried = 0;
-        if (app && app->db) {
-            if (lyn_obj_get_bool(body, "all", false)) {
-                retried = lyn_db_exec(app->db, "UPDATE lyn_jobs SET status='pending', attempts=0, last_error='', available_at=0 WHERE status='failed'", NULL);
-            } else {
-                int64_t id = lyn_obj_get_int(body, "id", 0);
-                if (id > 0) {
-                    LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_int(id));
-                    retried = lyn_db_exec(app->db, "UPDATE lyn_jobs SET status='pending', attempts=0, last_error='', available_at=0 WHERE id=? AND status='failed'", a);
-                    lyn_free(a);
-                }
-            }
-        }
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", true);
-        lyn_obj_set_int(out, "retried", retried > 0 ? retried : 0);
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    if (strcmp(act, "queue/forget") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        LynVal *body = lyn_obj_get(rc->req, "body");
-        int64_t removed = 0;
-        if (app && app->db) {
-            if (lyn_obj_get_bool(body, "all", false)) {
-                removed = lyn_db_exec(app->db, "DELETE FROM lyn_jobs WHERE status='failed'", NULL);
-            } else {
-                int64_t id = lyn_obj_get_int(body, "id", 0);
-                if (id > 0) {
-                    LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_int(id));
-                    removed = lyn_db_exec(app->db, "DELETE FROM lyn_jobs WHERE id=? AND status='failed'", a);
-                    lyn_free(a);
-                }
-            }
-        }
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", true);
-        lyn_obj_set_int(out, "removed", removed > 0 ? removed : 0);
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-
-    /* 10. Profiler */
-    if (strcmp(act, "profiler") == 0) {
-        LynVal *entries = lyn_arr();
-        if (app && app->profiler_reqs) {
-            /* Newest first */
-            size_t n = lyn_arr_len(app->profiler_reqs);
-            for (size_t i = n; i > 0; i--) {
-                lyn_arr_push(entries, lyn_clone(lyn_arr_get(app->profiler_reqs, i - 1)));
-            }
-        }
-        LynVal *o = lyn_obj();
-        lyn_obj_set_bool(o, "ok", true);
-        lyn_obj_set(o, "entries", entries);
-        lyn_obj_set(o, "requests", app && app->profiler_reqs ? lyn_clone(app->profiler_reqs) : lyn_arr());
-        lyn_obj_set(o, "queries", (app && app->db && app->db->query_log) ? lyn_clone(app->db->query_log) : lyn_arr());
-        lyn_http_resp_set_json(resp, 200, o); lyn_free(o);
-        return true;
-    }
-    if (strcmp(act, "profiler/clear") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        lyn_free(app->profiler_reqs);
-        app->profiler_reqs = lyn_arr();
-        if (app->db && app->db->query_log) {
-            lyn_free(app->db->query_log);
-            app->db->query_log = lyn_arr();
-        }
-        LynVal *o = lyn_obj(); lyn_obj_set_bool(o, "ok", true);
-        lyn_http_resp_set_json(resp, 200, o); lyn_free(o);
-        return true;
-    }
-
-    /* 11. UI Kit, CRUD Generator & Bundle Export/Install */
-    if (strcmp(act, "ui/catalog") == 0) {
-        LynVal *raw = lyn_uikit_catalog();
-        LynVal *catalog = lyn_arr();
-        char cdir[PATH_MAX];
-        snprintf(cdir, sizeof(cdir), "%s/ui/components", app && app->root_dir ? app->root_dir : ".");
-        for (size_t i = 0; i < lyn_arr_len(raw); i++) {
-            LynVal *it = lyn_arr_get(raw, i);
-            const char *name = lyn_obj_get_str(it, "name", "");
-            char fpath[PATH_MAX];
-            snprintf(fpath, sizeof(fpath), "%s/%s" LYN_EXT, cdir, name);
-            LynVal *c = lyn_obj();
-            lyn_obj_set_str(c, "name", name);
-            lyn_obj_set_str(c, "version", lyn_obj_get_str(it, "version", "1.0.0"));
-            lyn_obj_set_str(c, "category", lyn_obj_get_str(it, "category", "General"));
-            lyn_obj_set_str(c, "description", lyn_obj_get_str(it, "description", ""));
-            LynVal *tags = lyn_obj_get(it, "tags") ? lyn_clone(lyn_obj_get(it, "tags")) : lyn_arr();
-            lyn_obj_set(c, "tags", tags);
-            lyn_obj_set_bool(c, "installed", access(fpath, F_OK) == 0);
-            lyn_arr_push(catalog, c);
-        }
-        lyn_free(raw);
-
-        LynVal *tables = lyn_arr();
-        if (app && app->db) {
-            LynVal *all_t = lyn_db_tables(app->db);
-            for (size_t i = 0; i < lyn_arr_len(all_t); i++) {
-                const char *t = lyn_as_str(lyn_arr_get(all_t, i), "");
-                if (strncmp(t, "lyn_", 4) != 0 && strncmp(t, "_lyn_", 5) != 0)
-                    lyn_arr_push(tables, lyn_str(t));
-            }
-            lyn_free(all_t);
-        }
-        LynVal *files = lyn_arr();
-        if (app && app->root_dir) collect_source_files_rec(app->root_dir, app->root_dir, files);
-
-        LynVal *out = lyn_obj();
-        lyn_obj_set(out, "catalog", catalog);
-        lyn_obj_set_str(out, "componentsDir", "ui/components");
-        lyn_obj_set_str(out, "componentsNamespace", "ui/components");
-        lyn_obj_set(out, "tables", tables);
-        lyn_obj_set(out, "files", files);
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    if (strcmp(act, "ui/add") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        LynVal *body = lyn_obj_get(rc->req, "body");
-        const char *name = lyn_obj_get_str(body, "name", "");
-        bool force = lyn_obj_get_bool(body, "force", false);
-        if (!is_valid_ident(name)) {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Valid component name is required");
-            lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-        }
-        char *src = lyn_uikit_scaffold(name);
-        if (!src) {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Unknown UI Kit component");
-            lyn_http_resp_set_json(resp, 404, e); lyn_free(e); return true;
-        }
-        char dir[PATH_MAX], dst[PATH_MAX], rel[256];
-        snprintf(dir, sizeof(dir), "%s/ui/components", app->root_dir);
-        lyn_mkdir_p(dir);
-        snprintf(dst, sizeof(dst), "%s/%s" LYN_EXT, dir, name);
-        snprintf(rel, sizeof(rel), "ui/components/%s" LYN_EXT, name);
-        if (!force && access(dst, F_OK) == 0) {
-            free(src);
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Component already exists (use Reinstall to overwrite)");
-            lyn_http_resp_set_json(resp, 409, e); lyn_free(e); return true;
-        }
-        lyn_write_file_atomic(dst, src, strlen(src), 0644);
-        free(src);
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", true);
-        lyn_obj_set_str(out, "path", rel);
-        lyn_obj_set_str(out, "namespace", "ui/components");
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    if (strcmp(act, "ui/export") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        LynVal *body = lyn_obj_get(rc->req, "body");
-        const char *rel = lyn_obj_get_str(body, "file", "");
-        size_t rl = strlen(rel);
-        if (rl <= LYN_EXT_LEN || strcmp(rel + rl - LYN_EXT_LEN, LYN_EXT) != 0 || strstr(rel, "..") || rel[0] == '/') {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Valid project " LYN_EXT " file is required");
-            lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-        }
-        char full[PATH_MAX]; snprintf(full, sizeof(full), "%s/%s", app->root_dir, rel);
-        size_t fl = 0; char *src = lyn_read_file_alloc(full, &fl);
-        if (!src) {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "File not found");
-            lyn_http_resp_set_json(resp, 404, e); lyn_free(e); return true;
-        }
-        LynVal *bundle = lyn_obj();
-        lyn_obj_set_str(bundle, "schema", "lyn-ui/v1");
-        lyn_obj_set_str(bundle, "language", LYN_LANG);
-        lyn_obj_set_str(bundle, "extension", LYN_EXT);
-        lyn_obj_set_str(bundle, "name", lyn_obj_get_str(body, "name", rel));
-        lyn_obj_set_str(bundle, "version", lyn_obj_get_str(body, "version", "1.0.0"));
-        lyn_obj_set_str(bundle, "author", lyn_obj_get_str(body, "author", ""));
-        lyn_obj_set_str(bundle, "description", lyn_obj_get_str(body, "description", ""));
-        lyn_obj_set_str(bundle, "source", src);
-        free(src);
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", true);
-        lyn_obj_set(out, "bundle", bundle);
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    if (strcmp(act, "ui/install") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        LynVal *body = lyn_obj_get(rc->req, "body");
-        const char *bjson = lyn_obj_get_str(body, "bundle", "");
-        bool force = lyn_obj_get_bool(body, "force", false);
-        char perr[128] = "";
-        LynVal *b = lyn_json_parse(bjson, perr, sizeof(perr));
-        if (!b || b->type != LYN_OBJ) {
-            lyn_free(b);
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Invalid lyn-ui/v1 JSON bundle");
-            lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-        }
-        const char *name = lyn_obj_get_str(b, "name", "");
-        const char *src  = lyn_obj_get_str(b, "source", "");
-        if (!is_valid_ident(name) || !*src) {
-            lyn_free(b);
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Bundle requires valid identifier 'name' and 'source'");
-            lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-        }
-        char dir[PATH_MAX], dst[PATH_MAX], rel[256];
-        snprintf(dir, sizeof(dir), "%s/ui/components", app->root_dir);
-        lyn_mkdir_p(dir);
-        snprintf(dst, sizeof(dst), "%s/%s" LYN_EXT, dir, name);
-        snprintf(rel, sizeof(rel), "ui/components/%s" LYN_EXT, name);
-        if (!force && access(dst, F_OK) == 0) {
-            lyn_free(b);
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Component already exists");
-            lyn_http_resp_set_json(resp, 409, e); lyn_free(e); return true;
-        }
-        lyn_write_file_atomic(dst, src, strlen(src), 0644);
-        lyn_free(b);
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", true);
-        lyn_obj_set_str(out, "path", rel);
-        lyn_obj_set_str(out, "namespace", "ui/components");
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-    if (strcmp(act, "ui/crud") == 0) {
-        if (!studio_require_mutation(rc, resp)) return true;
-        LynVal *body = lyn_obj_get(rc->req, "body");
-        const char *model = lyn_obj_get_str(body, "model", "");
-        bool force = lyn_obj_get_bool(body, "force", false);
-        bool auth  = lyn_obj_get_bool(body, "auth", false);
-        if (!is_valid_ident(model)) {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Valid model or table identifier is required");
-            lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-        }
-        char comp[128]; snprintf(comp, sizeof(comp), "%sPage", model);
-        comp[0] = (char)toupper((unsigned char)comp[0]);
-        char low[128]; size_t i = 0;
-        for (; model[i] && i + 1 < sizeof(low); i++) low[i] = (char)tolower((unsigned char)model[i]);
-        low[i] = '\0';
-        char dst[PATH_MAX], rel[256], route[160];
-        snprintf(dst, sizeof(dst), "%s/ui/pages/%s_table" LYN_EXT, app->root_dir, low);
-        snprintf(rel, sizeof(rel), "ui/pages/%s_table" LYN_EXT, low);
-        snprintf(route, sizeof(route), "/%s-table", low);
-        if (!force && access(dst, F_OK) == 0) {
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "The page is already there (tick \"Overwrite if exists\")");
-            lyn_http_resp_set_json(resp, 409, e); lyn_free(e); return true;
-        }
-        LynVal *info = app->db ? lyn_db_table_info(app->db, model) : NULL;
-        if (!lyn_arr_len(info)) {
-            lyn_free(info);
-            LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "The database has no such table");
-            lyn_http_resp_set_json(resp, 404, e); lyn_free(e); return true;
-        }
-        LynBuf code, head, cells, cols;
-        lynbuf_init(&code); lynbuf_init(&head); lynbuf_init(&cells); lynbuf_init(&cols);
-        for (size_t k = 0; k < lyn_arr_len(info); k++) {
-            const char *col = lyn_obj_get_str(lyn_arr_get(info, k), "name", "");
-            if (lyn_db_is_secret_column(col) || !is_valid_ident(col)) continue;
-            lynbuf_appendf(&head, "<th>%s</th>", col);
-            lynbuf_appendf(&cells, "<td>{row.str(\"%s\")}</td>", col);
-            lynbuf_appendf(&cols, "%s%s", cols.len ? ", " : "", col);
-        }
-        lyn_free(info);
-        lynbuf_appendf(&code,
-            "#include <lyn/lyn.hpp>\n\n"
-            "%s"
-            "// @Route(\"%s\")\n"
-            "lyn::Node %s() {\n"
-            "    lyn::Page::title(\"%s\");\n"
-            "    const lyn::Json rows = lyn::Db::query(\"SELECT %s FROM %s ORDER BY 1 LIMIT 100\");\n"
-            "    return (\n"
-            "        <main class=\"wrap\">\n"
-            "            <h1>%s</h1>\n"
-            "            <table>\n"
-            "                <thead><tr>%s</tr></thead>\n"
-            "                <tbody>{rows.map([&](const lyn::Json& row) { return <tr>%s</tr>; })}</tbody>\n"
-            "            </table>\n"
-            "        </main>\n"
-            "    );\n"
-            "}\n",
-            auth ? "// @Auth\n" : "", route, comp, model, cols.data ? cols.data : "", model, model, head.data ? head.data : "", cells.data ? cells.data : "");
-        lynbuf_free(&head); lynbuf_free(&cells); lynbuf_free(&cols);
-        lyn_write_file_atomic(dst, code.data, code.len, 0644);
-        lynbuf_free(&code);
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", true);
-        lyn_obj_set_str(out, "path", rel);
-        lyn_obj_set_str(out, "component", comp);
-        lyn_obj_set_str(out, "table", model);
-        lyn_obj_set_str(out, "route", route);
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-
-    /* 12. Diagnostics (`check`) */
-    if (strcmp(act, "diagnostics") == 0) {
-        LynVal *files = lyn_arr();
-        if (app && app->root_dir) collect_source_files_rec(app->root_dir, app->root_dir, files);
-        LynVal *problems = lyn_arr();
-        for (size_t i = 0; i < lyn_arr_len(files); i++) {
-            const char *rel = lyn_as_str(lyn_arr_get(files, i), "");
-            char full[PATH_MAX]; snprintf(full, sizeof(full), "%s/%s", app->root_dir, rel);
-            LynCompileResult *cr = lyn_compile_file(full);
-            if (cr && cr->errors) {
-                for (size_t k = 0; k < lyn_arr_len(cr->errors); k++) {
-                    LynVal *er = lyn_arr_get(cr->errors, k);
-                    LynVal *p = lyn_obj();
-                    lyn_obj_set_str(p, "file", rel);
-                    lyn_obj_set_int(p, "line", lyn_obj_get_int(er, "line", 0));
-                    lyn_obj_set_int(p, "column", lyn_obj_get_int(er, "col", 0));
-                    lyn_obj_set_str(p, "message", lyn_obj_get_str(er, "message", "Compile error"));
-                    lyn_arr_push(problems, p);
-                }
-            }
-            lyn_compile_free(cr);
-        }
-        LynVal *out = lyn_obj();
-        lyn_obj_set_int(out, "files", (int64_t)lyn_arr_len(files));
-        lyn_obj_set(out, "problems", problems);
-        lyn_free(files);
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-
-    LynVal *e = lyn_obj(); lyn_obj_set_str(e, "error", "Unknown studio endpoint");
-    lyn_http_resp_set_json(resp, 404, e); lyn_free(e);
+    else fail(app, resp, 404, "Unknown studio endpoint");
+#undef IS
     return true;
 }

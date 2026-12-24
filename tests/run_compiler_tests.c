@@ -86,7 +86,7 @@ int main(void) {
     snprintf(tmpdir, sizeof(tmpdir), "%s/lyn-cpp-test-XXXXXX", tmp && *tmp ? tmp : "/tmp");
     CHECK(mkdtemp(tmpdir) != NULL, "Create temp project dir");
     char err[256] = "";
-    CHECK(lyn_app_scaffold_new(tmpdir, err, sizeof(err)), "Scaffold starter app");
+    CHECK(lyn_app_scaffold_new(tmpdir, NULL, err, sizeof(err)), "Scaffold starter app");
 
     LynVal *errors = NULL;
     LynApp *app = lyn_app_load(tmpdir, &errors);
@@ -142,7 +142,7 @@ int main(void) {
     req = mk_req("GET", "/_lyn/admin");
     lyn_http_resp_init(&resp);
     lyn_http_handle(app, req, &resp);
-    CHECK(resp.status == 200 && strstr(resp.body, "Lyn Admin Console") != NULL, "Admin Console HTML loads");
+    CHECK(resp.status == 200 && strstr(resp.body, "Application Admin Console</title>") != NULL, "Admin Console HTML loads");
     lyn_http_resp_free(&resp); lyn_free(req);
 
     lyn_app_free(app);

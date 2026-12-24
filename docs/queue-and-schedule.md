@@ -19,6 +19,9 @@ std::string write_letters(const lyn::Job& job) {
 ```
 
 - An exception makes the job fail. It is tried 3 times, with 10 and then 20 seconds between. After that it is `dead`.
+- Pages read of a failed job that `The job failed`, or the text of a `lyn::RpcError`, which is written for visitors. The reason is in
+  [Studio](studio.md) and on the terminal, also while developing.
+- A job without a function for it, or with a payload in the table that isn't JSON, fails too.
 - A job can run twice, for example after a crash. Write it so that this does no harm.
 - A job has 300 seconds; every `progress` starts them anew.
 
@@ -77,7 +80,14 @@ Minute, hour, day, month, day of the week: 8:30 from Monday to Friday, in the ti
 | `*/15 * * * *` | every 15 minutes |
 | `0 9 1 * *` | at 9:00 on the first of the month |
 
-`lyncpp schedule:list` shows them. Each server runs the schedule: with two servers, a function runs twice.
+A function that crashes ends the server's worker, and another one starts. That one doesn't run the function again in the
+same minute, and [waits a little](deploying.md#3-keep-it-running) before it runs jobs and scheduled functions again.
+
+`lyncpp schedule:list` shows them, and [Studio](studio.md#activity) when each runs next and how it went; **Run now** runs one at once.
+Each server runs the schedule: with two servers, a function runs twice.
+
+A time that can't be read (`61 * * * *`, or a month that isn't there) doesn't stop the app: the server and `lyncpp check` name the
+file and the line, Studio shows it at the task, and that function doesn't run. The others do.
 
 ## Long jobs
 

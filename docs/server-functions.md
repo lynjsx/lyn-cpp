@@ -103,7 +103,7 @@ lyn::Node TeaSearch() {
 ```
 
 The text of a `lyn::RpcError` is shown to visitors; its second value is the status, else 400. Of every other exception they see
-"Server error", and the text is in the log.
+"Server error", and the text is in the log. While developing, [you see more](security.md#c-is-c), at this computer.
 
 ## Is it theirs?
 

@@ -1,8 +1,13 @@
+/* The Admin Console (/_lyn/admin): the pages every Lyn port serves (runtime/ui/admin*.html, the same files as
+ * lyn-php's) and their API, as lyn-php's docs/studio-api.md says. What it shows are the functions and endpoints with
+ * // @Admin, those that look like they are for administrators, and what app/boot.cpp gives lyn::Admin::add(). The Access
+ * Control tab is in lyn_admin_rbac.c. */
 #define _POSIX_C_SOURCE 200809L
-#include "lyn_http.h"
+#include "lyn_admin.h"
+#include "lyn_activity.h"
 #include "lyn_core.h"
 #include "lyn_crypto.h"
-#include "lyn_runtime_files.h"
+#include "lyn_devtools.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -11,10 +16,10 @@
 #include <time.h>
 
 /* =========================================================================
- * Security, Headers & Template Replacement Helpers
+ * Answers
  * ========================================================================= */
 
-static void admin_sec_headers(LynHttpResponse *resp) {
+static void sec_headers(LynHttpResponse *resp) {
     lyn_obj_set_str(resp->headers, "Cache-Control", "no-store");
     lyn_obj_set_str(resp->headers, "X-Content-Type-Options", "nosniff");
     lyn_obj_set_str(resp->headers, "X-Frame-Options", "DENY");
@@ -23,1256 +28,1251 @@ static void admin_sec_headers(LynHttpResponse *resp) {
     lyn_obj_set_str(resp->headers, "Referrer-Policy", "no-referrer");
 }
 
-static bool is_admin_role(const char *role) {
-    return role && (strcmp(role, "admin") == 0 || strcmp(role, "superadmin") == 0);
+void lyn_admin_reply(LynHttpResponse *resp, int status, LynVal *v) { lyn_dev_reply(resp, status, v); }
+
+void lyn_admin_fail(LynHttpResponse *resp, int status, const char *msg) {
+    LynVal *e = lyn_obj();
+    char *m = lyn_mask_message(NULL, msg); /* (one of the app or the database is masked with the app's secrets before) */
+    lyn_obj_set_bool(e, "ok", false);
+    lyn_obj_set_str(e, "error", m);
+    free(m);
+    lyn_admin_reply(resp, status, e);
 }
 
-static bool is_admin_user(LynApp *app, const LynVal *user) {
-    if (!user) return false;
-    if (is_admin_role(lyn_obj_get_str(user, "role", ""))) return true;
-    char *id = lyn_to_cstr_alloc(lyn_obj_get(user, "id"));
-    bool ok = *id && app->perms && lyn_perms_can(app->perms, id, "admin.access");
+bool lyn_admin_method(LynReqCtx *rc, LynHttpResponse *resp, const char *allow) {
+    const char *m = lyn_obj_get_str(rc->req, "method", "GET");
+    size_t n = strlen(m);
+    for (const char *p = allow; *p;) { /* "POST, DELETE" */
+        size_t l = strcspn(p, ",");
+        if (l == n && strncmp(p, m, n) == 0) return true;
+        p += l;
+        while (*p == ',' || *p == ' ') p++;
+    }
+    lyn_obj_set_str(resp->headers, "Allow", allow);
+    lyn_admin_fail(resp, 405, "Method Not Allowed");
+    return false;
+}
+
+static LynVal *ok_obj(void) {
+    LynVal *o = lyn_obj();
+    lyn_obj_set_bool(o, "ok", true);
+    return o;
+}
+
+static LynVal *text_or_null(const char *s) { return s && *s ? lyn_str(s) : lyn_null(); }
+
+/* =========================================================================
+ * Names
+ * ========================================================================= */
+
+void lyn_admin_slug(const char *in, char *out, size_t cap) {
+    size_t w = 0;
+    bool dash = false;
+    for (const char *p = in ? in : ""; *p && w + 2 < cap; p++) {
+        if (!isalnum((unsigned char)*p)) { dash = w > 0; continue; }
+        if (dash) out[w++] = '-';
+        dash = false;
+        out[w++] = (char)tolower((unsigned char)*p);
+    }
+    out[w] = '\0';
+    if (!w) snprintf(out, cap, "general");
+}
+
+/* One tab for "Users" and "users". To free */
+char *lyn_admin_group_key(const char *name) {
+    char *k = lyn_strdup(name);
+    for (char *p = k; *p; p++) *p = (char)tolower((unsigned char)*p);
+    return k;
+}
+
+/* "list_users", "adminKpis" -> "List Users", "Admin Kpis" */
+void lyn_admin_label(const char *in, char *out, size_t cap) {
+    size_t w = 0;
+    bool up = true;
+    for (const char *p = in ? in : ""; *p && w + 2 < cap; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '_' || c == '-' || c == '.' || c == ' ' || c == ':') { up = true; continue; }
+        if (isupper(c) && p > in && islower((unsigned char)p[-1])) up = true;
+        if (up && w) out[w++] = ' ';
+        out[w++] = (char)(up ? toupper(c) : tolower(c));
+        up = false;
+    }
+    out[w] = '\0';
+}
+
+static const char *short_name(const char *fn) {
+    const char *dot = strrchr(fn, '.');
+    return dot ? dot + 1 : fn;
+}
+
+/* Is one of the words of "a|b|c" in s (whole: s begins with it)? */
+static bool has_word(const char *s, const char *words, bool begins) {
+    char w[40];
+    for (const char *p = words; *p;) {
+        size_t n = strcspn(p, "|");
+        snprintf(w, sizeof(w), "%.*s", (int)(n < 39 ? n : 39), p);
+        if (begins ? strncmp(s, w, strlen(w)) == 0 : strstr(s, w) != NULL) return true;
+        p += p[n] ? n + 1 : n;
+    }
+    return false;
+}
+
+/* =========================================================================
+ * Who is in the console
+ * ========================================================================= */
+
+static const char *env_text(LynApp *app, const char *key) {
+    const char *v = lyn_env_get(&app->env, key, "");
+    return v && *v ? v : NULL;
+}
+
+static bool env_credentials(LynApp *app) { return env_text(app, "LYN_ADMIN_PASSWORD_HASH") || env_text(app, "LYN_ADMIN_PASSWORD"); }
+
+/* With accounts that can't be read nobody is let in who needs one, the developer included */
+static const char *const UNREADABLE = "The database can't be read, so Lyn can't tell who may come in here. The server's terminal or log has the details.";
+
+static const char *env_user(LynApp *app) {
+    const char *u = env_text(app, "LYN_ADMIN_EMAIL");
+    if (!u) u = env_text(app, "LYN_ADMIN_USER");
+    return u ? u : "admin";
+}
+
+/* Tells one set of LYN_ADMIN_* credentials from another without keeping them in the session: "salt:hash", salted and
+ * slow (some milliseconds), because LYN_ADMIN_PASSWORD is the password itself. */
+static void env_mark(LynApp *app, const char *salt, char out[100]) {
+    static char last_in[65], last_out[100]; /* (one request at a time) */
+    const char *pw = env_text(app, "LYN_ADMIN_PASSWORD_HASH");
+    if (!pw) pw = env_text(app, "LYN_ADMIN_PASSWORD");
+    LynBuf b;
+    lynbuf_init(&b);
+    lynbuf_appendf(&b, "%s|%s|%s", salt, env_user(app), pw ? pw : "");
+    char key[65];
+    lyn_sha256_hex((const uint8_t *)b.data, b.len, key);
+    if (strcmp(key, last_in) != 0) {
+        uint8_t dk[32];
+        lyn_pbkdf2_sha256((const uint8_t *)b.data, b.len, (const uint8_t *)salt, strlen(salt), 20000, dk, sizeof(dk));
+        char *hex = lyn_hex_encode(dk, sizeof(dk));
+        snprintf(last_out, sizeof(last_out), "%s:%s", salt, hex);
+        snprintf(last_in, sizeof(last_in), "%s", key);
+        free(hex);
+    }
+    lynbuf_free(&b);
+    snprintf(out, 100, "%s", last_out);
+}
+
+/* {id, name, email, role} of the account in LYN_ADMIN_*, when this session signed in with it and it is still the same */
+static LynVal *env_session(LynApp *app, LynReqCtx *rc) {
+    const char *mark = lyn_as_str(lyn_session_get(&rc->session, "_lyn_admin_mark"), "");
+    if (!*mark) return NULL;
+    char salt[40], now[100];
+    snprintf(salt, sizeof(salt), "%.*s", (int)strcspn(mark, ":"), mark);
+    if (env_credentials(app)) env_mark(app, salt, now); else now[0] = '\0';
+    if (!*now || !lyn_ct_equal(now, strlen(now), mark, strlen(mark))) {
+        lyn_session_del(&rc->session, "_lyn_admin_mark");
+        return NULL;
+    }
+    LynVal *u = lyn_obj();
+    lyn_obj_set_str(u, "id", "env-admin");
+    lyn_obj_set_str(u, "name", env_user(app));
+    lyn_obj_set_str(u, "email", env_user(app));
+    lyn_obj_set_str(u, "role", "admin");
+    return u;
+}
+
+/* The roles that make an account an administrator's, in any case */
+static const char *const ADMIN_ROLES[] = {"admin", "super", "superadmin", "super_admin", "owner", NULL};
+static bool admin_role(const char *role) {
+    char *r = lyn_trim_alloc(role ? role : "");
+    bool ok = false;
+    for (int i = 0; ADMIN_ROLES[i]; i++) ok = ok || lyn_strcasecmp(ADMIN_ROLES[i], r) == 0;
+    free(r);
+    return ok;
+}
+
+static bool account_can(LynApp *app, const LynVal *account, const char *permission) {
+    char *id = lyn_to_cstr_alloc(lyn_obj_get(account, "id"));
+    bool ok = app->perms && *id && *permission && lyn_perms_can(app->perms, id, permission);
     free(id);
     return ok;
 }
 
-/* Signed in with LYN_ADMIN_PASSWORD. The session remembers which password it was: another one ends it. */
-static void env_password_mark(LynApp *app, char out[65]) {
-    const char *pw = lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD", "");
-    out[0] = '\0';
-    if (*pw) lyn_sha256_hex((const uint8_t *)pw, strlen(pw), out);
-}
-static bool is_env_admin(LynApp *app, LynReqCtx *rc) {
-    char now[65];
-    env_password_mark(app, now);
-    return *now && strcmp(lyn_as_str(lyn_session_get(&rc->session, "_lyn_admin_env"), ""), now) == 0;
+/* The permission that lets an account in, beside the roles: "admin": {"permission": "..."} in lyn.json */
+static const char *console_permission(const LynApp *app) {
+    const char *p = lyn_obj_get_str(lyn_obj_get(app->config, "admin"), "permission", "");
+    return *p ? p : "admin.access";
 }
 
-/* The console is for administrators: the role admin or superadmin or the permission admin.access, the account of
- * LYN_ADMIN_PASSWORD, or a caller that knows LYN_ADMIN_TOKEN. While developing it is open to a browser on this
- * computer (lyn_http_dev_allowed: local address, local Host, not from another site, not for a visitor of a proxy or tunnel). */
-static bool admin_authorized(LynApp *app, LynReqCtx *rc) {
-    if (!app) return false;
-    if (is_admin_user(app, rc->user) || is_env_admin(app, rc)) return true;
+static bool is_administrator(LynApp *app, const LynVal *account) {
+    return account && (admin_role(lyn_obj_get_str(account, "role", "")) || account_can(app, account, console_permission(app)));
+}
+
+/* {id, name, email, role} of an account, and nothing else of its row */
+static LynVal *account_of(const LynVal *row) {
+    static const char *const NAME[] = {"name", "full_name", "username", "email", NULL};
+    LynVal *u = lyn_obj();
+    const LynVal *id = lyn_obj_get(row, "id");
+    lyn_obj_set(u, "id", id ? lyn_clone(id) : lyn_null());
+    const char *name = "";
+    for (int i = 0; NAME[i] && !*name; i++) name = lyn_obj_get_str(row, NAME[i], "");
+    lyn_obj_set(u, "name", text_or_null(name));
+    lyn_obj_set(u, "email", text_or_null(lyn_obj_get_str(row, "email", "")));
+    lyn_obj_set(u, "role", text_or_null(lyn_obj_get_str(row, "role", "")));
+    return u;
+}
+
+/* The account signed in to the app as its table says now (its role may have changed since), or NULL. What the session
+ * remembers of it doesn't count when the table is there and doesn't have it, or can't be read. */
+static LynVal *app_account(LynApp *app, LynReqCtx *rc) {
+    if (!rc->user) return NULL;
+    char mark[17];
+    LynVal *row = lyn_account_row(app, lyn_obj_get(rc->user, "id"), mark);
+    if (!row && app->db && app->db->last_err[0]) return NULL;
+    if (row) {
+        const char *was = lyn_as_str(lyn_session_get(&rc->session, "_lyn_admin_pwm"), "");
+        if (*was && strcmp(was, mark) != 0) { /* another password since it signed in here */
+            lyn_free(row);
+            lyn_req_logout(rc);
+            return NULL;
+        }
+        LynVal *u = account_of(row);
+        if (!lyn_obj_has(row, "role")) lyn_obj_set(u, "role", text_or_null(lyn_obj_get_str(rc->user, "role", "")));
+        lyn_free(row);
+        return u;
+    }
+    char table[97];
+    bool named = *lyn_obj_get_str(lyn_obj_get(app->config, "auth"), "table", "") != '\0';
+    int there = lyn_app_accounts(app, table);
+    if (there == LYN_ACCOUNTS_UNKNOWN || (named && there == LYN_ACCOUNTS_THERE)) return NULL; /* the account is gone */
+    return account_of(rc->user);
+}
+
+static bool good_token(LynApp *app, LynReqCtx *rc) {
     const char *tok = lyn_env_get(&app->env, "LYN_ADMIN_TOKEN", "");
     const char *got = lyn_http_header(lyn_obj_get(rc->req, "headers"), "X-Lyn-Admin-Token");
-    if (got && strlen(tok) >= 32 && lyn_ct_equal(got, strlen(got), tok, strlen(tok))) return true;
-    return lyn_http_dev_allowed(app, rc->req, NULL);
+    return got && strlen(tok) >= 32 && lyn_ct_equal(got, strlen(got), tok, strlen(tok));
 }
 
-static bool require_admin_hdr(LynReqCtx *rc, LynHttpResponse *resp) {
-    const char *xh = lyn_http_header(lyn_obj_get(rc->req, "headers"), "X-Lyn-Admin");
-    if (!xh || strcmp(xh, "1") != 0) {
-        LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false);
-        lyn_obj_set_str(e, "error", "Missing X-Lyn-Admin: 1 header");
-        lyn_http_resp_set_json(resp, 403, e); lyn_free(e);
+/* =========================================================================
+ * Guards
+ * ========================================================================= */
+
+/* A call of the console's own page: X-Lyn-Admin: 1, which another site can't add without a preflight that is never
+ * answered, and nothing says that it came from elsewhere */
+static bool admin_call(LynReqCtx *rc, LynHttpResponse *resp) {
+    const LynVal *hdrs = lyn_obj_get(rc->req, "headers");
+    const char *x = lyn_http_header(hdrs, "X-Lyn-Admin"), *site = lyn_http_header(hdrs, "Sec-Fetch-Site");
+    if (!x || strcmp(x, "1") != 0) { lyn_admin_fail(resp, 403, "Missing X-Lyn-Admin header"); return false; }
+    if (site && lyn_strcasecmp(site, "same-origin") != 0 && lyn_strcasecmp(site, "none") != 0) {
+        lyn_admin_fail(resp, 403, "Cross-site requests to Lyn Admin are not allowed");
         return false;
     }
-    if (lyn_http_is_cross_site(rc->req)) {
-        LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false);
-        lyn_obj_set_str(e, "error", "Cross-site requests to Lyn Admin are not allowed");
-        lyn_http_resp_set_json(resp, 403, e); lyn_free(e);
-        return false;
-    }
+    if (lyn_origin_mismatch(rc->req)) { lyn_admin_fail(resp, 403, "Cross-origin requests to Lyn Admin are not allowed"); return false; }
+    if (!lyn_body_is_object(rc->req)) { lyn_admin_fail(resp, 400, "Send a JSON object"); return false; }
     return true;
 }
 
-static char *str_replace_all(const char *src, const char *needle, const char *repl) {
-    if (!src) return lyn_strdup("");
-    size_t nlen = strlen(needle);
-    if (nlen == 0) return lyn_strdup(src);
-    size_t rlen = strlen(repl);
-    LynBuf b; lynbuf_init(&b);
-    const char *p = src;
-    while (*p) {
-        const char *hit = strstr(p, needle);
-        if (!hit) { lynbuf_puts(&b, p); break; }
-        lynbuf_append(&b, p, (size_t)(hit - p));
-        lynbuf_append(&b, repl, rlen);
-        p = hit + nlen;
+/* In production the names in LYN_ADMIN_HOSTS, when there are any. In development always: a password doesn't change that
+ * another site's DNS can point its name at this computer. Who sends LYN_ADMIN_TOKEN is no browser. */
+static bool host_ok(LynApp *app, LynReqCtx *rc, bool token, LynHttpResponse *resp) {
+    const char *host = lyn_http_header(lyn_obj_get(rc->req, "headers"), "Host");
+    bool open = token || lyn_env_is_prod(&app->env);
+    if (!host || !*host || (open && !env_text(app, "LYN_ADMIN_HOSTS"))) return true;
+    char name[256], msg[420];
+    lyn_host_name(host, name, sizeof(name));
+    if (lyn_host_in_env_list(app, "LYN_ADMIN_HOSTS", name) || (!open && lyn_host_is_local_name(name))) return true;
+    snprintf(msg, sizeof(msg), "Lyn Admin does not answer to Host '%.120s'. Add LYN_ADMIN_HOSTS=%.120s to .env.", name, name);
+    lyn_admin_fail(resp, 403, msg);
+    return false;
+}
+
+/* =========================================================================
+ * The pages
+ * ========================================================================= */
+
+static void console_title(const LynApp *app, char *out, size_t cap) {
+    const char *own = lyn_obj_get_str(lyn_obj_get(app->config, "admin"), "title", ""), *name = lyn_obj_get_str(app->config, "name", "");
+    if (*own) snprintf(out, cap, "%s", own);
+    else if (*name) snprintf(out, cap, "%s Admin", name);
+    else snprintf(out, cap, "Lyn Admin");
+}
+
+/* What login names an account of the app that is an administrator's, for one click; only on this computer */
+static LynVal *dev_accounts(LynApp *app, const LynAdminWho *w) {
+    LynVal *out = lyn_arr();
+    if (!w->quick) return out;
+    LynVal *all = lyn_accounts_with(app, "role", ADMIN_ROLES, 50); /* (also those behind a thousand customers) */
+    for (size_t i = 0; i < lyn_arr_len(all); i++) {
+        LynVal *a = lyn_arr_get(all, i);
+        if (!admin_role(lyn_obj_get_str(a, "role", ""))) continue;
+        LynVal *u = account_of(a);
+        char *id = lyn_to_cstr_alloc(lyn_obj_get(u, "id"));
+        lyn_obj_set_str(u, "id", id);
+        free(id);
+        lyn_arr_push(out, u);
+    }
+    lyn_free(all);
+    return out;
+}
+
+static void serve_page(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp, int status, const char *file, const char *reason) {
+    char title[200];
+    console_title(app, title, sizeof(title));
+    LynVal *login = lyn_obj();
+    lyn_obj_set(login, "studioUrl", w->dev ? lyn_str("/_lyn/studio") : lyn_null());
+    lyn_obj_set(login, "devAccounts", dev_accounts(app, w));
+    char table[97];
+    if (w->dev && !w->guarded && !w->quick && lyn_app_accounts_table(app, table)) lyn_obj_set_bool(login, "openAtLocalhost", true);
+    char *t = lyn_html_escape(title), *lj = lyn_script_json(login), *r = lyn_html_escape(reason ? reason : "");
+    lyn_free(login);
+    /* the last of each page isn't in the others, and then nothing is put in for it */
+    const char *const K[] = {"__BASE_JSON__", "__ADMIN_TITLE__", "__ADMIN_PREFIX__", "__LOGIN_JSON__", "__REASON__"};
+    const char *const V[] = {"\"/_lyn/admin\"", t, "/_lyn/admin", lj, r};
+    size_t len = 0;
+    char *html = lyn_ui_page(file, K, V, 5, &len);
+    bool head = strcmp(lyn_obj_get_str(rc->req, "method", "GET"), "HEAD") == 0;
+    lyn_http_resp_set_body(resp, html ? status : 500, "text/html; charset=utf-8", html && !head ? html : "", html && !head ? len : 0);
+    free(html); free(t); free(lj); free(r);
+}
+
+/* =========================================================================
+ * Signing in
+ * ========================================================================= */
+
+static void too_many(LynHttpResponse *resp, int retry) {
+    char wait[16], msg[80];
+    if (retry < 1) retry = 1;
+    snprintf(wait, sizeof(wait), "%d", retry);
+    snprintf(msg, sizeof(msg), "Too many login attempts. Try again in %ds.", retry);
+    lyn_obj_set_str(resp->headers, "Retry-After", wait);
+    lyn_admin_fail(resp, 429, msg);
+}
+
+static LynVal *row_where(LynApp *app, const char *table, const char *column, const char *value) {
+    char sql[300];
+    snprintf(sql, sizeof(sql), "SELECT * FROM \"%s\" WHERE \"%s\" = ? LIMIT 1", table, column);
+    LynVal *a = lyn_arr();
+    lyn_arr_push(a, lyn_str(value));
+    LynVal *row = lyn_db_query_one(app->db, sql, a);
+    lyn_free(a);
+    return row;
+}
+
+/* The account with this email address (as it is or in small letters) or user name */
+static LynVal *find_account(LynApp *app, const char *table, const char *identity) {
+    LynVal *cols = lyn_db_table_info(app->db, table), *row = NULL;
+    bool email = false, username = false;
+    for (size_t i = 0; i < lyn_arr_len(cols); i++) {
+        const char *c = lyn_obj_get_str(lyn_arr_get(cols, i), "name", "");
+        email = email || lyn_strcasecmp(c, "email") == 0;
+        username = username || lyn_strcasecmp(c, "username") == 0;
+    }
+    lyn_free(cols);
+    char *low = lyn_strdup(identity);
+    for (char *p = low; *p; p++) *p = (char)tolower((unsigned char)*p);
+    if (email) row = row_where(app, table, "email", low);
+    if (!row && email && strcmp(low, identity) != 0) row = row_where(app, table, "email", identity);
+    if (!row && username) row = row_where(app, table, "username", identity);
+    free(low);
+    return row;
+}
+
+static void api_login(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
+    if (!lyn_admin_method(rc, resp, "POST")) return;
+    char ip[64];
+    lyn_visitor_key(lyn_obj_get_str(rc->req, "ip", ""), ip);
+    char bucket[200], account[120], known[320], hex[65];
+    int retry = 0;
+    snprintf(bucket, sizeof(bucket), "admin-login|%s", ip);
+    if (!lyn_rl_allow(&app->rl, bucket, 10, 60, &retry)) { too_many(resp, retry); return; }
+
+    const LynVal *body = lyn_body(rc->req), *who = lyn_obj_get(body, "email");
+    char wrong[160] = "";
+    char *identity = lyn_body_text(body, who && who->type != LYN_NULL ? "email" : "username", wrong, sizeof(wrong));
+    const char *password = lyn_obj_get_str(body, "password", "");
+    if (*wrong || !*identity || !*password) { free(identity); lyn_admin_fail(resp, 422, *wrong ? wrong : "Email/username and password are required."); return; }
+
+    /* Per account too: the limit per address alone lets many addresses guess one password between them. An address that
+     * has signed in to the account isn't held up by the others, so they can't lock its owner out. */
+    char *low = lyn_strdup(identity);
+    for (char *p = low; *p; p++) *p = (char)tolower((unsigned char)*p);
+    lyn_sha256_hex((const uint8_t *)low, strlen(low), hex);
+    snprintf(account, sizeof(account), "admin-account|%s", hex);
+    snprintf(known, sizeof(known), "keep|admin-known|%s|%s", hex, ip);
+    if (!lyn_rl_hits(&app->rl, known, 30 * 86400) && !lyn_rl_allow(&app->rl, account, 20, 300, &retry)) {
+        free(low); free(identity);
+        too_many(resp, retry);
+        return;
+    }
+
+    LynVal *user = NULL;
+    char table[97];
+    int status = 401, there = env_credentials(app) ? LYN_ACCOUNTS_NONE : lyn_app_accounts(app, table);
+    const char *why = "Invalid email/username or password.";
+    if (env_credentials(app)) {
+        const char *hash = env_text(app, "LYN_ADMIN_PASSWORD_HASH"), *plain = env_text(app, "LYN_ADMIN_PASSWORD");
+        char *want = lyn_strdup(env_user(app));
+        for (char *p = want; *p; p++) *p = (char)tolower((unsigned char)*p);
+        bool user_ok = lyn_ct_equal(want, strlen(want), low, strlen(low));
+        bool pass_ok = hash ? lyn_password_verify(password, hash) : lyn_ct_equal(plain, strlen(plain), password, strlen(password));
+        free(want);
+        if (user_ok && pass_ok) {
+            char mark[100], *salt = lyn_random_hex(8);
+            env_mark(app, salt, mark);
+            free(salt);
+            lyn_req_logout(rc); /* (a new session id) */
+            lyn_session_set(&rc->session, "_lyn_admin_mark", lyn_str(mark));
+            user = env_session(app, rc);
+        }
+    } else if (there == LYN_ACCOUNTS_UNKNOWN) {
+        status = 503;
+        why = UNREADABLE;
+    } else if (there == LYN_ACCOUNTS_THERE) {
+        LynVal *row = find_account(app, table, identity);
+        const char *hash = lyn_obj_get_str(row, "password_hash", lyn_obj_get_str(row, "password", ""));
+        if (!*hash) lyn_password_dummy_verify(password); /* as long as for an account that exists */
+        else if (lyn_password_verify(password, hash)) {
+            const char *idc = lyn_obj_get_str(lyn_obj_get(app->config, "auth"), "id", "id");
+            if (strcmp(idc, "id") != 0 && lyn_obj_has(row, idc)) lyn_obj_set(row, "id", lyn_clone(lyn_obj_get(row, idc)));
+            if (!is_administrator(app, row)) {
+                status = 403;
+                why = "This account isn't an administrator's (a role of admin, super, superadmin, super_admin, owner, or the permission admin.access).";
+            } else {
+                char mark[17];
+                lyn_free(lyn_account_row(app, lyn_obj_get(row, "id"), mark));
+                if (lyn_req_login(rc, row)) {
+                    lyn_session_del(&rc->session, "_lyn_admin_mark");
+                    lyn_session_set(&rc->session, "_lyn_admin_pwm", lyn_str(mark));
+                    user = account_of(row);
+                }
+            }
+        }
+        lyn_free(row);
+    } else {
+        lyn_password_dummy_verify(password);
+        status = 400;
+        why = "No authentication backend configured. Give the app a database with a users table (\"auth\" in lyn.json names another one), or set LYN_ADMIN_PASSWORD.";
+    }
+    free(low); free(identity);
+    if (!user) { lyn_admin_fail(resp, status, why); return; }
+
+    /* (the address's count stays: signing in to an account of your own must not buy more guesses at another) */
+    lyn_rl_clear(&app->rl, account);
+    lyn_rl_clear(&app->rl, known);
+    lyn_rl_allow(&app->rl, known, 1, 30 * 86400, NULL);
+    LynVal *ok = ok_obj();
+    lyn_obj_set(ok, "user", user);
+    lyn_admin_reply(resp, 200, ok);
+}
+
+static void api_logout(LynReqCtx *rc, LynHttpResponse *resp) {
+    if (!lyn_admin_method(rc, resp, "POST")) return;
+    lyn_session_del(&rc->session, "_lyn_admin_mark");
+    lyn_req_logout(rc);
+    lyn_admin_reply(resp, 200, ok_obj());
+}
+
+static void api_dev_login(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
+    if (!lyn_admin_method(rc, resp, "POST")) return;
+    if (!w->quick) { lyn_admin_fail(resp, 403, "Quick admin picker is only available on localhost in development"); return; }
+    char wrong[160] = "", *id = lyn_body_text(lyn_body(rc->req), "id", wrong, sizeof(wrong));
+    if (!*id) { free(id); lyn_admin_fail(resp, 422, *wrong ? wrong : "Specify an admin account id"); return; }
+    char table[97];
+    if (lyn_app_accounts(app, table) == LYN_ACCOUNTS_UNKNOWN) { free(id); lyn_admin_fail(resp, 503, UNREADABLE); return; }
+    LynVal *all = lyn_accounts_with(app, NULL, (const char *const[]){id, NULL}, 50), *user = NULL;
+    for (size_t i = 0; i < lyn_arr_len(all) && !user; i++) {
+        LynVal *a = lyn_arr_get(all, i);
+        char *aid = lyn_to_cstr_alloc(lyn_obj_get(a, "id")), mark[17];
+        if (strcmp(aid, id) == 0 && admin_role(lyn_obj_get_str(a, "role", ""))) {
+            lyn_free(lyn_account_row(app, lyn_obj_get(a, "id"), mark));
+            if (lyn_req_login(rc, a)) {
+                lyn_session_del(&rc->session, "_lyn_admin_mark");
+                lyn_session_set(&rc->session, "_lyn_admin_pwm", lyn_str(mark));
+                lyn_session_set(&rc->session, "_by", lyn_str("quick")); /* (see lyn_req_init) */
+                user = account_of(a);
+            }
+        }
+        free(aid);
+    }
+    lyn_free(all);
+    free(id);
+    if (!user) { lyn_admin_fail(resp, 403, "Admin account not found or does not have an admin role"); return; }
+    LynVal *ok = ok_obj();
+    lyn_obj_set(ok, "user", user);
+    lyn_admin_reply(resp, 200, ok);
+}
+
+/* =========================================================================
+ * What is in the console
+ * ========================================================================= */
+
+typedef struct {
+    LynVal       *item;   /* what the page gets */
+    const LynVal *meta;   /* of app->endpoints or app->functions; NULL for lyn::Admin::add() */
+    int           own;    /* number in app->admin_own, or -1 */
+} Item;
+typedef struct { Item *v; size_t n; } Items;
+
+static void items_free(Items *it) {
+    for (size_t i = 0; i < it->n; i++) lyn_free(it->v[i].item);
+    free(it->v);
+}
+
+/* "/users/{id}", "/users/:id" and "/users/[id]" are the same address; the page fills in {id} */
+static char *path_with_braces(const char *path, LynVal *names) {
+    LynBuf b;
+    lynbuf_init(&b);
+    lynbuf_puts(&b, "");
+    for (const char *p = path; *p;) {
+        size_t n = strcspn(p + 1, "/") + 1; /* "/segment" */
+        const char *s = p + 1;
+        size_t l = n - 1;
+        const char *name = NULL;
+        size_t nl = 0;
+        if (l > 1 && s[0] == ':') { name = s + 1; nl = l - 1; }
+        else if (l > 2 && ((s[0] == '{' && s[l - 1] == '}') || (s[0] == '[' && s[l - 1] == ']'))) { name = s + 1; nl = l - 2; }
+        if (name) { lynbuf_appendf(&b, "/{%.*s}", (int)nl, name); lyn_arr_push(names, lyn_strn(name, nl)); }
+        else lynbuf_append(&b, p, n);
+        p += n;
     }
     return lynbuf_steal(&b);
 }
 
-static void slugify_into(const char *in, char *out, size_t cap) {
-    size_t w = 0;
-    bool prev_dash = true;
-    for (const char *p = in ? in : ""; *p && w + 1 < cap; p++) {
-        if (isalnum((unsigned char)*p)) {
-            out[w++] = (char)tolower((unsigned char)*p);
-            prev_dash = false;
-        } else if (!prev_dash) {
-            out[w++] = '-';
-            prev_dash = true;
-        }
-    }
-    while (w > 0 && out[w - 1] == '-') w--;
-    if (w == 0) { snprintf(out, cap, "general"); return; }
-    out[w] = '\0';
+static bool is_read(const char *type) { return has_word(type, "table|stats|log|detail|chart", true); }
+
+/* The names of older apps for the nine types of the page */
+static const char *type_of(const char *t) {
+    static const char *const M[][2] = {{"kv", "detail"}, {"timeline", "log"}, {"cards", "custom"}, {"json", "custom"}, {"markdown", "custom"}, {"html", "custom"}, {NULL, NULL}};
+    for (int i = 0; M[i][0]; i++) if (strcmp(M[i][0], t) == 0) return M[i][1];
+    return t;
 }
 
-static void humanize_into(const char *in, char *out, size_t cap) {
-    size_t w = 0;
-    bool next_up = true;
-    for (const char *p = in ? in : ""; *p && w + 1 < cap; p++) {
-        if (*p == '_' || *p == '-' || *p == '.') {
-            if (w > 0 && out[w - 1] != ' ') out[w++] = ' ';
-            next_up = true;
+static const char *input_for(const char *name, const char *type) {
+    if (strcmp(type, "bool") == 0) return "checkbox";
+    if (strcmp(type, "int") == 0 || strcmp(type, "float") == 0) return "number";
+    if (strcmp(type, "array") == 0) return "json";
+    char low[96];
+    size_t n = 0;
+    for (; name[n] && n + 1 < sizeof(low); n++) low[n] = (char)tolower((unsigned char)name[n]);
+    low[n] = '\0';
+    if (has_word(low, "password|passwd|secret|token", false)) return "password";
+    if (strstr(low, "email")) return "email";
+    if (strcmp(low, "date") == 0 || (n > 5 && strcmp(low + n - 5, "_date") == 0)) return "date";
+    if (strcmp(low, "url") == 0 || (n > 4 && strcmp(low + n - 4, "_url") == 0) || has_word(low, "website|endpoint|webhook", false)) return "url";
+    if (has_word(low, "body|content|description|notes|bio|message|reason|sql|json|payload|markdown|html", false)) return "textarea";
+    return "text";
+}
+
+/* ["a", "b"], {"a": "Label"} or [{"value": "a", "label": "Label"}] */
+/* What a <select> holds is text, whatever the app wrote */
+static LynVal *as_text(const LynVal *v) {
+    char *s = v ? lyn_to_cstr_alloc(v) : NULL;
+    LynVal *t = lyn_str(s ? s : "");
+    free(s);
+    return t;
+}
+
+static LynVal *options_of(const LynVal *v) {
+    LynVal *out = lyn_arr();
+    size_t n = !v ? 0 : v->type == LYN_ARR ? v->u.a.len : v->type == LYN_OBJ ? v->u.o.len : 0;
+    for (size_t i = 0; i < n; i++) {
+        const LynVal *x = v->type == LYN_ARR ? lyn_arr_get(v, i) : v->u.o.entries[i].val;
+        LynVal *o = lyn_obj();
+        if (v->type == LYN_OBJ) {
+            lyn_obj_set_str(o, "value", v->u.o.entries[i].key);
+            lyn_obj_set(o, "label", as_text(x));
+        } else if (x->type == LYN_OBJ) {
+            const LynVal *val = lyn_obj_get(x, "value"), *lab = lyn_obj_get(x, "label");
+            lyn_obj_set(o, "value", as_text(val));
+            lyn_obj_set(o, "label", as_text(lab ? lab : val));
         } else {
-            out[w++] = next_up ? (char)toupper((unsigned char)*p) : *p;
-            next_up = false;
+            lyn_obj_set(o, "value", as_text(x));
+            lyn_obj_set(o, "label", as_text(x));
         }
+        lyn_arr_push(out, o);
     }
-    out[w] = '\0';
-}
-
-static LynVal *list_db_users(LynApp *app) {
-    LynVal *out = lyn_arr();
-    LynDb *db = app ? app->db : NULL;
-    char tbl[97];
-    if (!lyn_app_accounts_table(app, tbl)) return out;
-    char sql[192]; snprintf(sql, sizeof(sql), "SELECT * FROM \"%s\" ORDER BY id ASC LIMIT 200", tbl);
-    LynVal *rows = lyn_db_query(db, sql, NULL);
-    if (!rows) return out;
-    lyn_db_drop_secrets(rows);
-    for (size_t i = 0; i < lyn_arr_len(rows); i++) {
-        LynVal *r = lyn_arr_get(rows, i);
-        char *id_s = lyn_to_cstr_alloc(lyn_obj_get(r, "id"));
-        const char *email = lyn_obj_get_str(r, "email", "");
-        const char *name  = lyn_obj_get_str(r, "name", lyn_obj_get_str(r, "full_name", *email ? email : id_s));
-        const char *role  = lyn_obj_get_str(r, "role", "");
-        LynVal *u = lyn_obj();
-        lyn_obj_set_str(u, "id", id_s);
-        lyn_obj_set_str(u, "name", name);
-        lyn_obj_set_str(u, "email", email);
-        lyn_obj_set_str(u, "role", role);
-        lyn_arr_push(out, u);
-        free(id_s);
-    }
-    lyn_free(rows);
     return out;
 }
 
-/* =========================================================================
- * User groups: roles for several accounts at once
- * ========================================================================= */
+static LynVal *zero_of(const char *type) {
+    return strcmp(type, "int") == 0 ? lyn_int(0) : strcmp(type, "float") == 0 ? lyn_double(0) : strcmp(type, "bool") == 0 ? lyn_bool(false)
+         : strcmp(type, "array") == 0 ? lyn_null() : lyn_str("");
+}
 
-static LynVal *rbac_list_roles(LynApp *app) {
-    LynVal *out = lyn_arr();
-    if (!app || !app->db) return out;
-    LynVal *rows = lyn_db_query(app->db, "SELECT rowid AS id, name, description FROM lyn_roles ORDER BY rowid ASC", NULL);
-    for (size_t i = 0; i < lyn_arr_len(rows); i++) {
-        LynVal *r = lyn_arr_get(rows, i);
-        int64_t rid = lyn_obj_get_int(r, "id", (int64_t)(i + 1));
-        const char *rname = lyn_obj_get_str(r, "name", "");
-        const char *rdesc = lyn_obj_get_str(r, "description", "");
-
-        LynVal *pa = lyn_arr(); lyn_arr_push(pa, lyn_str(rname));
-        LynVal *prows = lyn_db_query(app->db, "SELECT permission_name FROM lyn_role_permissions WHERE role_name=? AND effect='allow' ORDER BY permission_name", pa);
-        LynVal *perms = lyn_arr();
-        for (size_t j = 0; j < lyn_arr_len(prows); j++)
-            lyn_arr_push(perms, lyn_str(lyn_obj_get_str(lyn_arr_get(prows, j), "permission_name", "")));
-        lyn_free(prows);
-
-        LynVal *gcnt_row = lyn_db_query_one(app->db, "SELECT COUNT(*) AS n FROM lyn_rbac_group_roles WHERE role_name=?", pa);
-        int64_t gcnt = gcnt_row ? lyn_obj_get_int(gcnt_row, "n", 0) : 0;
-        lyn_free(gcnt_row);
-        lyn_free(pa);
-
-        char label[128]; humanize_into(rname, label, sizeof(label));
-        LynVal *ro = lyn_obj();
-        lyn_obj_set_int(ro, "id", rid);
-        lyn_obj_set_str(ro, "name", label[0] ? label : rname);
-        lyn_obj_set_str(ro, "slug", rname);
-        lyn_obj_set_str(ro, "description", rdesc);
-        lyn_obj_set_int(ro, "permissionCount", (int64_t)lyn_arr_len(perms));
-        lyn_obj_set_int(ro, "groupCount", gcnt);
-        lyn_obj_set(ro, "permissions", perms);
-        lyn_arr_push(out, ro);
+/* One field of the form. type: int float bool string any, or NULL (an endpoint: the field says it). */
+static LynVal *param_of(const char *name, const char *type, const char *source, const LynVal *field, const char *item_type, const LynVal *takes) {
+    char label[128], step[8] = "";
+    const char *in = lyn_obj_get_str(field, "type", ""), *input, *vt = type ? (strcmp(type, "any") == 0 ? "array" : type) : NULL;
+    const LynVal *opts = lyn_obj_get(field, "options"), *v;
+    if (!vt) {
+        const LynVal *st = lyn_obj_get(field, "step");
+        vt = strcmp(in, "checkbox") == 0 ? "bool" : strcmp(in, "json") == 0 ? "array" : strcmp(in, "number") != 0 ? "string"
+           : !st || st->type == LYN_INT ? "int" : "float";
     }
-    lyn_free(rows);
-    return out;
+    if (*in) input = in;
+    else if (opts) input = "select";
+    else input = input_for(name, vt);
+    if (strcmp(vt, "int") == 0) snprintf(step, sizeof(step), "1");
+    else if (strcmp(vt, "float") == 0) snprintf(step, sizeof(step), "any");
+    lyn_admin_label(name, label, sizeof(label));
+
+    if (!(v = lyn_obj_get(field, "default"))) v = lyn_obj_get(takes, "default"); /* int days = 30 */
+    bool nullable = lyn_obj_get_bool(takes, "nullable", false), own = nullable || lyn_obj_get_bool(takes, "optional", false);
+    bool has_default = v && v->type != LYN_NULL, path = strcmp(source, "path") == 0, file = strcmp(input, "file") == 0;
+    bool required = lyn_obj_has(field, "required") ? lyn_obj_get_bool(field, "required", false)
+                  : path || (!has_default && !own && strcmp(vt, "bool") != 0 && !is_read(item_type) && strcmp(source, "query") != 0);
+    LynVal *p = lyn_obj();
+    lyn_obj_set_str(p, "name", name);
+    lyn_obj_set_str(p, "label", lyn_obj_get_str(field, "label", label));
+    lyn_obj_set_str(p, "valueType", vt);
+    lyn_obj_set_str(p, "input", input);
+    lyn_obj_set_str(p, "source", file ? "file" : source);
+    lyn_obj_set_bool(p, "required", required);
+    lyn_obj_set_bool(p, "nullable", nullable);
+    lyn_obj_set(p, "default", has_default ? lyn_clone(v) : required || file || own ? lyn_null() : zero_of(vt));
+    lyn_obj_set_str(p, "placeholder", lyn_obj_get_str(field, "placeholder", ""));
+    lyn_obj_set_str(p, "help", lyn_obj_get_str(field, "help", ""));
+    lyn_obj_set(p, "options", options_of(opts));
+    static const char *const LIM[] = {"min", "max", NULL};
+    for (int i = 0; LIM[i]; i++) lyn_obj_set(p, LIM[i], (v = lyn_obj_get(field, LIM[i])) ? lyn_clone(v) : lyn_null());
+    lyn_obj_set(p, "step", (v = lyn_obj_get(field, "step")) ? lyn_clone(v) : text_or_null(step));
+    lyn_obj_set_int(p, "rows", lyn_obj_get_int(field, "rows", 3));
+    return p;
 }
 
-static bool rbac_role_exists(LynApp *app, const char *name) {
-    LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(name));
-    LynVal *row = lyn_db_query_one(app->db, "SELECT name FROM lyn_roles WHERE name=?", a);
-    bool there = row != NULL;
-    lyn_free(row); lyn_free(a);
-    return there;
-}
-
-static LynVal *rbac_list_groups(LynApp *app, const LynVal *roles_list) {
-    LynVal *out = lyn_arr();
-    if (!app || !app->db) return out;
-    LynVal *grows = lyn_db_query(app->db, "SELECT id, name, slug, description FROM lyn_rbac_groups ORDER BY id ASC", NULL);
-    for (size_t i = 0; i < lyn_arr_len(grows); i++) {
-        LynVal *g = lyn_arr_get(grows, i);
-        int64_t gid = lyn_obj_get_int(g, "id", 0);
-        LynVal *ga = lyn_arr(); lyn_arr_push(ga, lyn_int(gid));
-
-        LynVal *gr = lyn_db_query(app->db, "SELECT role_name FROM lyn_rbac_group_roles WHERE group_id=?", ga);
-        LynVal *role_ids = lyn_arr();
-        LynVal *role_objs = lyn_arr();
-        LynVal *eff_perms = lyn_arr();
-        for (size_t j = 0; j < lyn_arr_len(gr); j++) {
-            const char *rn = lyn_obj_get_str(lyn_arr_get(gr, j), "role_name", "");
-            for (size_t ri = 0; ri < lyn_arr_len(roles_list); ri++) {
-                LynVal *r = lyn_arr_get(roles_list, ri);
-                if (strcmp(lyn_obj_get_str(r, "slug", ""), rn) == 0) {
-                    lyn_arr_push(role_ids, lyn_int(lyn_obj_get_int(r, "id", 0)));
-                    LynVal *rs = lyn_obj();
-                    lyn_obj_set_int(rs, "id", lyn_obj_get_int(r, "id", 0));
-                    lyn_obj_set_str(rs, "name", lyn_obj_get_str(r, "name", rn));
-                    lyn_obj_set_str(rs, "slug", rn);
-                    lyn_arr_push(role_objs, rs);
-                    LynVal *rp = lyn_obj_get(r, "permissions");
-                    for (size_t pi = 0; pi < lyn_arr_len(rp); pi++) {
-                        const char *pk = lyn_as_str(lyn_arr_get(rp, pi), "");
-                        bool dup = false;
-                        for (size_t e = 0; e < lyn_arr_len(eff_perms); e++)
-                            if (strcmp(lyn_as_str(lyn_arr_get(eff_perms, e), ""), pk) == 0) { dup = true; break; }
-                        if (!dup) lyn_arr_push(eff_perms, lyn_str(pk));
-                    }
-                    break;
-                }
+/* What @Admin leaves out, from the name, the method and the parameters */
+static void infer(LynVal *a, const char *fn, const char *method, const char *path, bool has_params) {
+    char low[160], word[128];
+    const char *s = short_name(fn);
+    size_t n = 0;
+    for (; s[n] && n + 1 < sizeof(low); n++) low[n] = (char)tolower((unsigned char)s[n]);
+    low[n] = '\0';
+    if (!*lyn_obj_get_str(a, "group", "")) {
+        const char *g = NULL;
+        size_t gl = 0;
+        if (path) { /* the first part of the address that isn't api, admin or a placeholder */
+            for (const char *p = path; *p && !g;) {
+                size_t l = strcspn(p + 1, "/");
+                bool skip = !l || strchr("{:[", p[1]) || (l == 3 && lyn_strncasecmp(p + 1, "api", 3) == 0) || (l == 5 && lyn_strncasecmp(p + 1, "admin", 5) == 0);
+                if (!skip) { g = p + 1; gl = l; }
+                p += l + 1;
             }
+        } else if (s > fn) { /* the last word of the namespace */
+            const char *e = s - 1, *b = e;
+            while (b > fn && b[-1] != '.') b--;
+            static const char *const SKIP[] = {"ui", "api", "actions", "admin", "app", "components", "pages", NULL};
+            bool skip = false;
+            for (int i = 0; SKIP[i]; i++) skip = skip || ((size_t)(e - b) == strlen(SKIP[i]) && lyn_strncasecmp(b, SKIP[i], (size_t)(e - b)) == 0);
+            if (!skip) { g = b; gl = (size_t)(e - b); }
         }
-        lyn_free(gr);
-
-        LynVal *gm = lyn_db_query(app->db, "SELECT user_id FROM lyn_rbac_group_members WHERE group_id=?", ga);
-        LynVal *member_ids = lyn_arr();
-        for (size_t j = 0; j < lyn_arr_len(gm); j++)
-            lyn_arr_push(member_ids, lyn_str(lyn_obj_get_str(lyn_arr_get(gm, j), "user_id", "")));
-        lyn_free(gm);
-        lyn_free(ga);
-
-        LynVal *go = lyn_obj();
-        lyn_obj_set_int(go, "id", gid);
-        lyn_obj_set_str(go, "name", lyn_obj_get_str(g, "name", ""));
-        lyn_obj_set_str(go, "slug", lyn_obj_get_str(g, "slug", ""));
-        lyn_obj_set_str(go, "description", lyn_obj_get_str(g, "description", ""));
-        lyn_obj_set(go, "roleIds", role_ids);
-        lyn_obj_set(go, "roles", role_objs);
-        lyn_obj_set(go, "memberIds", member_ids);
-        lyn_obj_set_int(go, "memberCount", (int64_t)lyn_arr_len(member_ids));
-        lyn_obj_set(go, "effectivePermissions", eff_perms);
-        lyn_arr_push(out, go);
+        char raw[128];
+        snprintf(raw, sizeof(raw), "%.*s", (int)(gl < 127 ? gl : 127), g ? g : "General");
+        lyn_admin_label(raw, word, sizeof(word));
+        lyn_obj_set_str(a, "group", *word ? word : "General");
     }
-    lyn_free(grows);
+    bool get = method && strcmp(method, "GET") == 0, del = method && strcmp(method, "DELETE") == 0;
+    if (!*lyn_obj_get_str(a, "type", "")) {
+        const char *t = has_word(low, "import_|csv_import|bulk_import", true) ? "import"
+            : has_word(low, "stats|metrics|kpi|summary|overview|counts", false) ? "stats"
+            : has_word(low, "audit|log|logs|activity|activities|events|feed|history", false) ? "log"
+            : has_word(low, "chart|breakdown|series|trend|distribution", false) ? "chart"
+            : has_word(low, "health|status|info|config|detail|inspect|get_|show_", false) ? "detail"
+            : get || has_word(low, "list_|all_|search_|find_|browse_|fetch_", true) ? "table"
+            : del || has_word(low, "delete_|remove_|purge_|prune_|clear_|reset_|flush_|run_|trigger_|dispatch_|revoke_|suspend_|ban_", true) ? "action"
+            : has_params ? "form" : "action";
+        lyn_obj_set_str(a, "type", t);
+    }
+    if (!lyn_obj_has(a, "danger") && (del || has_word(low, "delete|remove|purge|prune|flush|revoke|reset|drop|destroy|ban|suspend", false))) {
+        char msg[200];
+        lyn_admin_label(s, word, sizeof(word));
+        snprintf(msg, sizeof(msg), "Are you sure you want to run %s?", word);
+        lyn_obj_set_bool(a, "danger", true);
+        if (!lyn_obj_has(a, "confirm")) lyn_obj_set_str(a, "confirm", msg);
+    }
+}
+
+/* Looks like it is for administrators, although it has no @Admin */
+static bool by_convention(const char *fn, const char *path, const LynVal *anns) {
+    char low[600];
+    if (path) {
+        size_t n = 0;
+        for (; path[n] && n + 1 < sizeof(low); n++) low[n] = (char)tolower((unsigned char)path[n]);
+        low[n] = '\0';
+        if (strcmp(low, "/admin") == 0 || strcmp(low, "/api/admin") == 0 || strstr(low, "/admin/")) return true;
+    }
+    if (lyn_strncasecmp(short_name(fn), "admin_", 6) == 0) return true;
+    size_t n = 0;
+    for (; fn[n] && n + 1 < sizeof(low); n++) low[n] = (char)tolower((unsigned char)fn[n]);
+    low[n] = '\0';
+    if (strstr(low, ".admin.") || strncmp(low, "admin.", 6) == 0) return true;
+    static const char *const WHO[] = {"Auth", "Permission", NULL};
+    for (int w = 0; WHO[w]; w++) {
+        const LynVal *args = lyn_obj_get(lyn_obj_get(anns, WHO[w]), "_args");
+        for (size_t i = 0; i < lyn_arr_len(args); i++) {
+            const char *a = lyn_as_str(lyn_arr_get(args, i), "");
+            for (; *a; a++) if (lyn_strncasecmp(a, "admin", 5) == 0) return true;
+        }
+    }
+    return false;
+}
+
+/* What it asks for: ability= of @Admin, else the roles of @Auth ("a|b") or the permission of @Permission */
+static LynVal *ability_of(const LynVal *a, const LynVal *anns) {
+    const char *own = lyn_obj_get_str(a, "ability", "");
+    if (*own) return lyn_str(own);
+    const LynVal *roles = lyn_obj_get(lyn_obj_get(anns, "Auth"), "_args"), *perm = lyn_obj_get(lyn_obj_get(anns, "Permission"), "_args");
+    if (lyn_arr_len(roles)) {
+        LynBuf b;
+        lynbuf_init(&b);
+        for (size_t i = 0; i < lyn_arr_len(roles); i++) lynbuf_appendf(&b, "%s%s", i ? "|" : "", lyn_as_str(lyn_arr_get(roles, i), ""));
+        LynVal *v = lyn_strn(b.data, b.len);
+        lynbuf_free(&b);
+        return v;
+    }
+    return lyn_arr_len(perm) ? lyn_clone(lyn_arr_get(perm, 0)) : lyn_null();
+}
+
+static LynVal *columns_of(const char *text) {
+    LynVal *out = lyn_arr();
+    for (const char *p = text; *p;) {
+        size_t n = strcspn(p, ",");
+        char *raw = lyn_strndup(p, n), *c = lyn_trim_alloc(raw);
+        if (*c) lyn_arr_push(out, lyn_str(c));
+        free(c); free(raw);
+        p += p[n] ? n + 1 : n;
+    }
     return out;
 }
 
-static LynVal *rbac_list_permissions(LynApp *app) {
-    LynVal *out = lyn_arr();
-    if (!app || !app->db) return out;
-    LynVal *rows = lyn_db_query(app->db, "SELECT name, group_name, description FROM lyn_permissions ORDER BY group_name, name", NULL);
-    for (size_t i = 0; i < lyn_arr_len(rows); i++) {
-        LynVal *r = lyn_arr_get(rows, i);
-        const char *key = lyn_obj_get_str(r, "name", "");
-        if (!*key || strcmp(key, "*") == 0) continue;
-        const char *cat = lyn_obj_get_str(r, "group_name", "General");
-        const char *desc = lyn_obj_get_str(r, "description", "");
-        char lbl[128]; humanize_into(key, lbl, sizeof(lbl));
-        LynVal *po = lyn_obj();
-        lyn_obj_set_str(po, "key", key);
-        lyn_obj_set_str(po, "label", *desc ? desc : lbl);
-        lyn_obj_set_str(po, "category", *cat ? cat : "General");
-        lyn_obj_set_str(po, "description", desc);
-        lyn_obj_set_bool(po, "isCustom", true);
-        LynVal *srcs = lyn_arr();
-        LynVal *so = lyn_obj();
-        lyn_obj_set_str(so, "kind", "component_attr");
-        lyn_obj_set_str(so, "tag", "RBAC");
-        lyn_arr_push(srcs, so);
-        lyn_obj_set(po, "sources", srcs);
-        lyn_arr_push(out, po);
+static void add_item(Items *items, LynApp *app, const char *kind, const char *fn, const LynVal *meta, int own, const char *discovery) {
+    const LynVal *anns = lyn_obj_get(meta, "annotations"), *given = own >= 0 ? lyn_arr_get(app->admin_own, (size_t)own) : lyn_obj_get(anns, "Admin");
+    if (lyn_obj_get_bool(given, "hidden", false)) return;
+    const char *method = strcmp(kind, "endpoint") == 0 ? lyn_obj_get_str(meta, "method", "GET") : NULL;
+    LynVal *ph = lyn_arr(), *a = given ? lyn_clone(given) : lyn_obj(), *params = lyn_arr();
+    char *path = method ? path_with_braces(lyn_obj_get_str(meta, "path", "/"), ph) : NULL;
+    const LynVal *takes = lyn_obj_get(own >= 0 ? given : meta, "params"), *fields = lyn_obj_get(given, "fields");
+    /* names of older apps */
+    if (!lyn_obj_has(a, "title") && lyn_obj_has(a, "label")) lyn_obj_set_str(a, "title", lyn_obj_get_str(a, "label", ""));
+    if (!lyn_obj_has(a, "type")) lyn_obj_set_str(a, "type", lyn_obj_get_str(a, "renderer", lyn_obj_get_str(a, "kind", "")));
+    if (given && own < 0 && !*lyn_obj_get_str(a, "type", "") && !method) lyn_obj_set_str(a, "type", "table"); /* as @Admin always did */
+    if (given && !*lyn_obj_get_str(a, "group", "")) lyn_obj_set_str(a, "group", "General");
+    if (given && !lyn_obj_has(a, "danger")) lyn_obj_set_bool(a, "danger", false);
+    infer(a, fn, method, path, lyn_arr_len(takes) || lyn_arr_len(ph) || (fields && fields->u.o.len));
+    const char *type = type_of(lyn_obj_get_str(a, "type", "action"));
+
+    for (size_t i = 0; i < lyn_arr_len(ph); i++) {
+        const char *name = lyn_as_str(lyn_arr_get(ph, i), "");
+        lyn_arr_push(params, param_of(name, NULL, "path", lyn_obj_get(fields, name), type, NULL));
     }
-    lyn_free(rows);
-    return out;
+    for (size_t i = 0; i < lyn_arr_len(takes); i++) {
+        const LynVal *t = lyn_arr_get(takes, i);
+        const char *name = lyn_obj_get_str(t, "name", "");
+        lyn_arr_push(params, param_of(name, lyn_obj_get_str(t, "type", "string"), "arg", lyn_obj_get(fields, name), type, t));
+    }
+    if (method || lyn_obj_get_bool(meta, "takesAll", false)) { /* C has no parameters to look at here: the fields say what it reads */
+        const char *src = !method ? "arg" : strcmp(method, "GET") == 0 || strcmp(method, "DELETE") == 0 ? "query" : "body";
+        for (size_t i = 0; fields && i < fields->u.o.len; i++) {
+            const char *name = fields->u.o.entries[i].key;
+            bool there = false;
+            for (size_t k = 0; k < lyn_arr_len(ph); k++) there = there || strcmp(lyn_as_str(lyn_arr_get(ph, k), ""), name) == 0;
+            if (!there) lyn_arr_push(params, param_of(name, NULL, src, fields->u.o.entries[i].val, type, NULL));
+        }
+    }
+    bool upload = false, must = false;
+    for (size_t i = 0; i < lyn_arr_len(params); i++) {
+        const LynVal *p = lyn_arr_get(params, i), *d = lyn_obj_get(p, "default");
+        upload = upload || strcmp(lyn_obj_get_str(p, "input", ""), "file") == 0;
+        must = must || (lyn_obj_get_bool(p, "required", false) && (d->type == LYN_NULL || (d->type == LYN_STR && !d->u.s.len)));
+    }
+
+    char id[900], title[160], src[4300] = "";
+    if (own >= 0) snprintf(id, sizeof(id), "registered:%s", lyn_obj_get_str(given, "id", ""));
+    else if (method) snprintf(id, sizeof(id), "endpoint:%s:%s", method, path);
+    else snprintf(id, sizeof(id), "%s:%s", kind, fn);
+    lyn_admin_label(short_name(own >= 0 ? lyn_obj_get_str(given, "id", "") : fn), title, sizeof(title));
+    if (own < 0) snprintf(src, sizeof(src), "%s:%d", lyn_paths_rel(app->paths, lyn_obj_get_str(meta, "file", "")), (int)lyn_obj_get_int(meta, "line", 1));
+    else snprintf(src, sizeof(src), "%s", app->paths->bootstrap[0] ? lyn_paths_rel(app->paths, app->paths->bootstrap) : "lyn::Admin::add()");
+    const char *own_title = lyn_obj_get_str(a, "title", ""), *label = lyn_obj_get_str(a, "submitLabel", "");
+    if (!*label) label = strcmp(type, "table") == 0 || strcmp(type, "log") == 0 ? "Load" : is_read(type) ? "Fetch" : strcmp(type, "form") == 0 ? "Submit"
+                       : strcmp(type, "action") == 0 ? "Run Action" : strcmp(type, "import") == 0 ? "Import CSV" : "Execute";
+
+    LynVal *it = lyn_obj(), *go = lyn_obj_get(a, "groupOrder");
+    lyn_obj_set_str(it, "id", id);
+    lyn_obj_set_str(it, "kind", own >= 0 ? "admin_rpc" : kind); /* the page runs both the same way */
+    lyn_obj_set_str(it, "group", lyn_obj_get_str(a, "group", "General"));
+    lyn_obj_set_str(it, "groupSlug", ""); /* known when all tabs are: name_tabs() */
+    lyn_obj_set(it, "groupOrder", go ? lyn_clone(go) : lyn_null());
+    lyn_obj_set_str(it, "type", type);
+    lyn_obj_set_str(it, "title", *own_title ? own_title : title);
+    lyn_obj_set_str(it, "description", lyn_obj_get_str(a, "description", lyn_obj_get_str(meta, "doc", "")));
+    lyn_obj_set_str(it, "icon", lyn_obj_get_str(a, "icon", ""));
+    lyn_obj_set_int(it, "order", lyn_obj_get_int(a, "order", 100));
+    lyn_obj_set(it, "ability", ability_of(a, anns));
+    lyn_obj_set_str(it, "method", method ? method : "POST");
+    lyn_obj_set(it, "path", path ? lyn_str(path) : lyn_null());
+    /* what the browser calls it (@Rpc gives another name) */
+    lyn_obj_set_str(it, "fn", strcmp(kind, "rpc") == 0 ? lyn_obj_get_str(meta, "wire", fn) : fn);
+    lyn_obj_set(it, "placeholders", ph);
+    lyn_obj_set_bool(it, "hasUpload", upload);
+    lyn_obj_set(it, "params", params);
+    lyn_obj_set(it, "columns", columns_of(lyn_obj_get_str(a, "columns", "")));
+    lyn_obj_set(it, "attributes", own >= 0 ? lyn_arr() : lyn_describe_annotations(anns));
+    lyn_obj_set_str(it, "source", src);
+    lyn_obj_set(it, "confirm", text_or_null(lyn_obj_get_str(a, "confirm", "")));
+    lyn_obj_set_bool(it, "danger", lyn_obj_get_bool(a, "danger", false));
+    lyn_obj_set_bool(it, "autoLoad", lyn_obj_has(a, "autoLoad") ? lyn_obj_get_bool(a, "autoLoad", false) : is_read(type) && !must);
+    lyn_obj_set_str(it, "submitLabel", label);
+    lyn_obj_set_str(it, "discovery", discovery);
+    lyn_free(a);
+    free(path);
+    items->v = (Item *)realloc(items->v, (items->n + 1) * sizeof(Item));
+    items->v[items->n++] = (Item){.item = it, .meta = meta, .own = own};
+}
+
+static int by_order(const void *x, const void *y) {
+    const LynVal *a = ((const Item *)x)->item, *b = ((const Item *)y)->item;
+    int64_t oa = lyn_obj_get_int(a, "order", 100), ob = lyn_obj_get_int(b, "order", 100);
+    if (oa != ob) return oa < ob ? -1 : 1;
+    int c = lyn_strcasecmp(lyn_obj_get_str(a, "title", ""), lyn_obj_get_str(b, "title", ""));
+    return c ? c : strcmp(lyn_obj_get_str(a, "id", ""), lyn_obj_get_str(b, "id", ""));
+}
+
+static Items discover(LynApp *app) {
+    Items items = {NULL, 0};
+    const LynVal *cfg = lyn_obj_get(app->config, "admin");
+    bool guess = lyn_obj_get_bool(cfg, "autoDiscover", true), all = lyn_obj_get_bool(cfg, "includeAll", false);
+    for (size_t i = 0; i < lyn_arr_len(app->endpoints); i++) {
+        const LynVal *e = lyn_arr_get(app->endpoints, i), *anns = lyn_obj_get(e, "annotations");
+        const char *fn = lyn_obj_get_str(e, "fn", "");
+        bool said = lyn_obj_has(anns, "Admin"), guessed = guess && by_convention(fn, lyn_obj_get_str(e, "path", ""), anns);
+        if (said || all || guessed) add_item(&items, app, "endpoint", fn, e, -1, said ? "attribute" : guessed ? "convention" : "all");
+    }
+    for (size_t i = 0; app->functions && i < app->functions->u.o.len; i++) {
+        const char *fn = app->functions->u.o.entries[i].key;
+        const LynVal *f = app->functions->u.o.entries[i].val, *anns = lyn_obj_get(f, "annotations");
+        if (lyn_obj_has(anns, "Endpoint")) continue;
+        bool said = lyn_obj_has(anns, "Admin"), browser = lyn_obj_get_bool(f, "browser", false);
+        bool guessed = browser && guess && by_convention(fn, NULL, anns); /* a function no browser calls is never guessed */
+        if (said || guessed || (browser && all)) add_item(&items, app, browser ? "rpc" : "admin_rpc", fn, f, -1, said ? "attribute" : guessed ? "convention" : "all");
+    }
+    for (size_t i = 0; i < lyn_arr_len(app->admin_own); i++) {
+        const char *id = lyn_obj_get_str(lyn_arr_get(app->admin_own, i), "id", "");
+        add_item(&items, app, "registered", id, NULL, (int)i, "registered");
+    }
+    if (items.n > 1) qsort(items.v, items.n, sizeof(Item), by_order);
+    return items;
+}
+
+/* May who is here use it? The function's own guards are asked again when it runs. */
+static bool may_use(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, const Item *it) {
+    const char *ability = lyn_obj_get_str(it->item, "ability", "");
+    if (!*ability) return true;
+    if (!w->account) return true; /* LYN_ADMIN_PASSWORD, the token, or this computer while developing: no account to ask about */
+    const LynVal *anns = lyn_obj_get(it->meta, "annotations"), *own = it->own >= 0 ? lyn_arr_get(app->admin_own, (size_t)it->own) : lyn_obj_get(anns, "Admin");
+    const char *role = lyn_obj_get_str(w->account, "role", ""), *said = lyn_obj_get_str(own, "ability", "");
+    if (*said && strcmp(said, role) != 0 && !account_can(app, w->account, said)) return false;
+    const LynVal *roles = lyn_obj_get(lyn_obj_get(anns, "Auth"), "_args"), *perm = lyn_obj_get(lyn_obj_get(anns, "Permission"), "_args");
+    bool ok = lyn_arr_len(roles) == 0;
+    for (size_t i = 0; i < lyn_arr_len(roles); i++) ok = ok || (*role && strcmp(lyn_as_str(lyn_arr_get(roles, i), ""), role) == 0);
+    if (ok && lyn_arr_len(perm)) ok = account_can(app, w->account, lyn_as_str(lyn_arr_get(perm, 0), ""));
+    (void)rc;
+    return ok;
 }
 
 /* =========================================================================
- * Admin Discovery
+ * GET api/schema
  * ========================================================================= */
 
-static const char *default_submit_label(const char *type) {
-    if (!type) return "Execute";
-    if (strcmp(type, "table") == 0 || strcmp(type, "log") == 0) return "Load";
-    if (strcmp(type, "stats") == 0 || strcmp(type, "chart") == 0 || strcmp(type, "detail") == 0) return "Fetch";
-    if (strcmp(type, "form") == 0) return "Submit";
-    if (strcmp(type, "action") == 0) return "Run Action";
-    if (strcmp(type, "import") == 0) return "Import CSV";
-    return "Execute";
+static int group_order(const void *x, const void *y) {
+    const LynVal *a = *(LynVal *const *)x, *b = *(LynVal *const *)y;
+    int64_t oa = lyn_obj_get_int(a, "order", 100), ob = lyn_obj_get_int(b, "order", 100);
+    if (oa != ob) return oa < ob ? -1 : 1;
+    return lyn_strcasecmp(lyn_obj_get_str(a, "name", ""), lyn_obj_get_str(b, "name", ""));
 }
 
-static bool default_auto_load(const char *type) {
-    if (!type) return false;
-    return strcmp(type, "table") == 0 || strcmp(type, "stats") == 0 ||
-           strcmp(type, "log") == 0 || strcmp(type, "detail") == 0 ||
-           strcmp(type, "chart") == 0;
-}
-
-static LynVal *extract_placeholders(const char *path) {
-    LynVal *arr = lyn_arr();
-    if (!path) return arr;
-    const char *p = path;
-    while ((p = strchr(p, '{')) != NULL) {
-        const char *end = strchr(p + 1, '}');
-        if (!end) break;
-        lyn_arr_push(arr, lyn_strn(p + 1, (size_t)(end - p - 1)));
-        p = end + 1;
+/* The addresses of the tabs. No two are the same, and none is one of the console's own: "R&D" and "R D", or two names without
+ * a Latin letter, would come to the same one. */
+static void name_tabs(LynVal *groups, LynVal *items) {
+    LynVal *taken = lyn_obj(), *slug_of = lyn_obj();
+    static const char *const OWN[] = {"overview", "rbac", "docs", NULL};
+    for (int i = 0; OWN[i]; i++) lyn_obj_set_bool(taken, OWN[i], true);
+    for (size_t i = 0; i < lyn_arr_len(groups); i++) {
+        LynVal *g = lyn_arr_get(groups, i);
+        char base[128], slug[160];
+        lyn_admin_slug(lyn_obj_get_str(g, "name", ""), base, sizeof(base));
+        snprintf(slug, sizeof(slug), "%s", base);
+        for (int n = 2; lyn_obj_has(taken, slug); n++) snprintf(slug, sizeof(slug), "%s-%d", base, n);
+        lyn_obj_set_bool(taken, slug, true);
+        lyn_obj_set_str(g, "slug", slug);
+        lyn_obj_set_str(slug_of, lyn_obj_get_str(g, "_key", ""), slug);
+        lyn_obj_del(g, "_key");
     }
-    return arr;
-}
-
-static LynVal *build_admin_params(const LynVal *raw_params, const char *method, const LynVal *placeholders) {
-    LynVal *out = lyn_arr();
-    for (size_t i = 0; raw_params && i < lyn_arr_len(raw_params); i++) {
-        LynVal *p = lyn_arr_get(raw_params, i);
-        const char *name = lyn_obj_get_str(p, "name", "");
-        const char *ct   = lyn_obj_get_str(p, "type", "string");
-        if (!*name) continue;
-        const char *input = "text";
-        if (strstr(ct, "int") || strstr(ct, "double") || strstr(ct, "float")) input = "number";
-        else if (strstr(ct, "bool")) input = "checkbox";
-        else if (strcmp(ct, "any") == 0) { input = "json"; ct = "array"; } /* a LynVal: the page reads JSON, or the rows of a CSV file */
-        const char *src = "arg";
-        if (method) {
-            bool in_ph = false;
-            for (size_t k = 0; k < lyn_arr_len(placeholders); k++)
-                if (strcmp(lyn_as_str(lyn_arr_get(placeholders, k), ""), name) == 0) in_ph = true;
-            if (in_ph) src = "path";
-            else if (strcmp(method, "GET") == 0 || strcmp(method, "DELETE") == 0) src = "query";
-            else src = "body";
-        }
-        char lbl[128]; humanize_into(name, lbl, sizeof(lbl));
-        LynVal *po = lyn_obj();
-        lyn_obj_set_str(po, "name", name);
-        lyn_obj_set_str(po, "label", lbl);
-        lyn_obj_set_str(po, "phpType", ct);
-        lyn_obj_set_str(po, "input", input);
-        lyn_obj_set_str(po, "source", src);
-        lyn_obj_set_bool(po, "required", !lyn_obj_get_bool(p, "optional", false));
-        lyn_obj_set_bool(po, "nullable", false);
-        lyn_obj_set(po, "default", lyn_null());
-        lyn_obj_set_str(po, "placeholder", "");
-        lyn_obj_set_str(po, "help", "");
-        lyn_obj_set(po, "options", lyn_arr());
-        lyn_obj_set(po, "min", lyn_null());
-        lyn_obj_set(po, "max", lyn_null());
-        lyn_obj_set(po, "step", lyn_null());
-        lyn_obj_set_int(po, "rows", 3);
-        lyn_arr_push(out, po);
-    }
-    return out;
-}
-
-static LynVal *build_admin_schema(LynApp *app, LynReqCtx *rc) {
-    char cver[80]; lyn_version_str(cver, sizeof(cver));
-    const char *app_name = (app && app->config) ? lyn_obj_get_str(app->config, "name", "") : "";
-    char title_buf[160];
-    if (*app_name) snprintf(title_buf, sizeof(title_buf), "%s — Lyn Admin Console", app_name);
-    else snprintf(title_buf, sizeof(title_buf), "Lyn Admin Console");
-
-    LynVal *items = lyn_arr();
-    LynVal *seen_fns = lyn_obj();
-    LynVal *by_type = lyn_obj();
-    int64_t ep_cnt = 0, rpc_cnt = 0, admin_rpc_cnt = 0;
-
-    /* 1. Explicit @Admin items */
-    for (size_t i = 0; app && app->admin_items && i < lyn_arr_len(app->admin_items); i++) {
-        LynVal *src = lyn_arr_get(app->admin_items, i);
-        const char *fn    = lyn_obj_get_str(src, "fn", lyn_obj_get_str(src, "name", ""));
-        const char *group = lyn_obj_get_str(src, "group", "General");
-        const char *type  = lyn_obj_get_str(src, "type", lyn_obj_get_str(src, "renderer", "table"));
-        const char *title = lyn_obj_get_str(src, "title", lyn_obj_get_str(src, "label", fn));
-        const char *desc  = lyn_obj_get_str(src, "description", "");
-        const char *kind  = lyn_obj_get_str(src, "kind", lyn_obj_has(src, "path") ? "endpoint" : "admin_rpc");
-        const char *meth  = lyn_obj_get_str(src, "method", "POST");
-        const char *epath = lyn_obj_has(src, "path") ? lyn_obj_get_str(src, "path", NULL) : NULL;
-        int64_t order     = lyn_obj_get_int(src, "order", 100);
-
-        lyn_obj_set_bool(seen_fns, fn, true);
-        char gslug[128], item_id[256];
-        slugify_into(group, gslug, sizeof(gslug));
-        if (strcmp(kind, "endpoint") == 0 && epath)
-            snprintf(item_id, sizeof(item_id), "endpoint:%s:%s", meth, epath);
-        else
-            snprintf(item_id, sizeof(item_id), "%s:%s", kind, fn);
-
-        LynVal *ph = extract_placeholders(epath);
-        LynVal *params = build_admin_params(lyn_obj_get(src, "params"), epath ? meth : NULL, ph);
-        bool has_req = false;
-        for (size_t k = 0; k < lyn_arr_len(params); k++)
-            if (lyn_obj_get_bool(lyn_arr_get(params, k), "required", false)) has_req = true;
-
-        LynVal *it = lyn_obj();
-        lyn_obj_set_str(it, "id", item_id);
-        lyn_obj_set_str(it, "kind", kind);
-        lyn_obj_set_str(it, "group", group);
-        lyn_obj_set_str(it, "groupSlug", gslug);
-        lyn_obj_set_int(it, "groupOrder", lyn_obj_get_int(src, "groupOrder", order));
-        lyn_obj_set_str(it, "type", type);
-        lyn_obj_set_str(it, "title", title);
-        lyn_obj_set_str(it, "label", title);
-        lyn_obj_set_str(it, "description", desc);
-        lyn_obj_set_str(it, "icon", lyn_obj_get_str(src, "icon", ""));
-        lyn_obj_set_int(it, "order", order);
-        const LynVal *perm = lyn_obj_get(lyn_obj_get(lyn_obj_get(src, "annotations"), "Permission"), "_args");
-        lyn_obj_set(it, "ability", lyn_arr_len(perm) ? lyn_clone(lyn_arr_get(perm, 0)) : lyn_null());
-        lyn_obj_set_str(it, "method", meth);
-        if (epath) lyn_obj_set_str(it, "path", epath);
-        else lyn_obj_set(it, "path", lyn_null());
-        lyn_obj_set_str(it, "fn", fn);
-        lyn_obj_set_str(it, "name", fn);
-        lyn_obj_set(it, "placeholders", ph);
-        lyn_obj_set_bool(it, "hasUpload", false);
-        lyn_obj_set(it, "params", params);
-        lyn_obj_set(it, "columns", lyn_arr());
-        lyn_obj_set(it, "attributes", lyn_arr());
-        lyn_obj_set_str(it, "source", lyn_obj_get_str(src, "file", ""));
-        if (lyn_obj_has(src, "confirm")) lyn_obj_set_str(it, "confirm", lyn_obj_get_str(src, "confirm", ""));
-        else lyn_obj_set(it, "confirm", lyn_null());
-        lyn_obj_set_bool(it, "danger", lyn_obj_get_bool(src, "danger", false));
-        lyn_obj_set_bool(it, "autoLoad", default_auto_load(type) && !has_req);
-        const char *sl = lyn_obj_get_str(src, "submitLabel", "");
-        lyn_obj_set_str(it, "submitLabel", *sl ? sl : default_submit_label(type));
-        lyn_obj_set_str(it, "discovery", "attribute");
-        lyn_arr_push(items, it);
-
-        if (strcmp(kind, "endpoint") == 0) ep_cnt++;
-        else if (strcmp(kind, "rpc") == 0) rpc_cnt++;
-        else admin_rpc_cnt++;
-        lyn_obj_set_int(by_type, type, lyn_obj_get_int(by_type, type, 0) + 1);
-    }
-
-    /* 2. Auto-discover convention endpoints under /api/admin/ not already annotated @Admin */
-    for (size_t i = 0; app && app->endpoints && i < lyn_arr_len(app->endpoints); i++) {
-        LynVal *ep = lyn_arr_get(app->endpoints, i);
-        const char *fn = lyn_obj_get_str(ep, "fn", "");
-        const char *epath = lyn_obj_get_str(ep, "path", "");
-        if (lyn_obj_has(seen_fns, fn)) continue;
-        if (strncmp(epath, "/api/admin/", 11) != 0 && strncmp(epath, "/admin/", 7) != 0) continue;
-        lyn_obj_set_bool(seen_fns, fn, true);
-        const char *meth = lyn_obj_get_str(ep, "method", "GET");
-        const char *type = strcmp(meth, "GET") == 0 ? "table" : "action";
-        char title[128], item_id[256];
-        humanize_into(fn, title, sizeof(title));
-        snprintf(item_id, sizeof(item_id), "endpoint:%s:%s", meth, epath);
-
-        LynVal *ph = extract_placeholders(epath);
-        LynVal *params = build_admin_params(lyn_obj_get(ep, "params"), meth, ph);
-        LynVal *it = lyn_obj();
-        lyn_obj_set_str(it, "id", item_id);
-        lyn_obj_set_str(it, "kind", "endpoint");
-        lyn_obj_set_str(it, "group", "Admin");
-        lyn_obj_set_str(it, "groupSlug", "admin");
-        lyn_obj_set_int(it, "groupOrder", 90);
-        lyn_obj_set_str(it, "type", type);
-        lyn_obj_set_str(it, "title", title);
-        lyn_obj_set_str(it, "label", title);
-        lyn_obj_set_str(it, "description", "");
-        lyn_obj_set_str(it, "icon", "");
-        lyn_obj_set_int(it, "order", 100);
-        lyn_obj_set(it, "ability", lyn_null());
-        lyn_obj_set_str(it, "method", meth);
-        lyn_obj_set_str(it, "path", epath);
-        lyn_obj_set_str(it, "fn", fn);
-        lyn_obj_set_str(it, "name", fn);
-        lyn_obj_set(it, "placeholders", ph);
-        lyn_obj_set_bool(it, "hasUpload", false);
-        lyn_obj_set(it, "params", params);
-        lyn_obj_set(it, "columns", lyn_arr());
-        lyn_obj_set(it, "attributes", lyn_arr());
-        lyn_obj_set_str(it, "source", lyn_obj_get_str(ep, "file", ""));
-        lyn_obj_set(it, "confirm", lyn_null());
-        lyn_obj_set_bool(it, "danger", strcmp(meth, "DELETE") == 0);
-        lyn_obj_set_bool(it, "autoLoad", strcmp(type, "table") == 0 && lyn_arr_len(params) == 0);
-        lyn_obj_set_str(it, "submitLabel", default_submit_label(type));
-        lyn_obj_set_str(it, "discovery", "convention");
-        lyn_arr_push(items, it);
-        ep_cnt++;
-        lyn_obj_set_int(by_type, type, lyn_obj_get_int(by_type, type, 0) + 1);
-    }
-    lyn_free(seen_fns);
-
-    /* 3. Aggregate groups */
-    LynVal *groups = lyn_arr();
     for (size_t i = 0; i < lyn_arr_len(items); i++) {
-        LynVal *it = lyn_arr_get(items, i);
-        const char *gname = lyn_obj_get_str(it, "group", "General");
-        const char *gslug = lyn_obj_get_str(it, "groupSlug", "general");
-        const char *type  = lyn_obj_get_str(it, "type", "table");
-        LynVal *found = NULL;
-        for (size_t k = 0; k < lyn_arr_len(groups); k++) {
-            LynVal *g = lyn_arr_get(groups, k);
-            if (strcmp(lyn_obj_get_str(g, "slug", ""), gslug) == 0) { found = g; break; }
+        char *key = lyn_admin_group_key(lyn_obj_get_str(lyn_arr_get(items, i), "group", ""));
+        lyn_obj_set_str(lyn_arr_get(items, i), "groupSlug", lyn_obj_get_str(slug_of, key, ""));
+        free(key);
+    }
+    lyn_free(taken);
+    lyn_free(slug_of);
+}
+
+static void api_schema(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
+    char title[200], table[97];
+    Items items = discover(app);
+    LynVal *list = lyn_arr(), *by_type = lyn_obj(), *tabs = lyn_obj(), *groups = lyn_arr();
+    int64_t kinds[3] = {0, 0, 0};
+    for (size_t i = 0; i < items.n; i++) {
+        const Item *x = &items.v[i];
+        if (!may_use(app, rc, w, x)) continue;
+        const char *type = lyn_obj_get_str(x->item, "type", ""), *kind = lyn_obj_get_str(x->item, "kind", "");
+        char *key = lyn_admin_group_key(lyn_obj_get_str(x->item, "group", "General"));
+        const LynVal *go = lyn_obj_get(x->item, "groupOrder");
+        kinds[strcmp(kind, "endpoint") == 0 ? 0 : strcmp(kind, "rpc") == 0 ? 1 : 2]++;
+        lyn_obj_set_int(by_type, type, lyn_obj_get_int(by_type, type, 0) + 1);
+        int64_t order = lyn_obj_get_int(x->item, "order", 100);
+        LynVal *g = lyn_obj_get(tabs, key);
+        if (!g) {
+            const LynVal *said = lyn_obj_get(app->admin_groups, key);
+            g = lyn_obj();
+            lyn_obj_set_str(g, "name", lyn_obj_get_str(said, "name", lyn_obj_get_str(x->item, "group", "General")));
+            lyn_obj_set_str(g, "slug", "");
+            lyn_obj_set_str(g, "_key", key);
+            lyn_obj_set_str(g, "icon", lyn_obj_get_str(said, "icon", ""));
+            if (said) lyn_obj_set_int(g, "order", lyn_obj_get_int(said, "order", 100));
+            lyn_obj_set_str(g, "description", lyn_obj_get_str(said, "description", ""));
+            lyn_obj_set_int(g, "count", 0);
+            lyn_obj_set(g, "types", lyn_obj());
+            lyn_obj_set(tabs, key, g);
         }
-        if (!found) {
-            found = lyn_obj();
-            lyn_obj_set_str(found, "name", gname);
-            lyn_obj_set_str(found, "slug", gslug);
-            lyn_obj_set_str(found, "icon", "");
-            lyn_obj_set_int(found, "order", lyn_obj_get_int(it, "groupOrder", 100));
-            lyn_obj_set_str(found, "description", "");
-            lyn_obj_set_int(found, "count", 0);
-            lyn_obj_set(found, "types", lyn_obj());
-            lyn_arr_push(groups, found);
-        }
-        lyn_obj_set_int(found, "count", lyn_obj_get_int(found, "count", 0) + 1);
-        LynVal *gt = lyn_obj_get(found, "types");
-        lyn_obj_set_int(gt, type, lyn_obj_get_int(gt, type, 0) + 1);
+        free(key);
+        if (go->type == LYN_INT) { const LynVal *was = lyn_obj_get(g, "_go"); if (!was || was->u.i > go->u.i) lyn_obj_set_int(g, "_go", go->u.i); }
+        if (!lyn_obj_has(g, "_io") || lyn_obj_get_int(g, "_io", 0) > order) lyn_obj_set_int(g, "_io", order);
+        lyn_obj_set_int(g, "count", lyn_obj_get_int(g, "count", 0) + 1);
+        LynVal *t = lyn_obj_get(g, "types");
+        lyn_obj_set_int(t, type, lyn_obj_get_int(t, type, 0) + 1);
+        lyn_arr_push(list, lyn_clone(x->item));
     }
-
-    /* 4. RBAC summary counts */
-    int64_t perm_cnt = 0, role_cnt = 0, grp_cnt = 0;
-    if (app && app->db) {
-        LynVal *r1 = lyn_db_query_one(app->db, "SELECT COUNT(*) AS n FROM lyn_permissions WHERE name != '*'", NULL);
-        LynVal *r2 = lyn_db_query_one(app->db, "SELECT COUNT(*) AS n FROM lyn_roles", NULL);
-        LynVal *r3 = lyn_db_query_one(app->db, "SELECT COUNT(*) AS n FROM lyn_rbac_groups", NULL);
-        if (r1) perm_cnt = lyn_obj_get_int(r1, "n", 0);
-        if (r2) role_cnt = lyn_obj_get_int(r2, "n", 0);
-        if (r3) grp_cnt  = lyn_obj_get_int(r3, "n", 0);
-        lyn_free(r1); lyn_free(r2); lyn_free(r3);
+    items_free(&items);
+    for (size_t i = 0; i < tabs->u.o.len; i++) { /* admin_group() first, then the lowest groupOrder, then the lowest order */
+        LynVal *g = lyn_clone(tabs->u.o.entries[i].val);
+        if (!lyn_obj_has(g, "order")) lyn_obj_set_int(g, "order", lyn_obj_get_int(g, "_go", lyn_obj_get_int(g, "_io", 100)));
+        lyn_obj_del(g, "_go");
+        lyn_obj_del(g, "_io");
+        lyn_arr_push(groups, g);
     }
-    LynVal *rbac_sum = lyn_obj();
-    lyn_obj_set_int(rbac_sum, "permissions", perm_cnt);
-    lyn_obj_set_int(rbac_sum, "roles", role_cnt);
-    lyn_obj_set_int(rbac_sum, "groups", grp_cnt);
+    lyn_free(tabs);
+    if (lyn_arr_len(groups) > 1) qsort(groups->u.a.items, groups->u.a.len, sizeof(LynVal *), group_order);
+    name_tabs(groups, list);
+    console_title(app, title, sizeof(title));
 
-    LynVal *counts = lyn_obj();
-    lyn_obj_set_int(counts, "total", (int64_t)lyn_arr_len(items));
-    lyn_obj_set_int(counts, "groups", (int64_t)lyn_arr_len(groups));
-    lyn_obj_set_int(counts, "endpoints", ep_cnt);
-    lyn_obj_set_int(counts, "rpcs", rpc_cnt);
-    lyn_obj_set_int(counts, "adminRpcs", admin_rpc_cnt);
-    lyn_obj_set(counts, "byType", by_type);
-
-    LynVal *active_u = rc->user;
-    LynVal *env_u = NULL;
-    if (!active_u && is_env_admin(app, rc)) {
-        active_u = env_u = lyn_obj();
-        lyn_obj_set_str(env_u, "id", "env-admin");
-        lyn_obj_set_str(env_u, "name", lyn_env_get(&app->env, "LYN_ADMIN_EMAIL", lyn_env_get(&app->env, "LYN_ADMIN_USER", "admin")));
-    }
-    LynVal *user_sum = lyn_null();
-    if (active_u && active_u->type == LYN_OBJ) {
-        user_sum = lyn_obj();
-        if (lyn_obj_has(active_u, "id")) lyn_obj_set(user_sum, "id", lyn_clone(lyn_obj_get(active_u, "id")));
-        lyn_obj_set_str(user_sum, "name", lyn_obj_get_str(active_u, "name", lyn_obj_get_str(active_u, "full_name", lyn_obj_get_str(active_u, "email", "Admin"))));
-        lyn_obj_set_str(user_sum, "email", lyn_obj_get_str(active_u, "email", ""));
-        lyn_obj_set_str(user_sum, "role", lyn_obj_get_str(active_u, "role", "admin"));
-    }
-    lyn_free(env_u);
-
-    bool dev_ok = lyn_http_dev_allowed(app, rc->req, NULL);
-    LynVal *out = lyn_obj();
-    lyn_obj_set_bool(out, "ok", true);
-    lyn_obj_set_str(out, "title", title_buf);
+    LynVal *out = ok_obj(), *counts = lyn_obj();
+    lyn_obj_set_str(out, "title", title);
     lyn_obj_set_str(out, "prefix", "/_lyn/admin");
-    lyn_obj_set_str(out, "framework", "lyn-c");
-    lyn_obj_set_str(out, "cVersion", cver);
+    lyn_obj_set(out, "framework", lyn_port_framework(app->paths->ext));
+    lyn_obj_set(out, "features", lyn_port_admin_features());
+    lyn_obj_set(out, "text", lyn_port_admin_text());
     lyn_obj_set_str(out, "rpcPath", "/_lyn/rpc");
-    if (dev_ok) lyn_obj_set_str(out, "studioUrl", "/_lyn/studio");
-    else lyn_obj_set(out, "studioUrl", lyn_null());
-    lyn_obj_set_str(out, "mode", dev_ok ? "dev-loopback" : "guarded");
-    lyn_obj_set_bool(out, "loggedIn", user_sum->type != LYN_NULL);
-    char accounts[97];
-    lyn_obj_set_bool(out, "loginAvailable", lyn_app_accounts_table(app, accounts) ||
-                                            *lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD", "") != '\0');
-    lyn_obj_set(out, "user", user_sum);
-    lyn_obj_set(out, "rbacSummary", rbac_sum);
+    lyn_obj_set(out, "studioUrl", w->dev ? lyn_str("/_lyn/studio") : lyn_null());
+    lyn_obj_set_str(out, "mode", w->guarded ? "guarded" : "dev-loopback");
+    lyn_obj_set_bool(out, "loggedIn", w->user != NULL);
+    lyn_obj_set_bool(out, "loginAvailable", env_credentials(app) || lyn_app_accounts_table(app, table));
+    lyn_obj_set(out, "user", w->user ? lyn_clone(w->user) : lyn_null());
+    lyn_obj_set(out, "rbacSummary", lyn_admin_rbac_summary(app));
+    lyn_obj_set_int(counts, "total", (int64_t)lyn_arr_len(list));
+    lyn_obj_set_int(counts, "groups", (int64_t)lyn_arr_len(groups));
+    lyn_obj_set_int(counts, "endpoints", kinds[0]);
+    lyn_obj_set_int(counts, "rpcs", kinds[1]);
+    lyn_obj_set_int(counts, "adminRpcs", kinds[2]);
+    lyn_obj_set(counts, "byType", by_type);
     lyn_obj_set(out, "counts", counts);
     lyn_obj_set(out, "groups", groups);
-    lyn_obj_set(out, "items", items);
-    /* Backward-compatible field */
-    lyn_obj_set(out, "views", app && app->admin_items ? lyn_clone(app->admin_items) : lyn_arr());
-    return out;
+    lyn_obj_set(out, "items", list);
+    lyn_admin_reply(resp, 200, out);
 }
 
 /* =========================================================================
- * HTML Renderers
+ * POST api/invoke
  * ========================================================================= */
 
-static char *render_admin_html(LynApp *app) {
-    const LynRuntimeFile *f = lyn_runtime_file("admin/index.html");
-    const char *app_name = (app && app->config) ? lyn_obj_get_str(app->config, "name", "") : "";
-    char title_buf[160];
-    if (*app_name) snprintf(title_buf, sizeof(title_buf), "%s — Lyn Admin Console", app_name);
-    else snprintf(title_buf, sizeof(title_buf), "Lyn Admin Console");
-    char *title_esc = lyn_html_escape(title_buf);
-
-    if (!f) {
-        LynBuf fb; lynbuf_init(&fb);
-        lynbuf_appendf(&fb, "<!doctype html><html><head><title>%s</title></head><body><h1>%s</h1></body></html>", title_esc, title_esc);
-        free(title_esc);
-        return lynbuf_steal(&fb);
-    }
-
-    char *raw = lyn_strndup((const char *)f->data, f->len);
-    char *s1 = str_replace_all(raw, "__BASE_JSON__", "\"/_lyn/admin\""); free(raw);
-    char *s2 = str_replace_all(s1, "__ADMIN_TITLE__", title_esc); free(s1);
-    char *s3 = str_replace_all(s2, "__ADMIN_PREFIX__", "/_lyn/admin"); free(s2);
-    free(title_esc);
-    return s3;
+static void field_error(LynVal *errors, const char *name, const char *msg) {
+    LynVal *l = lyn_arr();
+    lyn_arr_push(l, lyn_str(msg));
+    lyn_obj_set(errors, name, l);
 }
 
-static char *render_admin_login_html(LynApp *app, LynReqCtx *rc) {
-    const LynRuntimeFile *f = lyn_runtime_file("admin/login.html");
-    const char *app_name = (app && app->config) ? lyn_obj_get_str(app->config, "name", "") : "";
-    char title_buf[160];
-    if (*app_name) snprintf(title_buf, sizeof(title_buf), "%s — Lyn Admin Console", app_name);
-    else snprintf(title_buf, sizeof(title_buf), "Lyn Admin Console");
-    char *title_esc = lyn_html_escape(title_buf);
-
-    bool dev_ok = lyn_http_dev_allowed(app, rc->req, NULL);
-    const char *studio_link = dev_ok
-        ? "<a class=\"pill\" href=\"/_lyn/studio\"><span>Studio</span>"
-          "<svg class=\"ico\" width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6\"/><polyline points=\"15 3 21 3 21 9\"/><line x1=\"10\" y1=\"14\" x2=\"21\" y2=\"3\"/></svg></a>"
-        : "";
-
-    LynBuf picker; lynbuf_init(&picker);
-    if (dev_ok && app && app->db && lyn_http_quick_sign_in(app, rc->req)) {
-        LynVal *users = list_db_users(app);
-        LynBuf rows; lynbuf_init(&rows);
-        int n_admins = 0;
-        for (size_t i = 0; i < lyn_arr_len(users); i++) {
-            LynVal *u = lyn_arr_get(users, i);
-            const char *role = lyn_obj_get_str(u, "role", "");
-            if (!is_admin_user(app, u)) continue;
-            n_admins++;
-            char *aid = lyn_html_escape(lyn_obj_get_str(u, "id", ""));
-            char *aname = lyn_html_escape(lyn_obj_get_str(u, "name", ""));
-            char *amail = lyn_html_escape(lyn_obj_get_str(u, "email", ""));
-            char *arole = lyn_html_escape(role);
-            lynbuf_appendf(&rows,
-                "<button type=\"button\" class=\"dev-acc\" data-dev-id=\"%s\">"
-                "<span class=\"dev-acc-info\"><strong>%s</strong>%s%s%s</span>"
-                "<span class=\"dev-acc-right\"><span class=\"badge-admin\">%s</span><span class=\"dev-go\">Sign In</span></span>"
-                "</button>",
-                aid, aname, *amail ? "<span class=\"dev-acc-mail\">" : "", amail, *amail ? "</span>" : "", arole);
-            free(aid); free(aname); free(amail); free(arole);
-        }
-        lyn_free(users);
-        if (n_admins > 0) {
-            lynbuf_puts(&picker,
-                "<div class=\"dev-box\"><div class=\"dev-head\">"
-                "<svg class=\"ico\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z\"/></svg>"
-                "<span>Localhost Dev — Quick Admin Sign-In</span></div><div class=\"dev-list\">");
-            lynbuf_append(&picker, rows.data, rows.len);
-            lynbuf_puts(&picker, "</div></div>");
-        }
-        lynbuf_free(&rows);
+/* The value a function gets for one field: what came, the default, or an error */
+static LynVal *value_of(const LynVal *p, const LynVal *v, LynVal *errors) {
+    const char *name = lyn_obj_get_str(p, "name", ""), *t = lyn_obj_get_str(p, "valueType", "string");
+    const LynVal *d = lyn_obj_get(p, "default");
+    char msg[200];
+    if (!v || v->type == LYN_NULL || (v->type == LYN_STR && !v->u.s.len && (strcmp(t, "string") != 0 || lyn_obj_get_bool(p, "required", false)))) {
+        if (d && d->type != LYN_NULL) return lyn_clone(d);
+        if (lyn_obj_get_bool(p, "nullable", false)) return lyn_null();
+        if (!lyn_obj_get_bool(p, "required", false)) return zero_of(t);
+        snprintf(msg, sizeof(msg), "%s is required.", lyn_obj_get_str(p, "label", name));
+        field_error(errors, name, msg);
+        return lyn_null();
     }
-
-    if (!f) {
-        free(title_esc); lynbuf_free(&picker);
-        return lyn_strdup("<!doctype html><html><body><h1>Admin Sign In</h1></body></html>");
-    }
-    char *raw = lyn_strndup((const char *)f->data, f->len);
-    char *s1 = str_replace_all(raw, "__BASE_JSON__", "\"/_lyn/admin\""); free(raw);
-    char *s2 = str_replace_all(s1, "__ADMIN_TITLE__", title_esc); free(s1);
-    char *s3 = str_replace_all(s2, "__ADMIN_PREFIX__", "/_lyn/admin"); free(s2);
-    char *s4 = str_replace_all(s3, "__STUDIO_LINK__", studio_link); free(s3);
-    char *s5 = str_replace_all(s4, "__DEV_PICKER__", picker.data ? picker.data : ""); free(s4);
-    free(title_esc); lynbuf_free(&picker);
-    return s5;
+    bool ok = strcmp(t, "int") == 0 ? v->type == LYN_INT : strcmp(t, "float") == 0 ? v->type == LYN_INT || v->type == LYN_DOUBLE
+            : strcmp(t, "bool") == 0 ? v->type == LYN_BOOL : strcmp(t, "string") == 0 ? v->type == LYN_STR : true;
+    if (ok) return lyn_clone(v);
+    snprintf(msg, sizeof(msg), "%s has to be %s.", lyn_obj_get_str(p, "label", name),
+             strcmp(t, "int") == 0 ? "a whole number" : strcmp(t, "float") == 0 ? "a number" : strcmp(t, "bool") == 0 ? "true or false" : "text");
+    field_error(errors, name, msg);
+    return lyn_null();
 }
 
-static char *render_admin_forbidden_html(LynApp *app, const char *reason) {
-    const LynRuntimeFile *f = lyn_runtime_file("admin/forbidden.html");
-    const char *app_name = (app && app->config) ? lyn_obj_get_str(app->config, "name", "") : "";
-    char title_buf[160];
-    if (*app_name) snprintf(title_buf, sizeof(title_buf), "%s — Lyn Admin Console", app_name);
-    else snprintf(title_buf, sizeof(title_buf), "Lyn Admin Console");
-    char *title_esc = lyn_html_escape(title_buf);
-    char *reason_esc = lyn_html_escape(reason ? reason : "Access denied");
-    if (!f) {
-        free(title_esc); free(reason_esc);
-        return lyn_strdup("<!doctype html><html><body><h1>403 Forbidden</h1></body></html>");
+/* Runs an endpoint as if its address had been asked for with these values */
+static LynVal *run_endpoint(LynReqCtx *rc, const LynVal *item, const LynVal *meta, const LynVal *args, int *status, char *err, size_t cap) {
+    /* In a request of its own: others hold on to texts of the real one (its path, for the profiler) */
+    LynVal *real = rc->req, *req = lyn_clone(real), *query = lyn_obj(), *body = lyn_obj(), *in_path = lyn_obj();
+    const LynVal *params = lyn_obj_get(item, "params");
+    for (size_t i = 0; i < args->u.o.len; i++) {
+        const char *k = args->u.o.entries[i].key, *src = "";
+        const LynVal *v = args->u.o.entries[i].val;
+        for (size_t j = 0; j < lyn_arr_len(params); j++)
+            if (strcmp(lyn_obj_get_str(lyn_arr_get(params, j), "name", ""), k) == 0) src = lyn_obj_get_str(lyn_arr_get(params, j), "source", "");
+        if (strcmp(src, "body") == 0) { lyn_obj_set(body, k, lyn_clone(v)); continue; }
+        char *text = v->type == LYN_NULL ? lyn_strdup("") : lyn_to_cstr_alloc(v); /* an address holds text */
+        lyn_obj_set_str(strcmp(src, "path") == 0 ? in_path : query, k, text);
+        free(text);
     }
-    char *raw = lyn_strndup((const char *)f->data, f->len);
-    char *s1 = str_replace_all(raw, "__BASE_JSON__", "\"/_lyn/admin\""); free(raw);
-    char *s2 = str_replace_all(s1, "__ADMIN_TITLE__", title_esc); free(s1);
-    char *s3 = str_replace_all(s2, "__REASON__", reason_esc); free(s2);
-    free(title_esc); free(reason_esc);
-    return s3;
+    lyn_obj_set(req, "query", query);
+    lyn_obj_set(req, "body", body);
+    lyn_obj_set(req, "params", in_path);
+    lyn_obj_set_str(req, "method", lyn_obj_get_str(item, "method", "GET"));
+    lyn_obj_set_str(req, "path", lyn_obj_get_str(item, "path", "/"));
+    rc->req = req;
+    LynVal *res = lyn_eval_endpoint(rc, meta, status, err, cap), *own = res ? lyn_clone(res) : NULL;
+    lyn_free(res);
+    if (own) { /* a file, another status or a redirect */
+        *status = rc->page.status ? rc->page.status : 200;
+        if (rc->page.is_raw) {
+            lyn_free(own);
+            own = rc->page.raw_body ? lyn_json_parse(rc->page.raw_body, NULL, 0) : NULL;
+            if (!own) own = lyn_strn(rc->page.raw_body ? rc->page.raw_body : "", rc->page.raw_body_len);
+        } else if (rc->page.redirect_url) { lyn_free(own); own = lyn_obj(); lyn_obj_set_str(own, "redirect", rc->page.redirect_url); }
+        lyn_db_drop_secrets(own);
+    }
+    /* (what the endpoint said about its page isn't about ours) */
+    lyn_page_free(&rc->page);
+    lyn_page_init(&rc->page);
+    rc->req = real;
+    lyn_free(req);
+    return own;
+}
+
+static void api_invoke(LynApp *app, LynReqCtx *rc, const LynAdminWho *w, LynHttpResponse *resp) {
+    if (!lyn_admin_method(rc, resp, "POST")) return;
+    const LynVal *body = lyn_body(rc->req), *given = lyn_obj_get(body, "args");
+    char wrong[160] = "", *id = lyn_body_text(body, "id", wrong, sizeof(wrong));
+    if (!*wrong && given && given->type != LYN_NULL && given->type != LYN_OBJ && !(given->type == LYN_ARR && !lyn_arr_len(given))) snprintf(wrong, sizeof(wrong), "\"args\" has to be an object, a value for each name");
+    if (*wrong || !*id) { free(id); lyn_admin_fail(resp, *wrong ? 422 : 400, *wrong ? wrong : "Specify an admin item id"); return; }
+    Items items = discover(app);
+    const Item *it = NULL;
+    for (size_t i = 0; i < items.n && !it; i++) if (strcmp(lyn_obj_get_str(items.v[i].item, "id", ""), id) == 0) it = &items.v[i];
+    if (!it) {
+        char msg[300];
+        snprintf(msg, sizeof(msg), "Unknown admin action '%.200s'", id);
+        lyn_admin_fail(resp, 404, msg);
+        goto out;
+    }
+    if (!may_use(app, rc, w, it)) { lyn_admin_fail(resp, 403, "Forbidden"); goto out; }
+
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    const LynVal *sent = lyn_obj_get(body, "args"), *params = lyn_obj_get(it->item, "params"), *anns = lyn_obj_get(it->meta, "annotations");
+    LynVal *args = lyn_obj(), *errors = lyn_obj(), *res = NULL;
+    int status = 200;
+    char err[512] = "";
+    bool endpoint = strcmp(lyn_obj_get_str(it->item, "kind", ""), "endpoint") == 0;
+    /* the guards of the function itself: who is here is an administrator of the console, not of everything in the app */
+    if (!endpoint && anns && (status = lyn_guard(rc, anns, lyn_obj_get_str(it->item, "fn", ""), err, sizeof(err)))) goto done;
+    status = 200;
+    for (size_t i = 0; i < lyn_arr_len(params); i++) {
+        const LynVal *p = lyn_arr_get(params, i);
+        const char *name = lyn_obj_get_str(p, "name", "");
+        const LynVal *takes = lyn_obj_get(it->meta, "params"), *v = lyn_obj_get(sent, name), *d = lyn_obj_get(p, "default");
+        bool empty = !v || v->type == LYN_NULL || (v->type == LYN_STR && !v->u.s.len), own = false;
+        for (size_t k = 0; empty && !lyn_obj_get_bool(p, "required", false) && d->type == LYN_NULL && k < lyn_arr_len(takes); k++)
+            own = own || (strcmp(lyn_obj_get_str(lyn_arr_get(takes, k), "name", ""), name) == 0 && lyn_obj_get_bool(lyn_arr_get(takes, k), "optional", false));
+        if (!own) lyn_obj_set(args, name, value_of(p, v, errors)); /* else the function says itself what it is */
+    }
+    if (errors->u.o.len) {
+        status = 422;
+        snprintf(err, sizeof(err), "%s", lyn_as_str(lyn_arr_get(errors->u.o.entries[0].val, 0), "The values are not valid"));
+        goto done;
+    }
+    if (endpoint) res = run_endpoint(rc, it->item, it->meta, args, &status, err, sizeof(err));
+    else if (it->own >= 0) {
+        LynReqCtx *prev = lyn_cur_rc();
+        rc->err_status = 0;
+        rc->err_msg[0] = rc->err_what[0] = '\0';
+        lyn_set_cur_rc(rc);
+        const LynAdminCall *call = &app->admin_runs[it->own];
+        LynVal *r = call->run_with ? call->run_with(call->with, args) : call->run(args);
+        lyn_set_cur_rc(prev);
+        if (rc->err_status) { status = rc->err_status; snprintf(err, sizeof(err), "%s", rc->err_msg); }
+        else { res = r ? lyn_clone(r) : lyn_null(); lyn_db_drop_secrets(res); }
+        lyn_free(r);
+    } else {
+        if (lyn_obj_get_bool(it->meta, "takesAll", false) && sent && sent->type == LYN_OBJ) /* fields or not, it gets them all */
+            for (size_t i = 0; i < sent->u.o.len; i++) if (!lyn_obj_has(args, sent->u.o.entries[i].key)) lyn_obj_set(args, sent->u.o.entries[i].key, lyn_clone(sent->u.o.entries[i].val));
+        res = lyn_call_function(rc, lyn_obj_get_str(it->meta, "name", ""), args, LYN_CALL_ADMIN, &status, err, sizeof(err));
+        if (res) status = 200;
+    }
+    if (!res && rc->err_fields && status == 422) { lyn_free(errors); errors = lyn_clone(rc->err_fields); }
+
+done:;
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double ms = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+    LynVal *out = lyn_obj();
+    if (!res && status < 400) status = 500;
+    lyn_obj_set_bool(out, "ok", res && status < 400);
+    lyn_obj_set_int(out, "status", status);
+    if (res && status >= 400) { /* Page_status(422) and an answer: {"error": ...}, or lyn_validate's errors by field */
+        const LynVal *by = lyn_obj_get(res, "errors");
+        bool fields = res->type == LYN_OBJ && res->u.o.len > 0;
+        for (size_t i = 0; fields && i < res->u.o.len; i++) fields = res->u.o.entries[i].val->type == LYN_ARR;
+        if (!by && fields) by = res;
+        if (!*err) snprintf(err, sizeof(err), "%s", lyn_obj_get_str(res, "error", lyn_as_str(res, "")));
+        if (by && by->type == LYN_OBJ) {
+            lyn_free(errors);
+            errors = lyn_clone(by);
+            if (!*err && errors->u.o.len) snprintf(err, sizeof(err), "%s", lyn_as_str(lyn_arr_get(errors->u.o.entries[0].val, 0), ""));
+        }
+        if (!*err) snprintf(err, sizeof(err), "The endpoint answered %d", status);
+        lyn_free(res);
+        res = NULL;
+    }
+    if (!res && status == 500 && !lyn_env_is_prod(&app->env)) { /* the exception itself, for the developer */
+        const char *said = strstr(rc->err_what, ": ");
+        if (said && said[2]) snprintf(err, sizeof(err), "%s", said + 2);
+    }
+    if (res) lyn_obj_set(out, "result", res);
+    else {
+        char *m = lyn_mask_message(&app->env, *err ? err : "The function failed");
+        lyn_obj_set_str(out, "error", m);
+        free(m);
+        if (errors->u.o.len) lyn_obj_set(out, "errors", lyn_clone(errors));
+    }
+    lyn_obj_set_double(out, "durationMs", (double)(int64_t)(ms * 100 + 0.5) / 100);
+    if (status == 429) {
+        char wait[16];
+        snprintf(wait, sizeof(wait), "%d", rc->retry_after > 0 ? rc->retry_after : 1);
+        lyn_obj_set_str(resp->headers, "Retry-After", wait);
+    }
+    lyn_free(args);
+    lyn_free(errors);
+    lyn_admin_reply(resp, status >= 400 ? status : 200, out);
+out:
+    free(id);
+    items_free(&items);
 }
 
 /* =========================================================================
- * Main Admin Router (/_lyn/admin)
+ * /_lyn/admin
  * ========================================================================= */
+
+static const char *const NO_BACKEND = "In production the Admin Console opens for the app's administrators (a users table, or \"auth\" in lyn.json) "
+                                      "or with LYN_ADMIN_PASSWORD_HASH, and this app has neither.";
+
+static void route(LynApp *app, LynReqCtx *rc, LynAdminWho *w, LynHttpResponse *resp) {
+    const char *path = lyn_obj_get_str(rc->req, "path", ""), *method = lyn_obj_get_str(rc->req, "method", "GET");
+    bool prod = lyn_env_is_prod(&app->env), token = good_token(app, rc);
+    char table[97];
+    path += strlen("/_lyn/admin");
+    if (strcmp(path, "/") == 0) path = "";
+    w->guarded = token || prod || env_credentials(app);
+
+    /* 1. Host, against DNS rebinding; 2. while developing this computer only, not through a proxy or from another site */
+    if (!host_ok(app, rc, token, resp)) return;
+    const char *why = "";
+    char no[480];
+    w->dev = !prod && lyn_http_is_this_computer_as(app, "LYN_ADMIN_HOSTS", rc->req, &why);
+    if (!w->guarded) {
+        if (!w->dev) {
+            snprintf(no, sizeof(no), "Lyn Admin is restricted to localhost while developing, until LYN_ADMIN_PASSWORD is set: %s", why);
+            lyn_admin_fail(resp, 403, no);
+            return;
+        }
+        if (lyn_http_is_cross_site(rc->req)) {
+            lyn_admin_fail(resp, 403, "Lyn dev tools do not answer requests from other sites. Open the URL directly.");
+            return;
+        }
+    }
+    w->quick = !w->guarded && lyn_http_quick_sign_in(app, rc->req);
+
+    /* 3. and 4. signing in needs no session */
+    if (strcmp(path, "/login") == 0) {
+        if (lyn_admin_method(rc, resp, "GET, HEAD")) serve_page(app, rc, w, resp, 200, "admin-login.html", NULL);
+        return;
+    }
+    bool in = strcmp(path, "/api/login") == 0, off = strcmp(path, "/api/logout") == 0, quick = strcmp(path, "/api/dev-login") == 0;
+    if (in || off || quick) {
+        if (!admin_call(rc, resp)) return;
+        if (in) api_login(app, rc, resp);
+        else if (off) api_logout(rc, resp);
+        else api_dev_login(app, rc, w, resp);
+        return;
+    }
+
+    /* 5. who */
+    int there = env_credentials(app) ? LYN_ACCOUNTS_THERE : lyn_app_accounts(app, table);
+    bool api = strncmp(path, "/api/", 5) == 0, backend = there == LYN_ACCOUNTS_THERE;
+    LynVal *account = app_account(app, rc);
+    w->user = env_session(app, rc);
+    if (!w->user && account && is_administrator(app, account)) { w->user = account; w->account = account; account = NULL; }
+    if (!w->user && token) {
+        w->user = lyn_obj();
+        lyn_obj_set_str(w->user, "id", "token");
+        lyn_obj_set_str(w->user, "name", "LYN_ADMIN_TOKEN");
+        lyn_obj_set(w->user, "email", lyn_null());
+        lyn_obj_set_str(w->user, "role", "admin");
+    }
+    bool member = account != NULL;
+    lyn_free(account);
+    if (!w->user && there == LYN_ACCOUNTS_UNKNOWN) { /* only LYN_ADMIN_TOKEN needs none of them */
+        if (api) lyn_admin_fail(resp, 503, UNREADABLE);
+        else serve_page(app, rc, w, resp, 403, "admin-forbidden.html", UNREADABLE);
+        return;
+    }
+    if (!w->user && (backend || prod)) {
+        if (api) lyn_admin_fail(resp, member || !backend ? 403 : 401, member || !backend ? "Forbidden" : "Unauthenticated");
+        else if (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0) lyn_admin_method(rc, resp, "GET, HEAD");
+        else if (!backend) serve_page(app, rc, w, resp, 403, "admin-forbidden.html", NO_BACKEND);
+        else if (member) serve_page(app, rc, w, resp, 403, "admin-forbidden.html", "The account you are signed in with is no administrator's.");
+        else serve_page(app, rc, w, resp, 200, "admin-login.html", NULL);
+        return;
+    }
+    w->unlimited = !w->account || admin_role(lyn_obj_get_str(w->account, "role", "")) || account_can(app, w->account, "*");
+
+    /* 6. the console */
+    if (!*path) {
+        if (lyn_admin_method(rc, resp, "GET, HEAD")) serve_page(app, rc, w, resp, 200, "admin.html", NULL);
+        return;
+    }
+    if (!api) { lyn_http_resp_set_body(resp, 404, "text/plain; charset=utf-8", "Not Found", 9); return; }
+    if (!admin_call(rc, resp)) return;
+    const char *action = path + 5;
+    if (strcmp(action, "schema") == 0) { if (lyn_admin_method(rc, resp, "GET")) api_schema(app, rc, w, resp); }
+    else if (strcmp(action, "invoke") == 0) api_invoke(app, rc, w, resp);
+    else if (strcmp(action, "docs") == 0) {
+        if (!lyn_admin_method(rc, resp, "GET")) return;
+        LynVal *d = lyn_port_admin_docs();
+        lyn_obj_set_bool(d, "ok", true);
+        lyn_admin_reply(resp, 200, d);
+    } else if (strcmp(action, "rbac") == 0 || strncmp(action, "rbac/", 5) == 0) {
+        if (!w->unlimited && !account_can(app, w->account, "admin.rbac"))
+            lyn_admin_fail(resp, 403, "Access Control is for administrators and accounts with the 'admin.rbac' permission.");
+        else lyn_admin_rbac(app, rc, w, action, resp);
+    } else lyn_admin_fail(resp, 404, "Unknown admin API endpoint");
+}
 
 bool lyn_admin_handle(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
-    admin_sec_headers(resp);
-    const char *path   = lyn_obj_get_str(rc->req, "path", "");
-    const char *method = lyn_obj_get_str(rc->req, "method", "GET");
-
-    /* 1. Built-in Login page (accessible before admin session exists) */
-    if (strcmp(path, "/_lyn/admin/login") == 0) {
-        char *html = render_admin_login_html(app, rc);
-        lyn_http_resp_set_body(resp, 200, "text/html; charset=utf-8", html, strlen(html));
-        free(html);
-        return true;
-    }
-
-    /* 2. Auth APIs: /api/login, /api/logout, /api/dev-login */
-    if (strcmp(path, "/_lyn/admin/api/login") == 0 && strcmp(method, "POST") == 0) {
-        if (!require_admin_hdr(rc, resp)) return true;
-        LynVal *body = lyn_obj_get(rc->req, "body");
-        const char *ident = lyn_obj_get_str(body, "email", lyn_obj_get_str(body, "username", ""));
-        const char *pw    = lyn_obj_get_str(body, "password", "");
-        if (!*ident || !*pw) {
-            LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false);
-            lyn_obj_set_str(e, "error", "Email/username and password are required.");
-            lyn_http_resp_set_json(resp, 422, e); lyn_free(e); return true;
-        }
-        char who[160];
-        int retry = 0;
-        snprintf(who, sizeof(who), "admin-login|%s", lyn_obj_get_str(rc->req, "ip", "?"));
-        if (!lyn_rl_allow(&app->rl, who, 10, 60, &retry)) {
-            char wait[24]; snprintf(wait, sizeof(wait), "%d", retry > 0 ? retry : 1);
-            lyn_obj_set_str(resp->headers, "Retry-After", wait);
-            LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false);
-            lyn_obj_set_str(e, "error", "Too many attempts. Try again in a minute.");
-            lyn_http_resp_set_json(resp, 429, e); lyn_free(e); return true;
-        }
-        LynVal *user = NULL;
-        const char *env_pw = lyn_env_get(&app->env, "LYN_ADMIN_PASSWORD", "");
-        const char *env_u = lyn_env_get(&app->env, "LYN_ADMIN_EMAIL", lyn_env_get(&app->env, "LYN_ADMIN_USER", "admin"));
-        char tbl[97];
-        if (*env_pw && lyn_strcasecmp(env_u, ident) == 0 && lyn_ct_equal(env_pw, strlen(env_pw), pw, strlen(pw))) {
-            char mark[65];
-            env_password_mark(app, mark);
-            lyn_req_logout(rc);
-            lyn_session_set(&rc->session, "_lyn_admin_env", lyn_str(mark));
-            user = lyn_obj();
-            lyn_obj_set_str(user, "id", "env-admin");
-            lyn_obj_set_str(user, "name", env_u);
-            lyn_obj_set_str(user, "role", "admin");
-        } else if (lyn_app_accounts_table(app, tbl)) {
-            char sql[192]; snprintf(sql, sizeof(sql), "SELECT * FROM \"%s\" WHERE lower(email)=lower(?) LIMIT 1", tbl);
-            LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(ident));
-            LynVal *row = lyn_db_query_one(app->db, sql, a);
-            lyn_free(a);
-            const char *hash = lyn_obj_get_str(row, "password_hash", lyn_obj_get_str(row, "password", ""));
-            if (!*hash) lyn_password_dummy_verify(pw);
-            else if (lyn_password_verify(pw, hash)) {
-                if (!is_admin_user(app, row)) {
-                    lyn_free(row);
-                    LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false);
-                    lyn_obj_set_str(e, "error", "This account is not an administrator.");
-                    lyn_http_resp_set_json(resp, 403, e); lyn_free(e); return true;
-                }
-                if (lyn_req_login(rc, row)) user = lyn_clone(rc->user);
-            }
-            lyn_free(row);
-        } else lyn_password_dummy_verify(pw);
-        if (!user) {
-            LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false);
-            lyn_obj_set_str(e, "error", "Invalid email/username or password.");
-            lyn_http_resp_set_json(resp, 401, e); lyn_free(e); return true;
-        }
-        LynVal *ok = lyn_obj(); lyn_obj_set_bool(ok, "ok", true); lyn_obj_set(ok, "user", user);
-        lyn_http_resp_set_json(resp, 200, ok); lyn_free(ok);
-        return true;
-    }
-
-    if (strcmp(path, "/_lyn/admin/api/logout") == 0 && strcmp(method, "POST") == 0) {
-        if (!require_admin_hdr(rc, resp)) return true;
-        lyn_session_del(&rc->session, "_lyn_admin_env");
-        lyn_req_logout(rc);
-        LynVal *ok = lyn_obj(); lyn_obj_set_bool(ok, "ok", true);
-        lyn_http_resp_set_json(resp, 200, ok); lyn_free(ok);
-        return true;
-    }
-
-    if (strcmp(path, "/_lyn/admin/api/dev-login") == 0 && strcmp(method, "POST") == 0) {
-        if (!lyn_http_quick_sign_in(app, rc->req)) {
-            LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false);
-            lyn_obj_set_str(e, "error", "Quick sign-in is for development, at localhost on this computer, while there is no LYN_ADMIN_PASSWORD");
-            lyn_http_resp_set_json(resp, 403, e); lyn_free(e); return true;
-        }
-        if (!require_admin_hdr(rc, resp)) return true;
-        LynVal *body = lyn_obj_get(rc->req, "body");
-        char *want_id = (body && lyn_obj_has(body, "id")) ? lyn_to_cstr_alloc(lyn_obj_get(body, "id")) : lyn_strdup("");
-        LynVal *u = NULL;
-        if (*want_id && app && app->db) {
-            LynVal *users = list_db_users(app);
-            for (size_t i = 0; i < lyn_arr_len(users); i++) {
-                LynVal *cand = lyn_arr_get(users, i);
-                if (strcmp(lyn_obj_get_str(cand, "id", ""), want_id) == 0 && is_admin_user(app, cand)) {
-                    u = lyn_clone(cand);
-                    break;
-                }
-            }
-            lyn_free(users);
-            if (!u) {
-                free(want_id);
-                LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false);
-                lyn_obj_set_str(e, "error", "Admin account not found or does not have an admin role");
-                lyn_http_resp_set_json(resp, 403, e); lyn_free(e); return true;
-            }
-        }
-        free(want_id);
-        if (!u) {
-            u = lyn_obj();
-            lyn_obj_set_str(u, "id", "admin");
-            lyn_obj_set_str(u, "name", "Dev Admin");
-            lyn_obj_set_str(u, "role", "admin");
-        }
-        if (!lyn_req_login(rc, u)) {
-            lyn_free(u);
-            LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false);
-            lyn_obj_set_str(e, "error", "This app has its own accounts: sign in with one of them");
-            lyn_http_resp_set_json(resp, 409, e); lyn_free(e); return true;
-        }
-        lyn_session_set(&rc->session, "_by", lyn_str("quick")); /* (lyn_req_init) */
-        LynVal *ok = lyn_obj(); lyn_obj_set_bool(ok, "ok", true); lyn_obj_set(ok, "user", u);
-        lyn_http_resp_set_json(resp, 200, ok); lyn_free(ok);
-        return true;
-    }
-
-    /* 3. Authorization Gate */
-    bool is_api = strncmp(path, "/_lyn/admin/api/", 16) == 0;
-    if (!admin_authorized(app, rc)) {
-        if (is_api) {
-            LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false);
-            lyn_obj_set_str(e, "error", "Admin Console access denied");
-            lyn_http_resp_set_json(resp, 403, e); lyn_free(e);
-        } else {
-            /* Nobody is signed in: the sign-in page. Somebody is, but no administrator: why not, and a way to switch */
-            char *html = rc->user ? render_admin_forbidden_html(app, "Admin Console access requires an administrator account or localhost dev mode.")
-                                  : render_admin_login_html(app, rc);
-            lyn_http_resp_set_body(resp, 403, "text/html; charset=utf-8", html, strlen(html));
-            free(html);
-        }
-        return true;
-    }
-
-    /* 4. Main Admin Console HTML */
-    if (strcmp(path, "/_lyn/admin") == 0 || strcmp(path, "/_lyn/admin/") == 0) {
-        char *html = render_admin_html(app);
-        lyn_http_resp_set_body(resp, 200, "text/html; charset=utf-8", html, strlen(html));
-        free(html);
-        return true;
-    }
-
-    /* 5. Schema Discovery */
-    if (strcmp(path, "/_lyn/admin/api/schema") == 0) {
-        LynVal *out = build_admin_schema(app, rc);
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-
-    /* 6. Action Invocation (/api/invoke & backward-compat /api/call) */
-    if ((strcmp(path, "/_lyn/admin/api/invoke") == 0 || strcmp(path, "/_lyn/admin/api/call") == 0) && strcmp(method, "POST") == 0) {
-        if (!require_admin_hdr(rc, resp)) return true;
-        LynVal *body = lyn_obj_get(rc->req, "body");
-        const char *fn = lyn_obj_get_str(body, "fn", "");
-        const char *id = lyn_obj_get_str(body, "id", "");
-        LynVal *args = lyn_obj_get(body, "args");
-        if (!*fn && *id) {
-            if (strncmp(id, "admin_rpc:", 10) == 0) fn = id + 10;
-            else if (strncmp(id, "rpc:", 4) == 0) fn = id + 4;
-            else if (strncmp(id, "endpoint:", 9) == 0) {
-                /* Match endpoint id -> fn */
-                for (size_t i = 0; app && app->endpoints && i < lyn_arr_len(app->endpoints); i++) {
-                    LynVal *ep = lyn_arr_get(app->endpoints, i);
-                    char eid[256];
-                    snprintf(eid, sizeof(eid), "endpoint:%s:%s", lyn_obj_get_str(ep, "method", "GET"), lyn_obj_get_str(ep, "path", ""));
-                    if (strcmp(eid, id) == 0) { fn = lyn_obj_get_str(ep, "fn", ""); break; }
-                }
-            } else {
-                fn = id;
-            }
-        }
-        struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
-        int st = 200; char eb[256] = "";
-        LynVal *res = lyn_call_function(rc, fn, args, LYN_CALL_ADMIN, &st, eb, sizeof(eb));
-        clock_gettime(CLOCK_MONOTONIC, &t1);
-        double ms = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
-        LynVal *out = lyn_obj();
-        lyn_obj_set_int(out, "status", res ? 200 : st);
-        lyn_obj_set_double(out, "durationMs", (double)((int64_t)(ms * 100.0 + 0.5)) / 100.0);
-        if (res) { lyn_obj_set_bool(out, "ok", true); lyn_obj_set(out, "result", res); }
-        else { lyn_obj_set_bool(out, "ok", false); lyn_obj_set_str(out, "error", eb[0] ? eb : "Action failed"); }
-        lyn_http_resp_set_json(resp, res ? 200 : st, out); lyn_free(out);
-        return true;
-    }
-
-    /* 7. CSV Export */
-    if (strcmp(path, "/_lyn/admin/api/export.csv") == 0 && app && app->db) {
-        const char *tbl = lyn_obj_get_str(lyn_obj_get(rc->req, "query"), "table", "");
-        bool valid = tbl[0] != '\0';
-        for (const char *p = tbl; *p; p++) if (!isalnum((unsigned char)*p) && *p != '_') valid = false;
-        if (strcmp(tbl, "lyn_sessions") == 0 || strlen(tbl) > 64) valid = false;
-        if (!valid) { lyn_http_resp_set_body(resp, 400, "text/plain", "Invalid table", 13); return true; }
-        char sql[128]; snprintf(sql, sizeof(sql), "SELECT * FROM \"%s\" LIMIT 5000", tbl);
-        LynVal *rows = lyn_db_query(app->db, sql, NULL);
-        lyn_db_drop_secrets(rows);
-        char *csv = lyn_csv_from_rows(rows);
-        lyn_free(rows);
-        lyn_obj_set_str(resp->headers, "Content-Disposition", "attachment; filename=\"export.csv\"");
-        lyn_http_resp_set_body(resp, 200, "text/csv; charset=utf-8", csv, strlen(csv));
-        free(csv);
-        return true;
-    }
-
-    /* 8. Access Control (RBAC) */
-    if (strcmp(path, "/_lyn/admin/api/rbac") == 0) {
-        LynVal *roles  = rbac_list_roles(app);
-        LynVal *groups = rbac_list_groups(app, roles);
-        LynVal *perms  = rbac_list_permissions(app);
-        LynVal *users  = list_db_users(app);
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", true);
-        lyn_obj_set_bool(out, "dbAvailable", app && app->db != NULL);
-        lyn_obj_set(out, "permissions", perms);
-        lyn_obj_set(out, "roles", roles);
-        lyn_obj_set(out, "groups", groups);
-        lyn_obj_set(out, "users", users);
-        if (app && app->perms) lyn_obj_set(out, "rbac", lyn_perms_snapshot(app->perms));
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-
-    if (strcmp(path, "/_lyn/admin/api/rbac/permissions") == 0) {
-        if (!require_admin_hdr(rc, resp)) return true;
-        if (!app || !app->perms) {
-            LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false); lyn_obj_set_str(e, "error", "RBAC unavailable");
-            lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-        }
-        LynVal *b = lyn_obj_get(rc->req, "body");
-        if (strcmp(method, "POST") == 0) {
-            const char *key = lyn_obj_get_str(b, "key", "");
-            const char *lbl = lyn_obj_get_str(b, "label", "");
-            const char *cat = lyn_obj_get_str(b, "category", "General");
-            const char *desc = lyn_obj_get_str(b, "description", lbl);
-            if (!*key) {
-                LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false); lyn_obj_set_str(e, "error", "Permission key is required");
-                lyn_http_resp_set_json(resp, 422, e); lyn_free(e); return true;
-            }
-            lyn_perms_define_perm(app->perms, key, *cat ? cat : "General", *desc ? desc : key);
-            LynVal *po = lyn_obj();
-            lyn_obj_set_str(po, "key", key);
-            lyn_obj_set_str(po, "label", *lbl ? lbl : key);
-            lyn_obj_set_str(po, "category", *cat ? cat : "General");
-            lyn_obj_set_str(po, "description", desc);
-            LynVal *out = lyn_obj(); lyn_obj_set_bool(out, "ok", true); lyn_obj_set(out, "permission", po);
-            lyn_http_resp_set_json(resp, 200, out); lyn_free(out); return true;
-        }
-        if (strcmp(method, "DELETE") == 0) {
-            const char *key = lyn_obj_get_str(b, "key", lyn_obj_get_str(lyn_obj_get(rc->req, "query"), "key", ""));
-            if (!*key) {
-                LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false); lyn_obj_set_str(e, "error", "Permission key is required");
-                lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-            }
-            if (app->db) {
-                LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(key));
-                lyn_db_exec(app->db, "DELETE FROM lyn_role_permissions WHERE permission_name=?", a);
-                lyn_db_exec(app->db, "DELETE FROM lyn_user_permissions WHERE permission_name=?", a);
-                lyn_db_exec(app->db, "DELETE FROM lyn_permissions WHERE name=?", a);
-                lyn_free(a);
-            }
-            LynVal *out = lyn_obj(); lyn_obj_set_bool(out, "ok", true); lyn_obj_set_bool(out, "deleted", true);
-            lyn_http_resp_set_json(resp, 200, out); lyn_free(out); return true;
-        }
-    }
-
-    if (strcmp(path, "/_lyn/admin/api/rbac/roles") == 0) {
-        if (!require_admin_hdr(rc, resp)) return true;
-        if (!app || !app->db || !app->perms) {
-            LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false); lyn_obj_set_str(e, "error", "Database required for RBAC roles");
-            lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-        }
-        LynVal *b = lyn_obj_get(rc->req, "body");
-        if (strcmp(method, "POST") == 0) {
-            int64_t id = lyn_obj_get_int(b, "id", 0);
-            const char *name = lyn_obj_get_str(b, "name", "");
-            const char *slug_in = lyn_obj_get_str(b, "slug", "");
-            const char *desc = lyn_obj_get_str(b, "description", "");
-            LynVal *perms = lyn_obj_get(b, "permissions");
-            if (!*name && !*slug_in) {
-                LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false); lyn_obj_set_str(e, "error", "Role name is required");
-                lyn_http_resp_set_json(resp, 422, e); lyn_free(e); return true;
-            }
-            char slug[128];
-            if (*slug_in) snprintf(slug, sizeof(slug), "%s", slug_in);
-            else slugify_into(name, slug, sizeof(slug));
-            /* Replace dashes with underscores in slugs */
-            for (char *c = slug; *c; c++) if (*c == '-') *c = '_';
-
-            if (id > 0) {
-                LynVal *qa = lyn_arr(); lyn_arr_push(qa, lyn_int(id));
-                LynVal *old = lyn_db_query_one(app->db, "SELECT name FROM lyn_roles WHERE rowid=?", qa);
-                lyn_free(qa);
-                const char *old_name = old ? lyn_obj_get_str(old, "name", slug) : slug;
-                if (strcmp(old_name, slug) != 0 && rbac_role_exists(app, slug)) {
-                    lyn_free(old);
-                    LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false); lyn_obj_set_str(e, "error", "Another role has this name");
-                    lyn_http_resp_set_json(resp, 409, e); lyn_free(e); return true;
-                }
-                LynVal *ua = lyn_arr();
-                lyn_arr_push(ua, lyn_str(slug)); lyn_arr_push(ua, lyn_str(desc)); lyn_arr_push(ua, lyn_int(id));
-                lyn_db_exec(app->db, "UPDATE lyn_roles SET name=?, description=? WHERE rowid=?", ua);
-                lyn_free(ua);
-                if (strcmp(old_name, slug) != 0) {
-                    LynVal *ra = lyn_arr(); lyn_arr_push(ra, lyn_str(slug)); lyn_arr_push(ra, lyn_str(old_name));
-                    lyn_db_exec(app->db, "UPDATE lyn_user_roles SET role_name=? WHERE role_name=?", ra);
-                    lyn_db_exec(app->db, "UPDATE lyn_rbac_group_roles SET role_name=? WHERE role_name=?", ra);
-                    lyn_free(ra);
-                }
-                LynVal *da = lyn_arr(); lyn_arr_push(da, lyn_str(old_name));
-                lyn_db_exec(app->db, "DELETE FROM lyn_role_permissions WHERE role_name=?", da);
-                lyn_free(da);
-                LynVal *da2 = lyn_arr(); lyn_arr_push(da2, lyn_str(slug));
-                lyn_db_exec(app->db, "DELETE FROM lyn_role_permissions WHERE role_name=?", da2);
-                lyn_free(da2);
-                lyn_free(old);
-            } else {
-                lyn_perms_define_role(app->perms, slug, desc);
-                LynVal *qa = lyn_arr(); lyn_arr_push(qa, lyn_str(slug));
-                LynVal *row = lyn_db_query_one(app->db, "SELECT rowid AS id FROM lyn_roles WHERE name=?", qa);
-                id = row ? lyn_obj_get_int(row, "id", 1) : 1;
-                lyn_free(row); lyn_free(qa);
-            }
-            for (size_t i = 0; perms && i < lyn_arr_len(perms); i++) {
-                const char *pk = lyn_as_str(lyn_arr_get(perms, i), "");
-                if (*pk) lyn_perms_grant_role(app->perms, slug, pk);
-            }
-            LynVal *ro = lyn_obj();
-            lyn_obj_set_int(ro, "id", id);
-            lyn_obj_set_str(ro, "name", *name ? name : slug);
-            lyn_obj_set_str(ro, "slug", slug);
-            lyn_obj_set_str(ro, "description", desc);
-            lyn_obj_set(ro, "permissions", perms ? lyn_clone(perms) : lyn_arr());
-            lyn_obj_set_int(ro, "permissionCount", (int64_t)lyn_arr_len(perms));
-            LynVal *out = lyn_obj(); lyn_obj_set_bool(out, "ok", true); lyn_obj_set(out, "role", ro);
-            lyn_http_resp_set_json(resp, 200, out); lyn_free(out); return true;
-        }
-        if (strcmp(method, "DELETE") == 0) {
-            int64_t id = lyn_obj_get_int(b, "id", 0);
-            if (id <= 0) {
-                LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false); lyn_obj_set_str(e, "error", "Role id is required");
-                lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-            }
-            LynVal *qa = lyn_arr(); lyn_arr_push(qa, lyn_int(id));
-            LynVal *row = lyn_db_query_one(app->db, "SELECT name FROM lyn_roles WHERE rowid=?", qa);
-            lyn_free(qa);
-            if (row) {
-                const char *rn = lyn_obj_get_str(row, "name", "");
-                LynVal *da = lyn_arr(); lyn_arr_push(da, lyn_str(rn));
-                lyn_db_exec(app->db, "DELETE FROM lyn_role_permissions WHERE role_name=?", da);
-                lyn_db_exec(app->db, "DELETE FROM lyn_user_roles WHERE role_name=?", da);
-                lyn_db_exec(app->db, "DELETE FROM lyn_rbac_group_roles WHERE role_name=?", da);
-                lyn_db_exec(app->db, "DELETE FROM lyn_roles WHERE name=?", da);
-                lyn_free(da);
-                lyn_free(row);
-            }
-            LynVal *out = lyn_obj(); lyn_obj_set_bool(out, "ok", true); lyn_obj_set_bool(out, "deleted", true);
-            lyn_http_resp_set_json(resp, 200, out); lyn_free(out); return true;
-        }
-    }
-
-    if (strcmp(path, "/_lyn/admin/api/rbac/groups") == 0) {
-        if (!require_admin_hdr(rc, resp)) return true;
-        if (!app || !app->db) {
-            LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false); lyn_obj_set_str(e, "error", "Database required for user groups");
-            lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-        }
-        LynVal *b = lyn_obj_get(rc->req, "body");
-        if (strcmp(method, "POST") == 0) {
-            int64_t id = lyn_obj_get_int(b, "id", 0);
-            const char *name = lyn_obj_get_str(b, "name", "");
-            const char *slug_in = lyn_obj_get_str(b, "slug", "");
-            const char *desc = lyn_obj_get_str(b, "description", "");
-            LynVal *role_ids = lyn_obj_get(b, "roleIds");
-            LynVal *member_ids = lyn_obj_get(b, "memberIds");
-            if (!*name) {
-                LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false); lyn_obj_set_str(e, "error", "Group name is required");
-                lyn_http_resp_set_json(resp, 422, e); lyn_free(e); return true;
-            }
-            char slug[128];
-            if (*slug_in) snprintf(slug, sizeof(slug), "%s", slug_in);
-            else slugify_into(name, slug, sizeof(slug));
-            if (id > 0) {
-                LynVal *ua = lyn_arr();
-                lyn_arr_push(ua, lyn_str(name)); lyn_arr_push(ua, lyn_str(desc)); lyn_arr_push(ua, lyn_int(id));
-                lyn_db_exec(app->db, "UPDATE lyn_rbac_groups SET name=?, description=? WHERE id=?", ua);
-                lyn_free(ua);
-            } else {
-                LynVal *ia = lyn_arr();
-                lyn_arr_push(ia, lyn_str(name)); lyn_arr_push(ia, lyn_str(slug)); lyn_arr_push(ia, lyn_str(desc));
-                lyn_db_exec(app->db, "INSERT INTO lyn_rbac_groups (name, slug, description) VALUES (?, ?, ?)", ia);
-                lyn_free(ia);
-                id = lyn_db_last_insert_id(app->db);
-            }
-            LynVal *da = lyn_arr(); lyn_arr_push(da, lyn_int(id));
-            lyn_db_exec(app->db, "DELETE FROM lyn_rbac_group_roles WHERE group_id=?", da);
-            lyn_db_exec(app->db, "DELETE FROM lyn_rbac_group_members WHERE group_id=?", da);
-            lyn_free(da);
-
-            LynVal *all_roles = rbac_list_roles(app);
-            for (size_t i = 0; role_ids && i < lyn_arr_len(role_ids); i++) {
-                int64_t rid = lyn_as_int(lyn_arr_get(role_ids, i), 0);
-                for (size_t ri = 0; ri < lyn_arr_len(all_roles); ri++) {
-                    LynVal *r = lyn_arr_get(all_roles, ri);
-                    if (lyn_obj_get_int(r, "id", 0) == rid) {
-                        const char *rslug = lyn_obj_get_str(r, "slug", "");
-                        LynVal *ra = lyn_arr(); lyn_arr_push(ra, lyn_int(id)); lyn_arr_push(ra, lyn_str(rslug));
-                        lyn_db_exec(app->db, "INSERT OR IGNORE INTO lyn_rbac_group_roles (group_id, role_name) VALUES (?, ?)", ra);
-                        lyn_free(ra);
-                        break;
-                    }
-                }
-            }
-            for (size_t i = 0; member_ids && i < lyn_arr_len(member_ids); i++) {
-                char *uid = lyn_to_cstr_alloc(lyn_arr_get(member_ids, i));
-                LynVal *ma = lyn_arr(); lyn_arr_push(ma, lyn_int(id)); lyn_arr_push(ma, lyn_str(uid));
-                lyn_db_exec(app->db, "INSERT OR IGNORE INTO lyn_rbac_group_members (group_id, user_id) VALUES (?, ?)", ma);
-                lyn_free(ma);
-                free(uid);
-            }
-            lyn_free(all_roles);
-
-            LynVal *go = lyn_obj();
-            lyn_obj_set_int(go, "id", id);
-            lyn_obj_set_str(go, "name", name);
-            lyn_obj_set_str(go, "slug", slug);
-            lyn_obj_set_str(go, "description", desc);
-            LynVal *out = lyn_obj(); lyn_obj_set_bool(out, "ok", true); lyn_obj_set(out, "group", go);
-            lyn_http_resp_set_json(resp, 200, out); lyn_free(out); return true;
-        }
-        if (strcmp(method, "DELETE") == 0) {
-            int64_t id = lyn_obj_get_int(b, "id", 0);
-            if (id <= 0) {
-                LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false); lyn_obj_set_str(e, "error", "Group id is required");
-                lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-            }
-            {
-                LynVal *da = lyn_arr(); lyn_arr_push(da, lyn_int(id));
-                lyn_db_exec(app->db, "DELETE FROM lyn_rbac_group_roles WHERE group_id=?", da);
-                lyn_db_exec(app->db, "DELETE FROM lyn_rbac_group_members WHERE group_id=?", da);
-                lyn_db_exec(app->db, "DELETE FROM lyn_rbac_groups WHERE id=?", da);
-                lyn_free(da);
-            }
-            LynVal *out = lyn_obj(); lyn_obj_set_bool(out, "ok", true); lyn_obj_set_bool(out, "deleted", true);
-            lyn_http_resp_set_json(resp, 200, out); lyn_free(out); return true;
-        }
-    }
-
-    if (strcmp(path, "/_lyn/admin/api/rbac/inspect") == 0 && app && app->perms) {
-        LynVal *q = lyn_obj_get(rc->req, "query");
-        const char *uid = lyn_obj_get_str(q, "userId", lyn_obj_get_str(q, "user", ""));
-        const char *chk = lyn_obj_get_str(q, "check", lyn_obj_get_str(q, "perm", ""));
-        if (!*uid) {
-            LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false); lyn_obj_set_str(e, "error", "Specify userId");
-            lyn_http_resp_set_json(resp, 400, e); lyn_free(e); return true;
-        }
-        LynVal *all_roles = rbac_list_roles(app);
-        LynVal *all_groups = rbac_list_groups(app, all_roles);
-        LynVal *all_users = list_db_users(app);
-        LynVal *uobj = lyn_obj();
-        lyn_obj_set_str(uobj, "id", uid);
-        for (size_t i = 0; i < lyn_arr_len(all_users); i++) {
-            LynVal *u = lyn_arr_get(all_users, i);
-            if (strcmp(lyn_obj_get_str(u, "id", ""), uid) == 0) { lyn_free(uobj); uobj = lyn_clone(u); break; }
-        }
-        LynVal *ugroups = lyn_arr();
-        for (size_t i = 0; i < lyn_arr_len(all_groups); i++) {
-            LynVal *g = lyn_arr_get(all_groups, i);
-            LynVal *mids = lyn_obj_get(g, "memberIds");
-            for (size_t m = 0; m < lyn_arr_len(mids); m++) {
-                if (strcmp(lyn_as_str(lyn_arr_get(mids, m), ""), uid) == 0) {
-                    LynVal *gs = lyn_obj();
-                    lyn_obj_set_int(gs, "id", lyn_obj_get_int(g, "id", 0));
-                    lyn_obj_set_str(gs, "name", lyn_obj_get_str(g, "name", ""));
-                    lyn_arr_push(ugroups, gs);
-                    break;
-                }
-            }
-        }
-        LynVal *urole_names = lyn_perms_user_roles(app->perms, uid);
-        LynVal *uroles = lyn_arr();
-        for (size_t i = 0; i < lyn_arr_len(urole_names); i++) {
-            const char *rn = lyn_as_str(lyn_arr_get(urole_names, i), "");
-            for (size_t ri = 0; ri < lyn_arr_len(all_roles); ri++) {
-                LynVal *r = lyn_arr_get(all_roles, ri);
-                if (strcmp(lyn_obj_get_str(r, "slug", ""), rn) == 0) {
-                    LynVal *ro = lyn_obj();
-                    lyn_obj_set_str(ro, "name", lyn_obj_get_str(r, "name", rn));
-                    lyn_obj_set_str(ro, "slug", rn);
-                    LynVal *srcs = lyn_arr(); lyn_arr_push(srcs, lyn_str("assigned"));
-                    lyn_obj_set(ro, "sources", srcs);
-                    lyn_obj_set(ro, "permissions", lyn_clone(lyn_obj_get(r, "permissions")));
-                    lyn_arr_push(uroles, ro);
-                    break;
-                }
-            }
-        }
-        LynVal *eff_set = lyn_perms_effective_set(app->perms, uid);
-        LynVal *eff_arr = lyn_arr();
-        if (eff_set && eff_set->type == LYN_OBJ) {
-            for (size_t i = 0; i < eff_set->u.o.len; i++) {
-                if (lyn_as_bool(eff_set->u.o.entries[i].val, false))
-                    lyn_arr_push(eff_arr, lyn_str(eff_set->u.o.entries[i].key));
-            }
-        }
-        lyn_free(eff_set);
-        lyn_free(urole_names);
-        lyn_free(all_roles);
-        lyn_free(all_groups);
-        lyn_free(all_users);
-
-        LynVal *out = lyn_obj();
-        lyn_obj_set_bool(out, "ok", true);
-        lyn_obj_set(out, "user", uobj);
-        lyn_obj_set(out, "groups", ugroups);
-        lyn_obj_set(out, "roles", uroles);
-        lyn_obj_set(out, "permissions", eff_arr);
-        if (*chk) {
-            LynVal *insp = lyn_perms_inspect(app->perms, uid, chk);
-            bool allowed = lyn_obj_get_bool(insp, "allowed", false);
-            LynVal *co = lyn_obj();
-            lyn_obj_set_str(co, "key", chk);
-            lyn_obj_set_bool(co, "allowed", allowed);
-            lyn_obj_set(out, "check", co);
-            lyn_obj_set_bool(out, "allowed", allowed);
-            lyn_obj_set_str(out, "reason", lyn_obj_get_str(insp, "reason", ""));
-            lyn_obj_set(out, "trace", lyn_clone(lyn_obj_get(insp, "trace")));
-            lyn_free(insp);
-        }
-        lyn_http_resp_set_json(resp, 200, out); lyn_free(out);
-        return true;
-    }
-
-    /* Backward-compatible RBAC mutate endpoint */
-    if (strcmp(path, "/_lyn/admin/api/rbac/mutate") == 0 && strcmp(method, "POST") == 0 && app && app->perms) {
-        if (!require_admin_hdr(rc, resp)) return true;
-        LynVal *b = lyn_obj_get(rc->req, "body");
-        const char *op = lyn_obj_get_str(b, "op", "");
-        bool ok = false;
-        if (strcmp(op, "define_role") == 0)
-            ok = lyn_perms_define_role(app->perms, lyn_obj_get_str(b, "role", ""), lyn_obj_get_str(b, "description", ""));
-        else if (strcmp(op, "grant_role") == 0)
-            ok = lyn_perms_grant_role(app->perms, lyn_obj_get_str(b, "role", ""), lyn_obj_get_str(b, "perm", ""));
-        else if (strcmp(op, "deny_role") == 0)
-            ok = lyn_perms_deny_role(app->perms, lyn_obj_get_str(b, "role", ""), lyn_obj_get_str(b, "perm", ""));
-        else if (strcmp(op, "assign_role") == 0)
-            ok = lyn_perms_assign_user_role(app->perms, lyn_obj_get_str(b, "user", ""), lyn_obj_get_str(b, "role", ""));
-        else if (strcmp(op, "grant_user") == 0)
-            ok = lyn_perms_grant_user(app->perms, lyn_obj_get_str(b, "user", ""), lyn_obj_get_str(b, "perm", ""));
-        else if (strcmp(op, "deny_user") == 0)
-            ok = lyn_perms_deny_user(app->perms, lyn_obj_get_str(b, "user", ""), lyn_obj_get_str(b, "perm", ""));
-        LynVal *out = lyn_obj(); lyn_obj_set_bool(out, "ok", ok);
-        lyn_http_resp_set_json(resp, ok ? 200 : 400, out); lyn_free(out);
-        return true;
-    }
-
-    LynVal *e = lyn_obj(); lyn_obj_set_bool(e, "ok", false);
-    lyn_obj_set_str(e, "error", "Unknown admin endpoint");
-    lyn_http_resp_set_json(resp, 404, e); lyn_free(e);
+    LynAdminWho w = {0};
+    sec_headers(resp);
+    if (app) route(app, rc, &w, resp);
+    else lyn_admin_fail(resp, 404, "Not Found");
+    lyn_free(w.user); /* (w.account is the same) */
     return true;
 }

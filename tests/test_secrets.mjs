@@ -85,6 +85,11 @@ const dir = app('secrets', {
 #include <cstdio>
 lyn::Node SecretPart() { std::fputs("PART RAN\\n", stderr); const std::string s = "hush-part"; return <b>{s}</b>; }
 `,
+  'ui/pages/sizes.lyncpp': ABOVE + page('Sizes', `    auto n = lyn::state(1);
+    auto stock = lyn::state(std::map<std::string, std::string>{{"tea", "never-read"}, {"mug", "never-read"}});
+    auto left = lyn::state(std::map<std::string, int>{{"tea", 1}});
+    const std::map<std::string, std::string> fixed{{"a", "never-read"}, {"b", "never-read"}, {"c", "never-read"}};
+    return <div><p>{n} {stock.size()} {std::size(stock) + n} {left.empty() ? "none" : "some"} {n > 1 ? fixed.size() : 0}</p>${NEXT}<u onClick={[&]{ stock["pot"] = "new"; }}>add</u></div>;`),
   'ui/actions.lyncpp': `#include <lyn/lyn.hpp>
 // @Public
 bool enter() { return lyn::Auth::login(lyn::Json::object({{"id", 1}, {"role", "admin"}, {"name", "hush-user"}})); }
@@ -92,11 +97,11 @@ lyn::Node Door() { return <button onClick={[&]{ enter(); }}>in</button>; }
 // @Init
 void roles() { lyn::Perms::defineRole("admin", "Admin"); lyn::Perms::grantRole("admin", "secrets.see"); lyn::Perms::assignRole("1", "admin"); }
 `,
-}, { database: 'data/app.sqlite' });
+}, { database: 'database/app.sqlite' });
 
 let s, browser;
 try {
-  [s, browser] = await Promise.all([serve(dir, PORT), chrome(PORT + 5)]);
+  [s, browser] = await Promise.all([serve(dir, PORT), chrome(PORT + 5, 'jsdom')]);
   const r = await ask(s, '/_lyn/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' }, body: '{"fn":"enter","args":[]}' });
   same(r.status, 200, 'the admin signs in');
   for (const n of names) {
@@ -112,8 +117,19 @@ try {
     check(seen.includes(secret) || seen.includes('hush-user') || seen.includes('hush-part'), `${n}: an admin gets it`);
   }
   same(s.log.split('PART RAN').length - 1, 3, 'a component that is ruled out does not run');
+  // The browser counts a map by its keys: without them it had 0, and `{}` for one that isn't empty
+  const sizes = await ask(s, '/sizes');
+  same(JSON.parse(sizes.text.match(/data-pe-state="[^"]*">(.*?)<\/script>/s)[1]).state, { n: 1, stock: { mug: null, tea: null }, left: { tea: null } }, 'of a map whose size is shown, the keys');
+  check(!sizes.text.includes('never-read'), 'and not the values');
   if (browser) {
     const p = await browser.page();
+    await p.go(`${s.base}/sizes`);
+    const line = () => p.js(`document.querySelector('p').textContent`);
+    same(await line(), '1 2 3 some 0', 'sizes from the server');
+    await p.js(`document.querySelector('button').click()`); await p.js('new Promise(r => setTimeout(r, 15))');
+    same(await line(), '2 2 4 some 3', 'and from the browser');
+    await p.js(`document.querySelector('u').click()`); await p.js('new Promise(r => setTimeout(r, 15))');
+    same(await line(), '2 3 5 some 3', 'after a new key');
     const [name, ...value] = r.cookie.split('=');
     const bare = `(() => { const c = document.querySelector('body').cloneNode(true); c.querySelectorAll('script').forEach(x => x.remove()); return document.title + ' | ' + c.innerHTML.replace(/<!--.*?-->/g, '').replace(/ data-pe[a-z-]*(="[^"]*")?/g, '').trim(); })()`;
     for (const who of ['guest', 'admin']) {

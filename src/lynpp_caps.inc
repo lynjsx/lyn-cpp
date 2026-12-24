@@ -142,6 +142,7 @@
                     for (size_t i = 0; i < n->v.size(); i++) {
                         Nd *x = n->v[i];
                         if (x->k == N_LAMBDA) { cap(x->b, f == "filter" || f == "any_of" || f == "all_of" || f == "none_of" || f == "count_if" ? "" : f == "map" ? rest_of(path) : "*", bag); continue; }
+                        if (i == 0 && (f == "size" || f == "ssize" || f == "empty")) cap(x, "@", bag); /* of a map: its keys */
                         cap(x, i == 0 && has_word(SAME, f) ? (path.empty() ? "[]" : path) : i == 0 && f == "map" ? "[]" : i == 0 && (f == "size" || f == "ssize" || f == "empty") ? "#" : has_word(CHG, f) ? "[]" : "*", bag);
                     }
                     return;
@@ -165,6 +166,7 @@
                     else if (f == "keys") p = "@";
                     else if (f == "isNull" || f == "has_value" || f == "isArray" || f == "isObject") p = "";
                     cap(o, p, bag);
+                    if (p == "#") cap(o, "@", bag); /* a map's size is that of its keys */
                     for (Nd *x : n->v) {
                         if (x->k != N_LAMBDA) { cap(x, "*", bag); continue; }
                         bool test = f == "filter" || f == "find" || has_word(TEST, f);

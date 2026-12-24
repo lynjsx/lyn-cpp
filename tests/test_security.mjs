@@ -42,8 +42,10 @@ ${[
     fn('openOne', '// @Public\n'), fn('limited', '// @Public\n// @RateLimit(3, 60)\n'), fn('forStaff', '// @Auth("staff")\n'),
     fn('forPermission', '// @Permission("reports.see")\n'), fn('forAdmin', '// @Auth("admin")\n'),
     fn('notCalled', '// @Public\n'), fn('hiddenInText', '// @Public\n'), fn('noAnnotation', ''),
-    fn('adminList', '// @Admin(title="People <b>", type="table", group="Staff")\n'), fn('aTask', '// @Scheduled("0 0 1 1 *")\n'),
+    fn('adminList', '// @Admin(title="People <b>", type="table", group="Staff")\n'), fn('adminOnly', '// @Auth("admin")\n// @Admin(title="Only", type="table", group="Staff")\n'), fn('aTask', '// @Scheduled("0 0 1 1 *")\n'),
   ].join('')}
+// @Endpoint("GET", "/api/notes.csv")
+void apiNotes(void) { Page_csv("notes.csv", db_query("SELECT * FROM notes ORDER BY id", NULL)); }
 // @Job("a_job")
 void aJob(const lyn::Json& payload) { (void)payload; }
 // @Public
@@ -66,7 +68,7 @@ std::string watch() {
     return std::to_string(lyn::Queue::push("a_job", lyn::Json::object(), {.owner = "3"}));
 }
 ${endpoint('apiOpen', '// @Endpoint("GET", "/api/open")\n')}${endpoint('apiSave', '// @Endpoint("POST", "/api/save")\n// @Auth\n')}${endpoint('apiStaff', '// @Endpoint("GET", "/api/staff")\n// @Auth("staff")\n')}${endpoint('apiPerm', '// @Endpoint("GET", "/api/perm")\n// @Permission("reports.see")\n')}${endpoint('apiBusy', '// @Endpoint("GET", "/api/busy")\n// @RateLimit(3, 60)\n')}`,
-  'bootstrap.cpp': `#include <lyn/lyn.hpp>
+  'app/boot.cpp': `#include <lyn/lyn.hpp>
 void lyn_app_bootstrap(lyn::App&) {
     lyn::Db::execScript("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT, password_hash TEXT, api_token TEXT);"
             "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT);");
@@ -172,7 +174,7 @@ try {
   for (const bad of [other.slice(0, -2) + (other.endsWith('A') ? 'BB' : 'AA'), other.replace(/=.*/, '=x'), other.replace(/=.*/, '=' + 'a'.repeat(5000))]) same(await canSave(bad), 401, 'a changed cookie is nothing');
   await rpc(s, 'newPassword');
   same(await canSave(other), 401, 'a changed password ends the sessions made with the old one');
-  const sql = (...q) => run(['-batch', path.join(dir, 'data/app.sqlite'), '.timeout 5000', ...q], { bin: 'sqlite3' });
+  const sql = (...q) => run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', ...q], { bin: 'sqlite3' });
   const sam2 = await as(s, 2);
   same((await rpc(s, 'forStaff', [], sam2)).status, 200, 'staff before');
   await sql("UPDATE users SET role='member' WHERE id=2");
@@ -194,9 +196,11 @@ try {
 
   // ---- the console and Studio, while developing ----
   const admin = (url, headers = {}, more = {}) => ask(s, url, { headers, ...more });
-  same((await admin('/_lyn/admin')).status, 200, 'in development the console is open to this computer');
-  const strangers = [['a foreign Host', { Host: 'evil.example' }], ['a Host that only begins right', { Host: '127.0.0.1.evil.example' }], ...CROSS, ['through a proxy', { 'X-Forwarded-For': '203.0.113.9' }]];
-  for (const url of ['/_lyn/admin', '/_lyn/admin/api/export.csv?table=users', '/_lyn/admin/api/schema', '/_lyn/admin/api/rbac', '/_lyn/admin/api/rbac/inspect?userId=1', '/_lyn/studio', '/_lyn/studio/api/db?table=users', '/_lyn/studio/api/db/rows?table=users', '/_lyn/studio/api/profiler', '/_lyn/studio/api/impersonation', '/_lyn/studio/api/overview', '/_lyn/hmr'])
+  const closed = await admin('/_lyn/admin', JSON_ADMIN);
+  check(closed.status === 200 && /type="password"/.test(closed.text) && !/api\/invoke/.test(closed.text), 'an app with accounts asks who is there, also in development', closed.text.slice(0, 200));
+  for (const a of ['schema', 'docs', 'rbac', 'rbac/inspect?userId=1']) same((await admin(`/_lyn/admin/api/${a}`, JSON_ADMIN)).status, 401, `/_lyn/admin/api/${a} without an account`);
+  const strangers = [['a foreign Host', { Host: 'evil.example' }], ['a Host that only begins right', { Host: '127.0.0.1.evil.example' }], ...CROSS, ['through a proxy', { 'X-Forwarded-For': '9.9.9.9' }], ['through a tunnel, a local proxy and with a lie', { 'X-Forwarded-For': '127.0.0.1, 9.9.9.9, 127.0.0.1' }]];
+  for (const url of ['/_lyn/admin', '/_lyn/admin/login', '/_lyn/admin/api/schema', '/_lyn/admin/api/rbac', '/_lyn/admin/api/rbac/inspect?userId=1', '/_lyn/studio', '/_lyn/studio/api/db?table=users', '/_lyn/studio/api/db/rows?table=users', '/_lyn/studio/api/profiler', '/_lyn/studio/api/impersonation', '/_lyn/studio/api/overview', '/_lyn/studio/api/graph', '/_lyn/hmr'])
     for (const [what, h] of strangers) same((await admin(url, h)).status, 403, `${url} with ${what}`);
   for (const [what, h] of strangers) {
     const r = await post(s, '/_lyn/admin/api/dev-login', { id: '1' }, { ...JSON_ADMIN, ...h });
@@ -204,27 +208,27 @@ try {
   }
   same((await post(s, '/_lyn/admin/api/dev-login', {}, { 'Content-Type': 'application/json' })).status, 403, 'dev-login needs its header');
   const own = await post(s, '/_lyn/admin/api/dev-login', {}, JSON_ADMIN);
-  same([own.status, (await rpc(s, 'forAdmin', [], own.cookie)).status], [409, 401], 'an app with accounts has no made-up administrator');
+  same([own.status, (await rpc(s, 'forAdmin', [], own.cookie)).status], [422, 401], 'an app with accounts has no made-up administrator');
   const picked = await post(s, '/_lyn/admin/api/dev-login', { id: '1' }, JSON_ADMIN);
   same([picked.status, (await rpc(s, 'forAdmin', [], picked.cookie)).status], [200, 200], 'one of its administrators can be picked');
   for (const id of ['3', '5', '6', '77']) same((await post(s, '/_lyn/admin/api/dev-login', { id }, JSON_ADMIN)).status, 403, `account ${id} is no administrator`);
-  for (const url of ['/_lyn/admin/api/export.csv?table=users', '/_lyn/studio/api/db?table=users', '/_lyn/studio/api/db/rows?table=users', '/_lyn/admin/api/rbac']) {
-    const r = await admin(url);
-    check(r.status === 200 && r.text.includes('Ann') && !/HASH-|TOKEN-|password|scrypt|pbkdf/.test(r.text.replace(/"columns":\[.*?\]/, '')), `${url} without password and token columns`, r.text.slice(0, 300));
+  const boss = { ...JSON_ADMIN, Cookie: picked.cookie };
+  for (const [url, h] of [['/_lyn/studio/api/db/tables', {}], ['/_lyn/studio/api/db/rows?table=users', {}], ['/_lyn/studio/api/impersonation', {}], ['/_lyn/admin/api/rbac', boss], ['/_lyn/admin/api/rbac/inspect?userId=1', boss], ['/_lyn/admin/api/schema', boss]]) {
+    const r = await admin(url, h);
+    check(r.status === 200 && !/HASH-|TOKEN-|scrypt|pbkdf/.test(r.text) && (/tables$/.test(url) || r.text.includes('Ann')), `${url} without what is in password and token columns`, r.text.slice(0, 300));
   }
-  for (const t of ['lyn_sessions', 'users"--', '', 'a'.repeat(100)]) same((await admin(`/_lyn/admin/api/export.csv?table=${encodeURIComponent(t)}`)).status, 400, `no export of ${t.slice(0, 20) || 'nothing'}`);
-  const csv = (await admin('/_lyn/admin/api/export.csv?table=notes')).text;
+  same((await admin('/_lyn/admin/api/export.csv?table=users', boss)).status, 404, 'the console exports only what an item shows');
+  const csv = (await admin('/api/notes.csv')).text;
   for (const cell of ["'=HYPERLINK(1)", "'+cmd", "'-cmd", "'@SUM(1)", 'semi; colon']) check(csv.includes(cell), `CSV cell ${cell}`, csv);
   check(csv.includes('"a ""quoted"" one"'), 'quotes in CSV', csv);
-  const call = (url, body, headers = JSON_ADMIN) => post(s, url, body, headers);
-  for (const url of ['/_lyn/admin/api/call', '/_lyn/admin/api/invoke']) {
-    same([(await call(url, { fn: 'adminList', args: [] })).json?.result, (await call(url, { fn: 'adminList', args: [] }, { 'Content-Type': 'application/json' })).status], ['ran adminList', 403], `${url} needs the header`);
-    for (const f of ['openOne', 'noAnnotation', 'apiOpen', 'nothing']) same((await call(url, { fn: f, args: [] })).status, 404, `${url} only reaches what @Admin shows: ${f}`);
-  }
+  const call = (body, headers = boss) => post(s, '/_lyn/admin/api/invoke', body, headers);
+  same([(await call({ id: 'admin_rpc:adminList', args: {} })).json?.result, (await call({ id: 'admin_rpc:adminList', args: {} }, { 'Content-Type': 'application/json', Cookie: picked.cookie })).status, (await call({ id: 'admin_rpc:adminList', args: {} }, JSON_ADMIN)).status], ['ran adminList', 403, 401], 'invoke needs the header and an administrator');
+  for (const f of ['openOne', 'noAnnotation', 'apiOpen', 'nothing']) for (const kind of ['', 'rpc:', 'admin_rpc:', 'endpoint:', 'registered:']) same((await call({ id: kind + f, args: {} })).status, 404, `invoke only reaches what the console shows: ${kind}${f}`);
+  same([(await call({ fn: 'adminList', args: [] })).status, (await post(s, '/_lyn/admin/api/call', { fn: 'adminList', args: [] }, boss)).status], [400, 404], 'and nothing by the name of a function');
 
   // ---- roles and groups ----
-  const roles = (body, method = 'POST') => ask(s, '/_lyn/admin/api/rbac/roles', { method, headers: JSON_ADMIN, body: JSON.stringify(body) });
-  const groups = (body, method = 'POST') => ask(s, '/_lyn/admin/api/rbac/groups', { method, headers: JSON_ADMIN, body: JSON.stringify(body) });
+  const roles = (body, method = 'POST') => ask(s, '/_lyn/admin/api/rbac/roles', { method, headers: boss, body: JSON.stringify(body) });
+  const groups = (body, method = 'POST') => ask(s, '/_lyn/admin/api/rbac/groups', { method, headers: boss, body: JSON.stringify(body) });
   const reader = (await roles({ name: 'Reader', permissions: ['reports.see'] })).json.role;
   const rob2 = await as(s, 4);
   const sees = async () => (await rpc(s, 'forPermission', [], rob2)).status;
@@ -236,8 +240,11 @@ try {
   await groups({ id: g.id, name: 'Night', roleIds: [reader.id], memberIds: ['4'] });
   await groups({ id: g.id }, 'DELETE');
   same(await sees(), 403, 'nor when the group is gone');
-  same((await roles({ id: reader.id, name: 'Staff' })).status, 409, 'two roles do not get one name');
-  for (const url of ['roles', 'groups', 'permissions', 'mutate']) same((await ask(s, `/_lyn/admin/api/rbac/${url}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"name":"x"}' })).status, 403, `rbac/${url} needs the header`);
+  same((await roles({ id: reader.id, name: 'Staff', slug: 'staff' })).status, 422, 'two roles do not get one name');
+  for (const url of ['roles', 'groups', 'permissions']) {
+    const at = headers => ask(s, `/_lyn/admin/api/rbac/${url}`, { method: 'POST', headers, body: '{"name":"x","key":"x"}' });
+    same([(await at({ 'Content-Type': 'application/json', Cookie: picked.cookie })).status, (await at(JSON_ADMIN)).status, (await at({ ...JSON_ADMIN, Cookie: rob2 })).status], [403, 401, 403], `rbac/${url} needs the header and an administrator`);
+  }
 
   // ---- Studio ----
   const studio = (act, body, cookie) => post(s, `/_lyn/studio/api/${act}`, body, { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) });
@@ -257,7 +264,7 @@ try {
     const r = await post(s, '/_lyn/studio/api/env/reveal', { key: 'LONG_API_KEY' }, { 'X-Lyn-Studio': '1', 'Content-Type': 'application/json', ...h });
     check(r.status === 403 && !r.text.includes('0123456789'), `env/reveal with ${what}`, `${r.status} ${r.text}`);
   }
-  for (const file of ['.env', 'bootstrap.cpp', '../secret.lyncpp', '/etc/passwd', 'lyn.json']) same((await studio('ui/export', { file })).status, 400, `no export of ${file}`);
+  for (const file of ['.env', 'app/boot.cpp', '../secret.lyncpp', '/etc/passwd', 'lyn.json']) same((await studio('ui/export', { file })).status, file.includes('..') ? 400 : 404, `no export of ${file}`);
   for (const q of ['DELETE FROM notes', 'SELECT 1; DELETE FROM notes', 'WITH a AS (SELECT 1) DELETE FROM notes', 'SELECT * FROM lyn_sessions', 'SELECT * FROM LYN_SESSIONS', "ATTACH 'x' AS y", 'PRAGMA journal_mode=DELETE'])
     same((await studio('db/query', { sql: q })).status, 403, `not run: ${q}`);
   check((await sql('SELECT COUNT(*) FROM notes')).out.trim() === '7', 'the notes are still there');
@@ -285,25 +292,25 @@ check(weak.code !== 0 && /APP_KEY/.test(weak.out), 'nor with a short one', weak.
 const KEY = { ...PROD, APP_KEY: 'k'.repeat(48) };
 s = await serve(dir, PORT, { env: { ...KEY, LYN_ADMIN_TOKEN: TOKEN } });
 try {
-  for (const url of ['/_lyn/admin', '/_lyn/admin/api/schema', '/_lyn/admin/api/export.csv?table=users', '/_lyn/admin/api/rbac', '/_lyn/studio', '/_lyn/studio/api/db?table=users', '/_lyn/hmr']) same((await ask(s, url)).status, 403, `${url} in production`);
+  for (const [url, want] of [['/_lyn/admin/api/schema', 401], ['/_lyn/admin/api/docs', 401], ['/_lyn/admin/api/rbac', 401], ['/_lyn/studio', 404], ['/_lyn/studio/api/db/rows?table=users', 404], ['/_lyn/studio/api/graph', 404], ['/_lyn/hmr', 403]]) same((await ask(s, url, { headers: JSON_ADMIN })).status, want, `${url} in production`);
   for (const id of [undefined, '1']) { const r = await post(s, '/_lyn/admin/api/dev-login', { id }, JSON_ADMIN); same([r.status, r.cookie], [403, ''], 'dev-login in production'); }
-  same((await ask(s, '/_lyn/admin', { headers: { 'X-Lyn-Admin-Token': TOKEN } })).status, 200, 'the token opens the console');
-  for (const t of ['', TOKEN.slice(0, -1), TOKEN + 'x', TOKEN.toUpperCase()]) same((await ask(s, '/_lyn/admin', { headers: { 'X-Lyn-Admin-Token': t } })).status, 403, 'another token does not');
-  for (const [id, want] of [[1, 200], [3, 403], [4, 403], [5, 403], [6, 403]]) same((await ask(s, '/_lyn/admin/api/schema', { headers: { Cookie: await as(s, id) } })).status, want, `in production the console is for administrators: account ${id}`);
+  same((await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, 'X-Lyn-Admin-Token': TOKEN } })).status, 200, 'the token opens the console');
+  for (const t of ['', TOKEN.slice(0, -1), TOKEN + 'x', TOKEN.toUpperCase()]) same((await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, 'X-Lyn-Admin-Token': t } })).status, 401, 'another token does not');
+  for (const [id, want] of [[1, 200], [3, 403], [4, 403], [5, 403], [6, 403]]) same((await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, Cookie: await as(s, id) } })).status, want, `in production the console is for administrators: account ${id}`);
 
   // the console's own sign-in page
   const enter = (email, password) => post(s, '/_lyn/admin/api/login', { email, password }, JSON_ADMIN);
-  const open = async cookie => (await ask(s, '/_lyn/admin/api/schema', { headers: { Cookie: cookie } })).status;
+  const open = async cookie => (await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, Cookie: cookie } })).status;
   const guestPage = await ask(s, '/_lyn/admin'), memberPage = await ask(s, '/_lyn/admin', { headers: { Cookie: await as(s, 3) } });
-  check(guestPage.status === 403 && /type="password"/.test(guestPage.text) && !/data-fn|data-view/.test(guestPage.text), 'a guest gets the sign-in page at the address of the console', guestPage.text.slice(0, 300));
+  check(guestPage.status === 200 && /type="password"/.test(guestPage.text) && !/api\/invoke/.test(guestPage.text), 'a guest gets the sign-in page at the address of the console', guestPage.text.slice(0, 300));
   check(memberPage.status === 403 && /Access Denied/.test(memberPage.text), 'a member is told why not', memberPage.text.slice(0, 300));
   const loginPage = await ask(s, '/_lyn/admin/login');
-  check(loginPage.status === 200 && !/Ann|data-dev-id="/.test(loginPage.text), 'the sign-in page names no account');
+  check(loginPage.status === 200 && !/Ann|ann@/.test(loginPage.text), 'the sign-in page names no account');
   const a = await enter('ann@x.y', 'right-password');
   same([a.status, await open(a.cookie)], [200, 200], 'an administrator signs in there');
   check(!/password|scrypt|pbkdf|TOKEN-/.test(a.text), 'the answer holds no password', a.text);
   same([(await enter('max@x.y', 'right-password')).status, (await enter('ann@x.y', 'wrong')).status, (await enter('nobody@x.y', 'wrong')).status], [403, 401, 401], 'a manager or a wrong password does not');
-  const sqlp = q => run(['-batch', path.join(dir, 'data/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' });
+  const sqlp = q => run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' });
   await sqlp("UPDATE users SET role='member' WHERE id=1");
   same(await open(a.cookie), 403, 'who is no administrator any more is out at once');
   await sqlp("UPDATE users SET role='admin' WHERE id=1");
@@ -319,13 +326,13 @@ try {
 let envAdmin;
 s = await serve(dir, PORT, { env: { ...KEY, LYN_ADMIN_TOKEN: 'short', LYN_ADMIN_PASSWORD: 'the-operator-password' } });
 try {
-  same((await ask(s, '/_lyn/admin', { headers: { 'X-Lyn-Admin-Token': 'short' } })).status, 403, 'a short token never opens it');
+  same((await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, 'X-Lyn-Admin-Token': 'short' } })).status, 401, 'a short token never opens it');
   same((await post(s, '/_lyn/admin/api/login', { email: 'admin', password: 'not-it' }, JSON_ADMIN)).status, 401, 'LYN_ADMIN_PASSWORD: a wrong one');
   envAdmin = await post(s, '/_lyn/admin/api/login', { email: 'admin', password: 'the-operator-password' }, JSON_ADMIN);
-  same([envAdmin.status, (await ask(s, '/_lyn/admin/api/schema', { headers: { Cookie: envAdmin.cookie } })).status, (await rpc(s, 'forAdmin', [], envAdmin.cookie)).status], [200, 200, 401], 'the right one opens the console, and no account of the app');
+  same([envAdmin.status, (await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, Cookie: envAdmin.cookie } })).status, (await rpc(s, 'forAdmin', [], envAdmin.cookie)).status], [200, 200, 401], 'the right one opens the console, and no account of the app');
 } finally { await s.stop(); }
 s = await serve(dir, PORT, { env: { ...KEY, LYN_ADMIN_PASSWORD: 'a-new-operator-password' } });
-try { same((await ask(s, '/_lyn/admin/api/schema', { headers: { Cookie: envAdmin.cookie } })).status, 403, 'another LYN_ADMIN_PASSWORD ends the sessions made with the old one'); } finally { await s.stop(); }
+try { same((await ask(s, '/_lyn/admin/api/schema', { headers: { ...JSON_ADMIN, Cookie: envAdmin.cookie } })).status, 401, 'another LYN_ADMIN_PASSWORD ends the sessions made with the old one'); } finally { await s.stop(); }
 
 // ---- behind a proxy: a visitor is counted by the address that the proxy added, however long the list in front of it is ----
 s = await serve(dir, PORT, { env: { LYN_JOBS: 'off', TRUSTED_PROXIES: '127.0.0.1' } });
@@ -344,24 +351,24 @@ fs.symlinkSync(path.join(dir, '.env'), path.join(dir, 'public/link.txt'));
 s = await serve(dir, PORT, { env: { LYN_JOBS: 'off' } });
 try {
   same((await ask(s, '/ok.txt')).text, 'OK', 'a public file');
-  for (const u of ['/.env', '/../.env', '/%2e%2e/.env', '/..%2f.env', '/.hidden', '/link.txt', '/%2ehidden', '/ok.txt%00.html', '/lyn.json', '/data/app.sqlite', '/bootstrap.cpp', '/ui/actions.lyncpp', '/_lyn/../.env', '/_lyn/assets/../../lyn.json', '/%252e%252e/.env'])
+  for (const u of ['/.env', '/../.env', '/%2e%2e/.env', '/..%2f.env', '/.hidden', '/link.txt', '/%2ehidden', '/ok.txt%00.html', '/lyn.json', '/database/app.sqlite', '/app/boot.cpp', '/ui/actions.lyncpp', '/_lyn/../.env', '/_lyn/assets/../../lyn.json', '/%252e%252e/.env'])
     { const r = await ask(s, u); check(r.status >= 400 && !/SECRET_IN_ENV|HIDDEN|SQLite/.test(r.text), `not served: ${u}`, `${r.status} ${r.text.slice(0, 60)}`); }
 } finally { await s.stop(); }
 
 // ---- migrations ----
 const mig = app('migrations', {
   'ui/pages/index.lyncpp': page('Index', ''),
-  'migrations/001_a.sql': "CREATE TABLE a (x TEXT);\nINSERT INTO a VALUES ('one; two');\n-- down\nDROP TABLE a;\n",
-  'migrations/002_b.sql': 'CREATE TABLE b (x TEXT);\n-- down\nDROP TABLE b;\n',
+  'database/migrations/001_a.sql': "CREATE TABLE a (x TEXT);\nINSERT INTO a VALUES ('one; two');\n-- down\nDROP TABLE a;\n",
+  'database/migrations/002_b.sql': 'CREATE TABLE b (x TEXT);\n-- down\nDROP TABLE b;\n',
 });
-const tables = async () => (await run(['-batch', path.join(mig, 'data/app.sqlite'), "SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE type='table' AND name IN ('a','b','c') ORDER BY name)"], { bin: 'sqlite3' })).out.trim();
+const tables = async () => (await run(['-batch', path.join(mig, 'database/app.sqlite'), "SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE type='table' AND name IN ('a','b','c') ORDER BY name)"], { bin: 'sqlite3' })).out.trim();
 same([(await run(['migrate', mig])).code, await tables()], [0, 'a,b'], 'migrate runs what has not run');
 check(/Nothing to do/.test((await run(['migrate', mig])).out), 'and not twice');
-fs.writeFileSync(path.join(mig, 'migrations/003_c.sql'), 'CREATE TABLE c (x TEXT);\nCREATE TABLE a (x TEXT);\n');
+fs.writeFileSync(path.join(mig, 'database/migrations/003_c.sql'), 'CREATE TABLE c (x TEXT);\nCREATE TABLE a (x TEXT);\n');
 const broken = await run(['migrate', mig]);
 check(broken.code === 1 && /003_c\.sql.*already exists/.test(broken.out), 'a mistake is named', broken.out);
 same(await tables(), 'a,b', 'and leaves nothing half done');
-fs.rmSync(path.join(mig, 'migrations/003_c.sql'));
+fs.rmSync(path.join(mig, 'database/migrations/003_c.sql'));
 same([(await run(['migrate', mig, '--back'])).code, await tables()], [0, ''], 'migrate --back undoes the last batch');
 
 // ---- what isn't understood is refused, not ignored ----

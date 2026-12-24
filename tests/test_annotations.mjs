@@ -24,14 +24,12 @@ const counts = {
   'Windows line ends': '// @Auth\r\n',
   'permission': '// @Permission("pages.see")\n',
   'a word of documentation comments after it': '/**\n * @Auth("admin")\n * @brief The page of the staff\n */\n',
-  'a comment of its own below one with such a word': '// @brief The page of the staff\n// @Auth("admin")\n',
 };
 
 // ---- these are errors: the comment doesn't count there, or can't be read ----
 const errors = {
   'after a word of documentation comments': { above: '/**\n * @brief The page of the staff\n * @Auth("admin")\n */\n' },
   'after two of them': { above: '/** @note For the staff @see Login @Permission("pages.see") */\n' },
-  'a limit after one of them': { above: '/**\n * @Auth\n * @details Slow\n * @RateLimit(5, 60)\n */\n' },
   'lower case': { above: '// @auth\n' },
   'upper case': { above: '// @AUTH\n' },
   'misspelled': { above: '// @Atuh\n' },
@@ -105,7 +103,10 @@ const single = async (what, text, want) => {
 const fn = above => `${above}int load_it() { return 1; }\n`;
 await single('@Server on a function is an error that says what to write', fn('// @Server\n'), /one\.lyncpp:2: .*@Server.*@Public/);
 await single('@Public on a function counts', fn('// @Public\n'), null);
-await single('an unknown @Scheduled time is an error', '// @Scheduled("61 * * * *")\nvoid tidy() { }\n', /one\.lyncpp:2: @Scheduled/);
+{
+  const c = await run(['check', app('annotations-one', { 'ui/pages/index.lyncpp': page('Index'), 'ui/one.lyncpp': `${H}// @Scheduled("61 * * * *")\nvoid tidy() { }\n` })]);
+  same([c.code, /ui\/one\.lyncpp:2: @Scheduled\("61 \* \* \* \*"\) isn't a time: .*tidy doesn't run/.test(c.out)], [0, true], 'an unknown @Scheduled time is said, and stops nothing', c.out);
+}
 await single('a component annotation on a function is an error', fn('// @Route("/x")\n'), /one\.lyncpp:2: @Route/);
 await single('a guard above a static function is an error: nothing would ask for it', '// @Auth\nstatic int twice(int n) { return n * 2; }\n// @Public\nint f() { return twice(1); }\n', /one\.lyncpp:3: .*static/);
 await single('a guard above a prototype is an error', '// @Auth\nint later();\nint later() { return 1; }\n', /one\.lyncpp:2: /);

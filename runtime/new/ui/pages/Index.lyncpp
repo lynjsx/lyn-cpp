@@ -3,9 +3,8 @@
 namespace app::pages {
 using namespace app::components;
 
-// The page /
+// The page /. Its title is the name in lyn.json, until it has one of its own: lyn::Page::title("Tickets");
 lyn::Node Index() {
-    lyn::Page::title("My app");
     return (
         <section>
             <h1>It works</h1>

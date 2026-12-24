@@ -4,9 +4,11 @@
 #include "lyn_core.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 /* =========================================================================
@@ -19,7 +21,7 @@ static bool ends_here(const char *p) {
     return !*q || (*q == '#' && q > p);
 }
 
-/* A value of .env, without the quotes around it and without the comment behind it. In quotes, # is a sign as any other. */
+/* What stands behind the = of a line: "it # is" # a comment -> it # is */
 static char *dotenv_value(const char *raw) {
     char *v = lyn_trim_alloc(raw);
     if (*v == '"' || *v == '\'') { /* to its quote: the first one with nothing but a comment behind it */
@@ -36,10 +38,14 @@ static char *dotenv_value(const char *raw) {
     return out;
 }
 
-static void parse_dotenv(LynVal *vars, const char *path) {
-    char *txt = lyn_read_file_alloc(path, NULL);
-    if (!txt) return;
-    char *line = strncmp(txt, "\xEF\xBB\xBF", 3) == 0 ? txt + 3 : txt; /* (a byte order mark is no part of the first name) */
+/* False: the file is there and can't be read, or isn't text (as UTF-16 it would be a file without settings) */
+static bool parse_dotenv(LynVal *vars, const char *path) {
+    size_t len = 0;
+    struct stat st;
+    char *txt = lyn_read_file_alloc(path, &len);
+    if (!txt) return lstat(path, &st) != 0 && (errno == ENOENT || errno == ENOTDIR);
+    if (memchr(txt, 0, len)) { free(txt); return false; }
+    char *line = strncmp(txt, "\xEF\xBB\xBF", 3) == 0 ? txt + 3 : txt;
     while (line && *line) {
         char *nl = strchr(line, '\n');
         if (nl) *nl = '\0';
@@ -59,27 +65,53 @@ static void parse_dotenv(LynVal *vars, const char *path) {
         line = nl ? nl + 1 : NULL;
     }
     free(txt);
+    return true;
 }
 
-void lyn_env_init(LynEnv *e, const char *project_dir) {
+/* Production, unless LYN_ENV or APP_ENV says development in a word that Lyn knows, or neither says anything. A name of
+ * somebody's own ("staging", a typing error) may well be a live site: that is said once. */
+static bool says_production(const LynEnv *e) {
+    static const char *const NAMES[] = {"LYN_ENV", "APP_ENV", NULL}, *const KNOWN[] = {"development", "dev", "local", "test", "testing", "production", "prod", NULL};
+    static char told[80];
+    for (int i = 0; NAMES[i]; i++) {
+        char *name = lyn_trim_alloc(lyn_env_get(e, NAMES[i], ""));
+        if (!*name) { free(name); continue; } /* (LYN_ENV= says nothing) */
+        int k = 0;
+        while (KNOWN[k] && lyn_strcasecmp(name, KNOWN[k]) != 0) k++;
+        if (!KNOWN[k]) {
+            char shown[80];
+            snprintf(shown, sizeof(shown), "%.60s", name);
+            for (char *p = shown; *p; p++) if ((unsigned char)*p < 0x20 || *p == 0x7f) *p = ' ';
+            if (strcmp(told, shown) != 0) fprintf(stderr, "[lyn] %s is \"%s\", a name Lyn doesn't know: this counts as production. For development write \"local\"\n", NAMES[i], shown);
+            snprintf(told, sizeof(told), "%s", shown);
+        }
+        free(name);
+        return k >= 5;
+    }
+    return false;
+}
+
+void lyn_env_init(LynEnv *e, const char *project_dir) { lyn_env_init_in(e, project_dir, NULL); }
+
+void lyn_env_init_in(LynEnv *e, const char *project_dir, const char *cache_dir) {
     memset(e, 0, sizeof(*e));
     e->vars = lyn_obj();
     if (project_dir && *project_dir) {
-        char p[1024];
+        char p[4200];
         snprintf(p, sizeof(p), "%s/.env", project_dir);
-        parse_dotenv(e->vars, p);
+        e->unreadable = !parse_dotenv(e->vars, p);
     }
-    const char *app_env = lyn_env_get(e, "LYN_ENV", lyn_env_get(e, "APP_ENV", "development"));
-    e->is_prod = (lyn_strcasecmp(app_env, "production") == 0 || lyn_strcasecmp(app_env, "prod") == 0);
+    e->is_prod = says_production(e) || e->unreadable;
     const char *key = lyn_env_get(e, "APP_KEY", "");
     if (key && *key) {
         e->app_key = lyn_strdup(key);
     } else if (!e->is_prod) {
         /* Development without a key: a random one, kept in the project's cache folder so that a
          * restart doesn't sign everybody out. Only this account can read it. */
-        char kp[1200] = "";
+        char kp[4200] = "";
         if (project_dir && *project_dir) {
-            snprintf(kp, sizeof(kp), "%s/.lyn-cache/dev-key", project_dir);
+            if (cache_dir) snprintf(kp, sizeof(kp), "%s/dev-key", cache_dir);
+            else snprintf(kp, sizeof(kp), "%s/.lyn-cache/dev-key", project_dir);
             char *k = lyn_read_file_alloc(kp, NULL);
             if (k && strlen(k) == 64) e->app_key = k; else free(k);
         }
@@ -115,6 +147,10 @@ bool lyn_env_is_prod(const LynEnv *e) {
 
 bool lyn_env_validate_app_key(const LynEnv *e, char *err_buf, size_t err_cap) {
     if (!e) return false;
+    if (e->unreadable) {
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, ".env is there and can't be read: is it text, and may this user read it? Without it the app would run with other settings");
+        return false;
+    }
     if (e->is_prod) {
         const char *k = lyn_env_get(e, "APP_KEY", "");
         if (!k || strlen(k) < 32) {
@@ -192,10 +228,53 @@ static LynVal *params1(const char *a) { LynVal *p = lyn_arr(); lyn_arr_push(p, l
 /* A database that leaks holds no usable session id */
 static void store_key(const char *sid, char out[65]) { lyn_sha256_hex((const uint8_t *)sid, strlen(sid), out); }
 
+/* The Admin Console's own sign-in (LYN_ADMIN_PASSWORD) needs no table, so it must not depend on one
+ * either: while the database can't be written, those sessions, and only those, stay in memory. */
+#define MEMORY_SESSIONS 32
+static struct { char key[65]; char *data; int64_t born, seen; } memory[MEMORY_SESSIONS];
+
+static void memory_delete(const char *key) {
+    lyn_rt_lock();
+    for (int i = 0; i < MEMORY_SESSIONS; i++)
+        if (memory[i].data && !strcmp(memory[i].key, key)) { free(memory[i].data); memory[i].data = NULL; }
+    lyn_rt_unlock();
+}
+
+static void memory_save(const LynSession *s, const char *key, const char *json, int64_t now) {
+    memory_delete(key);
+    if (!lyn_obj_has(s->data, "_lyn_admin_mark")) return;
+    lyn_rt_lock();
+    int at = 0;
+    for (int i = 0; i < MEMORY_SESSIONS; i++) {
+        if (!memory[i].data) { at = i; break; }
+        if (memory[i].seen < memory[at].seen) at = i;
+    }
+    free(memory[at].data);
+    memory[at].data = lyn_strdup(json);
+    snprintf(memory[at].key, sizeof memory[at].key, "%s", key);
+    memory[at].born = lyn_obj_get_int(s->data, "_born", now);
+    memory[at].seen = now;
+    lyn_rt_unlock();
+}
+
+static LynVal *memory_load(const char *key, int64_t now) {
+    LynVal *data = NULL;
+    lyn_rt_lock();
+    for (int i = 0; i < MEMORY_SESSIONS && !data; i++) {
+        if (!memory[i].data || strcmp(memory[i].key, key)) continue;
+        if (memory[i].seen < now - SESSION_IDLE || memory[i].born < now - SESSION_MAX) break;
+        memory[i].seen = now;
+        data = lyn_json_parse(memory[i].data, NULL, 0);
+    }
+    lyn_rt_unlock();
+    return data;
+}
+
 static void store_delete(LynSession *s) {
     if (!s->store) return;
     char key[65];
     store_key(lyn_obj_get_str(s->data, "_sid", ""), key);
+    memory_delete(key);
     LynVal *p = params1(key);
     lyn_db_exec(s->store, "DELETE FROM lyn_sessions WHERE id = ?", p);
     lyn_free(p);
@@ -219,6 +298,7 @@ static void store_save(LynSession *s) {
     lyn_arr_push(p, lyn_str(key)); lyn_arr_push(p, lyn_str(uid)); lyn_arr_push(p, lyn_str(json));
     lyn_arr_push(p, lyn_int(lyn_obj_get_int(s->data, "_born", now))); lyn_arr_push(p, lyn_int(now));
     lyn_db_exec(s->store, "INSERT OR REPLACE INTO lyn_sessions (id, user_id, data, born, seen) VALUES (?, ?, ?, ?, ?)", p);
+    if (s->store->last_err[0]) memory_save(s, key, json, now);
     lyn_free(p); free(json); free(uid);
     p = lyn_arr();
     lyn_arr_push(p, lyn_int(now - SESSION_IDLE)); lyn_arr_push(p, lyn_int(now - SESSION_MAX));
@@ -233,6 +313,7 @@ static LynVal *store_load(LynSession *s, const char *sid) {
     LynVal *p = params1(key);
     LynVal *row = lyn_db_query_one(s->store, "SELECT data, born, seen FROM lyn_sessions WHERE id = ?", p);
     lyn_free(p);
+    if (!row && s->store->last_err[0]) return memory_load(key, now);
     LynVal *data = NULL;
     if (row && lyn_obj_get_int(row, "seen", 0) >= now - SESSION_IDLE && lyn_obj_get_int(row, "born", 0) >= now - SESSION_MAX)
         data = lyn_json_parse(lyn_obj_get_str(row, "data", ""), NULL, 0);
@@ -404,15 +485,25 @@ char *lyn_token_sign(const char *secret, const char *typ, const char *aud,
     return lynbuf_steal(&msg);
 }
 
+/* The tokens that were revoked, {id: until}. NULL: the file is there and can't be read, so nobody knows which they are */
+static LynVal *revoked_tokens(const char *file) {
+    struct stat st;
+    char *raw = lyn_read_file_alloc(file, NULL);
+    if (!raw) return lstat(file, &st) != 0 && (errno == ENOENT || errno == ENOTDIR) ? lyn_obj() : NULL;
+    LynVal *map = lyn_json_parse(raw, NULL, 0);
+    free(raw);
+    if (map && map->type == LYN_OBJ) return map;
+    lyn_free(map);
+    return NULL;
+}
+
 bool lyn_token_revoke(const char *revocation_file, const char *jti, int64_t exp_ts) {
     if (!revocation_file || !jti || !*jti) return false;
-    LynVal *map = NULL;
-    char *raw = lyn_read_file_alloc(revocation_file, NULL);
-    if (raw) {
-        map = lyn_json_parse(raw, NULL, 0);
-        free(raw);
+    LynVal *map = revoked_tokens(revocation_file);
+    if (!map) { /* writing a new one would bring the others back */
+        fprintf(stderr, "[lyn] %s can't be read: the token isn't revoked, and every token that can be is refused\n", revocation_file);
+        return false;
     }
-    if (!map || map->type != LYN_OBJ) { lyn_free(map); map = lyn_obj(); }
     int64_t now = (int64_t)time(NULL);
     /* Prune expired revocations */
     LynVal *clean = lyn_obj();
@@ -429,11 +520,8 @@ bool lyn_token_revoke(const char *revocation_file, const char *jti, int64_t exp_
 
 bool lyn_token_is_revoked(const char *revocation_file, const char *jti) {
     if (!revocation_file || !jti || !*jti) return false;
-    char *raw = lyn_read_file_alloc(revocation_file, NULL);
-    if (!raw) return false;
-    LynVal *map = lyn_json_parse(raw, NULL, 0);
-    free(raw);
-    bool rev = (map && map->type == LYN_OBJ && lyn_obj_has(map, jti));
+    LynVal *map = revoked_tokens(revocation_file);
+    bool rev = !map || lyn_obj_has(map, jti);
     lyn_free(map);
     return rev;
 }
@@ -542,6 +630,7 @@ static const char *RBAC_SCHEMA_SQL =
     "CREATE TABLE IF NOT EXISTS lyn_role_permissions (role_name TEXT NOT NULL, permission_name TEXT NOT NULL, effect TEXT NOT NULL DEFAULT 'allow', PRIMARY KEY (role_name, permission_name));"
     "CREATE TABLE IF NOT EXISTS lyn_user_roles (user_id TEXT NOT NULL, role_name TEXT NOT NULL, PRIMARY KEY (user_id, role_name));"
     "CREATE TABLE IF NOT EXISTS lyn_user_permissions (user_id TEXT NOT NULL, permission_name TEXT NOT NULL, effect TEXT NOT NULL DEFAULT 'allow', PRIMARY KEY (user_id, permission_name));"
+    "CREATE TABLE IF NOT EXISTS lyn_role_ids (id INTEGER PRIMARY KEY AUTOINCREMENT);" /* empty: SQLite remembers which ids were used */
     "CREATE TABLE IF NOT EXISTS lyn_rbac_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '');"
     "CREATE TABLE IF NOT EXISTS lyn_rbac_group_roles (group_id INTEGER NOT NULL, role_name TEXT NOT NULL, PRIMARY KEY (group_id, role_name));"
     "CREATE TABLE IF NOT EXISTS lyn_rbac_group_members (group_id INTEGER NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (group_id, user_id));"
@@ -569,9 +658,28 @@ void lyn_perms_free(LynPermissions *p) {
     free(p);
 }
 
+/* A column that came with a later version, for a table that is there already */
+static void add_column(LynDb *db, const char *table, const char *column, const char *type) {
+    char sql[200];
+    snprintf(sql, sizeof(sql), "SELECT name FROM pragma_table_info('%s') WHERE name = '%s'", table, column);
+    LynVal *there = lyn_db_query_one(db, sql, NULL);
+    if (!there) {
+        snprintf(sql, sizeof(sql), "ALTER TABLE %s ADD COLUMN %s %s", table, column, type);
+        lyn_db_exec(db, sql, NULL);
+    }
+    lyn_free(there);
+}
+
 bool lyn_perms_ensure_schema(LynPermissions *p) {
     if (!p || !p->db) return true;
-    return lyn_db_exec_script(p->db, RBAC_SCHEMA_SQL);
+    bool ok = lyn_db_exec_script(p->db, RBAC_SCHEMA_SQL);
+    if (ok) { /* what the Access Control tab calls a role or permission, and which ones it made */
+        add_column(p->db, "lyn_roles", "label", "TEXT DEFAULT ''");
+        add_column(p->db, "lyn_roles", "system", "INTEGER NOT NULL DEFAULT 0"); /* 1: code defines it */
+        add_column(p->db, "lyn_permissions", "label", "TEXT DEFAULT ''");
+        add_column(p->db, "lyn_permissions", "custom", "INTEGER DEFAULT 0");
+    }
+    return ok;
 }
 
 static void rbac_audit(LynPermissions *p, const char *action, const char *target, const char *detail) {
@@ -610,14 +718,22 @@ static void arr_remove_str(LynVal *arr, const char *s) {
     }
 }
 
+/* false when the database didn't take it: then nothing was given or taken away, and whoever asked for it has to hear that */
+static bool rbac_write(LynPermissions *p, const char *sql, LynVal *args) {
+    bool ok = lyn_db_exec(p->db, sql, args) >= 0;
+    lyn_free(args);
+    return ok;
+}
+
 bool lyn_perms_define_role(LynPermissions *p, const char *role, const char *desc) {
     if (!p || !role || !*role) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_str(role));
         lyn_arr_push(a, lyn_str(desc ? desc : ""));
-        lyn_db_exec(p->db, "INSERT OR REPLACE INTO lyn_roles (name, description) VALUES (?, ?)", a);
-        lyn_free(a);
+        /* (not INSERT OR REPLACE: the row, and with it the role's number, stays) */
+        ok = rbac_write(p, "INSERT INTO lyn_roles (name, description, system) VALUES (?, ?, 1) ON CONFLICT(name) DO UPDATE SET description = excluded.description, system = 1", a) && ok;
     } else {
         LynVal *r = lyn_obj_get(p->roles, role);
         if (!r) {
@@ -628,43 +744,41 @@ bool lyn_perms_define_role(LynPermissions *p, const char *role, const char *desc
         }
         lyn_obj_set_str(r, "description", desc ? desc : "");
     }
-    rbac_audit(p, "define_role", role, desc);
-    return true;
+    if (ok) rbac_audit(p, "define_role", role, desc);
+    return ok;
 }
 
 bool lyn_perms_define_perm(LynPermissions *p, const char *perm, const char *group, const char *desc) {
     if (!p || !perm || !*perm) return false;
     const char *g = (group && *group) ? group : "general";
+    bool ok = true;
     if (p->db) {
         LynVal *ga = lyn_arr(); lyn_arr_push(ga, lyn_str(g));
-        lyn_db_exec(p->db, "INSERT OR IGNORE INTO lyn_permission_groups (name, description) VALUES (?, '')", ga);
-        lyn_free(ga);
+        ok = rbac_write(p, "INSERT OR IGNORE INTO lyn_permission_groups (name, description) VALUES (?, '')", ga) && ok;
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_str(perm)); lyn_arr_push(a, lyn_str(g)); lyn_arr_push(a, lyn_str(desc ? desc : ""));
-        lyn_db_exec(p->db, "INSERT OR REPLACE INTO lyn_permissions (name, group_name, description) VALUES (?, ?, ?)", a);
-        lyn_free(a);
+        ok = rbac_write(p, "INSERT INTO lyn_permissions (name, group_name, description) VALUES (?, ?, ?) "
+                           "ON CONFLICT(name) DO UPDATE SET group_name = excluded.group_name, description = excluded.description", a) && ok;
     } else {
         LynVal *o = lyn_obj();
         lyn_obj_set_str(o, "group", g);
         lyn_obj_set_str(o, "description", desc ? desc : "");
         lyn_obj_set(p->perms, perm, o);
     }
-    return true;
+    return ok;
 }
 
 static bool set_role_perm(LynPermissions *p, const char *role, const char *perm, const char *effect) {
     if (!p || !role || !perm) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *ra = lyn_arr(); lyn_arr_push(ra, lyn_str(role));
-        lyn_db_exec(p->db, "INSERT OR IGNORE INTO lyn_roles (name) VALUES (?)", ra);
-        lyn_free(ra);
+        ok = rbac_write(p, "INSERT OR IGNORE INTO lyn_roles (name) VALUES (?)", ra) && ok;
         LynVal *pa = lyn_arr(); lyn_arr_push(pa, lyn_str(perm));
-        lyn_db_exec(p->db, "INSERT OR IGNORE INTO lyn_permissions (name) VALUES (?)", pa);
-        lyn_free(pa);
+        ok = rbac_write(p, "INSERT OR IGNORE INTO lyn_permissions (name) VALUES (?)", pa) && ok;
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_str(role)); lyn_arr_push(a, lyn_str(perm)); lyn_arr_push(a, lyn_str(effect));
-        lyn_db_exec(p->db, "INSERT OR REPLACE INTO lyn_role_permissions (role_name, permission_name, effect) VALUES (?, ?, ?)", a);
-        lyn_free(a);
+        ok = rbac_write(p, "INSERT OR REPLACE INTO lyn_role_permissions (role_name, permission_name, effect) VALUES (?, ?, ?)", a) && ok;
     } else {
         LynVal *r = lyn_obj_get(p->roles, role);
         if (!r) { lyn_perms_define_role(p, role, ""); r = lyn_obj_get(p->roles, role); }
@@ -676,8 +790,8 @@ static bool set_role_perm(LynPermissions *p, const char *role, const char *perm,
             arr_add_unique(lyn_obj_get(r, "allow"), perm);
         }
     }
-    rbac_audit(p, strcmp(effect, "deny") == 0 ? "deny_role" : "grant_role", role, perm);
-    return true;
+    if (ok) rbac_audit(p, strcmp(effect, "deny") == 0 ? "deny_role" : "grant_role", role, perm);
+    return ok;
 }
 
 bool lyn_perms_grant_role(LynPermissions *p, const char *role, const char *perm) {
@@ -689,10 +803,10 @@ bool lyn_perms_deny_role(LynPermissions *p, const char *role, const char *perm) 
 
 bool lyn_perms_revoke_role_perm(LynPermissions *p, const char *role, const char *perm) {
     if (!p || !role || !perm) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(role)); lyn_arr_push(a, lyn_str(perm));
-        lyn_db_exec(p->db, "DELETE FROM lyn_role_permissions WHERE role_name = ? AND permission_name = ?", a);
-        lyn_free(a);
+        ok = rbac_write(p, "DELETE FROM lyn_role_permissions WHERE role_name = ? AND permission_name = ?", a) && ok;
     } else {
         LynVal *r = lyn_obj_get(p->roles, role);
         if (r) {
@@ -700,46 +814,46 @@ bool lyn_perms_revoke_role_perm(LynPermissions *p, const char *role, const char 
             arr_remove_str(lyn_obj_get(r, "deny"), perm);
         }
     }
-    rbac_audit(p, "revoke_role_perm", role, perm);
-    return true;
+    if (ok) rbac_audit(p, "revoke_role_perm", role, perm);
+    return ok;
 }
 
 bool lyn_perms_assign_user_role(LynPermissions *p, const char *user_id, const char *role) {
     if (!p || !user_id || !role) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(user_id)); lyn_arr_push(a, lyn_str(role));
-        lyn_db_exec(p->db, "INSERT OR IGNORE INTO lyn_user_roles (user_id, role_name) VALUES (?, ?)", a);
-        lyn_free(a);
+        ok = rbac_write(p, "INSERT OR IGNORE INTO lyn_user_roles (user_id, role_name) VALUES (?, ?)", a) && ok;
     } else {
         LynVal *ur = lyn_obj_get(p->u_roles, user_id);
         if (!ur) { ur = lyn_arr(); lyn_obj_set(p->u_roles, user_id, ur); }
         arr_add_unique(ur, role);
     }
-    rbac_audit(p, "assign_role", user_id, role);
-    return true;
+    if (ok) rbac_audit(p, "assign_role", user_id, role);
+    return ok;
 }
 
 bool lyn_perms_unassign_user_role(LynPermissions *p, const char *user_id, const char *role) {
     if (!p || !user_id || !role) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(user_id)); lyn_arr_push(a, lyn_str(role));
-        lyn_db_exec(p->db, "DELETE FROM lyn_user_roles WHERE user_id = ? AND role_name = ?", a);
-        lyn_free(a);
+        ok = rbac_write(p, "DELETE FROM lyn_user_roles WHERE user_id = ? AND role_name = ?", a) && ok;
     } else {
         LynVal *ur = lyn_obj_get(p->u_roles, user_id);
         if (ur) arr_remove_str(ur, role);
     }
-    rbac_audit(p, "unassign_role", user_id, role);
-    return true;
+    if (ok) rbac_audit(p, "unassign_role", user_id, role);
+    return ok;
 }
 
 static bool set_user_perm(LynPermissions *p, const char *user_id, const char *perm, const char *effect) {
     if (!p || !user_id || !perm) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *a = lyn_arr();
         lyn_arr_push(a, lyn_str(user_id)); lyn_arr_push(a, lyn_str(perm)); lyn_arr_push(a, lyn_str(effect));
-        lyn_db_exec(p->db, "INSERT OR REPLACE INTO lyn_user_permissions (user_id, permission_name, effect) VALUES (?, ?, ?)", a);
-        lyn_free(a);
+        ok = rbac_write(p, "INSERT OR REPLACE INTO lyn_user_permissions (user_id, permission_name, effect) VALUES (?, ?, ?)", a) && ok;
     } else {
         LynVal *up = lyn_obj_get(p->u_perms, user_id);
         if (!up) {
@@ -756,8 +870,8 @@ static bool set_user_perm(LynPermissions *p, const char *user_id, const char *pe
             arr_add_unique(lyn_obj_get(up, "allow"), perm);
         }
     }
-    rbac_audit(p, strcmp(effect, "deny") == 0 ? "deny_user" : "grant_user", user_id, perm);
-    return true;
+    if (ok) rbac_audit(p, strcmp(effect, "deny") == 0 ? "deny_user" : "grant_user", user_id, perm);
+    return ok;
 }
 
 bool lyn_perms_grant_user(LynPermissions *p, const char *user_id, const char *perm) {
@@ -768,10 +882,10 @@ bool lyn_perms_deny_user(LynPermissions *p, const char *user_id, const char *per
 }
 bool lyn_perms_revoke_user_perm(LynPermissions *p, const char *user_id, const char *perm) {
     if (!p || !user_id || !perm) return false;
+    bool ok = true;
     if (p->db) {
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(user_id)); lyn_arr_push(a, lyn_str(perm));
-        lyn_db_exec(p->db, "DELETE FROM lyn_user_permissions WHERE user_id = ? AND permission_name = ?", a);
-        lyn_free(a);
+        ok = rbac_write(p, "DELETE FROM lyn_user_permissions WHERE user_id = ? AND permission_name = ?", a) && ok;
     } else {
         LynVal *up = lyn_obj_get(p->u_perms, user_id);
         if (up) {
@@ -779,7 +893,7 @@ bool lyn_perms_revoke_user_perm(LynPermissions *p, const char *user_id, const ch
             arr_remove_str(lyn_obj_get(up, "deny"), perm);
         }
     }
-    return true;
+    return ok;
 }
 
 /* Wildcard pattern matcher: supports *, tasks.*, tasks:*, *:read */
@@ -806,17 +920,19 @@ bool lyn_perm_match_pattern(const char *pat, const char *target) {
     return *p == '\0';
 }
 
-LynVal *lyn_perms_user_roles(LynPermissions *p, const char *user_id) {
+/* *read: false when the database can't say it */
+static LynVal *user_roles(LynPermissions *p, const char *user_id, bool *read) {
     LynVal *out = lyn_arr();
     if (!p || !user_id) return out;
     if (p->db) {
         /* assigned to the account, or to a group it is in */
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(user_id)); lyn_arr_push(a, lyn_str(user_id));
-        LynVal *rows = lyn_db_query(p->db,
+        LynVal *rows = lyn_db_try(p->db,
             "SELECT role_name FROM lyn_user_roles WHERE user_id = ? UNION "
-            "SELECT r.role_name FROM lyn_rbac_group_roles r JOIN lyn_rbac_group_members m ON m.group_id = r.group_id WHERE m.user_id = ? "
-            "ORDER BY role_name", a);
+            "SELECT r.role_name FROM lyn_rbac_group_roles r JOIN lyn_rbac_group_members m ON m.group_id = r.group_id "
+            "JOIN lyn_rbac_groups g ON g.id = r.group_id WHERE m.user_id = ? ORDER BY role_name", a);
         lyn_free(a);
+        *read = rows != NULL;
         for (size_t i = 0; i < lyn_arr_len(rows); i++) {
             lyn_arr_push(out, lyn_str(lyn_obj_get_str(lyn_arr_get(rows, i), "role_name", "")));
         }
@@ -830,19 +946,25 @@ LynVal *lyn_perms_user_roles(LynPermissions *p, const char *user_id) {
     return out;
 }
 
-/* Evaluate a single atomic permission with deny precedence and detailed trace */
+LynVal *lyn_perms_user_roles(LynPermissions *p, const char *user_id) {
+    bool read = true;
+    return user_roles(p, user_id, &read);
+}
+
+/* Evaluate a single atomic permission with deny precedence and detailed trace. A list that can't be read may deny it: no */
 static bool eval_single_perm(LynPermissions *p, const char *user_id, const char *perm,
                              LynVal *trace, char *matched_src, size_t mcap) {
     bool allowed = false;
-    bool denied = false;
+    bool denied = false, read = true;
     char allow_src[128] = "";
     char deny_src[128] = "";
 
     /* 1. Direct user permissions */
     if (p->db) {
         LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(user_id));
-        LynVal *rows = lyn_db_query(p->db, "SELECT permission_name, effect FROM lyn_user_permissions WHERE user_id = ?", a);
+        LynVal *rows = lyn_db_try(p->db, "SELECT permission_name, effect FROM lyn_user_permissions WHERE user_id = ?", a);
         lyn_free(a);
+        read = rows != NULL;
         for (size_t i = 0; i < lyn_arr_len(rows); i++) {
             LynVal *r = lyn_arr_get(rows, i);
             const char *pn = lyn_obj_get_str(r, "permission_name", "");
@@ -888,13 +1010,16 @@ static bool eval_single_perm(LynPermissions *p, const char *user_id, const char 
     }
 
     /* 2. Role permissions */
-    LynVal *roles = lyn_perms_user_roles(p, user_id);
+    bool said = true;
+    LynVal *roles = user_roles(p, user_id, &said);
+    read = read && said;
     for (size_t ri = 0; ri < lyn_arr_len(roles); ri++) {
         const char *rname = lyn_as_str(lyn_arr_get(roles, ri), "");
         if (p->db) {
             LynVal *a = lyn_arr(); lyn_arr_push(a, lyn_str(rname));
-            LynVal *rows = lyn_db_query(p->db, "SELECT permission_name, effect FROM lyn_role_permissions WHERE role_name = ?", a);
+            LynVal *rows = lyn_db_try(p->db, "SELECT permission_name, effect FROM lyn_role_permissions WHERE role_name = ? AND role_name IN (SELECT name FROM lyn_roles)", a);
             lyn_free(a);
+            read = read && rows != NULL;
             for (size_t i = 0; i < lyn_arr_len(rows); i++) {
                 LynVal *r = lyn_arr_get(rows, i);
                 const char *pn = lyn_obj_get_str(r, "permission_name", "");
@@ -943,6 +1068,10 @@ static bool eval_single_perm(LynPermissions *p, const char *user_id, const char 
     /* Deny always takes precedence (H-13) */
     if (denied) {
         if (matched_src) snprintf(matched_src, mcap, "DENY (%s)", deny_src);
+        return false;
+    }
+    if (!read) {
+        if (matched_src) snprintf(matched_src, mcap, "DENY (the permissions can't be read)");
         return false;
     }
     if (allowed) {

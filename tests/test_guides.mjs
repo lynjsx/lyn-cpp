@@ -14,7 +14,7 @@ const show = { Order: 'TeaOrder', Tips: 'TipJar', Search: 'TeaSearch', Loan: 'Lo
 for (const [p, c] of Object.entries(show)) files[`ui/pages/${p.toLowerCase()}.lyncpp`] = `lyn::Node ${p}() { return <main id="here"><${c} /></main>; }\n`;
 files['ui/pages/index.lyncpp'] = 'lyn::Node Index() { return <h1>Guides</h1>; }\n';
 files['public/style.css'] = 'body{margin:0}';
-files['migrations/001_origin.sql'] = read('database.md').match(/```sql\n([^]*?)```/)[1];
+files['database/migrations/001_origin.sql'] = read('database.md').match(/```sql\n([^]*?)```/)[1];
 files['.env'] = 'SERVICE_HMAC_SECRET=the secret of the two services\n';
 const dir = app('guides', files, { auth: { table: 'users' }, navigation: 'spa' });
 for (const c of ['Card', 'DataTable', 'Toast']) await run(['ui:add', c, dir]);
@@ -130,7 +130,7 @@ try {
   let jobs = '';
   for (let i = 0; i < 60; i++) { jobs = await text('/joblist', { headers: { Cookie: ann } }); if (/1 wait, 0 run/.test(jobs)) break; await sleep(250); }
   check(/write_letters: completed 100%/.test(jobs) && /welcome_mail: completed/.test(jobs), 'jobs were done', jobs);
-  check(/Hello Ann,[^]*Glad you/.test(fs.readFileSync(path.join(dir, 'data/mail.log'), 'utf8')), 'data/mail.log');
+  check(/Hello Ann,[^]*Glad you/.test(fs.readFileSync(path.join(dir, '.lyn-cache/mail.log'), 'utf8')), '.lyn-cache/mail.log');
 
   // cache.md, storage.md
   const before = (await json('/api/tea-stats')).text;
@@ -140,15 +140,17 @@ try {
   check(/^sku,name/.test(await text(url)), 'a signed address', url);
   same((await ask(s, url.replace(/sig=.{6}/, 'sig=000000'))).status, 403, 'a changed one');
   same([await text('/api/terms'), await text('/api/terms')], ['Pay within 14 days.', 'Pay within 14 days.'], 'a file');
-  check(fs.existsSync(path.join(dir, 'data/storage/terms.txt')), 'is in data/storage');
+  check(fs.existsSync(path.join(dir, 'storage/terms.txt')), 'is in storage/');
 
   // microservices.md
   const at = String(Math.floor(Date.now() / 1000));
   same((await ask(s, '/internal/ping', { method: 'POST', headers: { 'X-Service': 'shop', 'X-Time': at, 'X-Nonce': 'n1', 'X-Signature': '00' }, body: '{}' })).status, 401, 'a request without a signature');
 
   // admin.md, components.md, browser-code.md
-  const schema = (await ask(s, '/_lyn/admin/api/schema')).text;
-  check(['Members', 'Today', 'Stock', 'Add a tea', 'New prices'].every(t => schema.includes(t)), 'the Admin Console lists them', schema);
+  same((await ask(s, '/_lyn/admin/api/schema', { headers: { 'X-Lyn-Admin': '1', Cookie: ann } })).status, 403, 'the Admin Console is not for Ann');
+  await run([path.join(dir, 'database/app.sqlite'), '.timeout 5000', "UPDATE users SET role = 'admin' WHERE email = 'ann@example.com'"], { bin: 'sqlite3' });
+  const schema = (await ask(s, '/_lyn/admin/api/schema', { headers: { 'X-Lyn-Admin': '1', Cookie: ann } })).text;
+  check(['Members', 'Today', 'Stock', 'Add a tea', 'New prices'].every(t => schema.includes(t)), 'but for administrators, and lists what the guide makes', schema);
   const panels = await text('/panels');
   check(/class="panel level-2"><h2>People/.test(panels) && /1\. Ann/.test(panels) && /panel level-1"><h2>Untitled/.test(panels), 'values from the tag, and children', panels);
   const price = await text('/price');

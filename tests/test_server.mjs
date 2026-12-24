@@ -30,6 +30,7 @@ lyn::Node Index() {
     return <main><p>{n} items</p>{list.map([](int x) { return <Part n={x} />; })}<button onClick={[&]{ t = size(t); }}>{t}</button></main>;
 }
 `,
+  'ui/pages/away.lyncpp': '#include <lyn/lyn.hpp>\nlyn::Node Away(std::string next) {\n    lyn::Page::redirect(next);\n    return <p>gone</p>;\n}\n',
   'ui/part.lyncpp': '#include <lyn/lyn.hpp>\nlyn::Node Part(int n) {\n    return <i>{n}</i>;\n}\n',
   'ui/api.lyncpp': `#include <lyn/lyn.hpp>
 #include <stdexcept>
@@ -47,10 +48,14 @@ lyn::Json half() { lyn::Db::begin(); lyn::Db::exec("INSERT INTO items (name) VAL
 lyn::Json publish() { lyn::Live::emit("news", lyn::Json::object({{"n", 1}})); lyn::Live::emit("other", lyn::Json::object({{"n", 2}})); return lyn::Json::object(); }
 // @Endpoint("GET", "/jobs")
 lyn::Json addJobs() { for (int i = 0; i < 60; i++) lyn::Queue::push("note", "hello"); lyn::Queue::push("nobody"); return lyn::Json::object(); }
+// @Endpoint("GET", "/to")
+lyn::Response to(const lyn::Request& r) { return lyn::Response::redirect(r.query("next")); }
+// @Endpoint("GET", "/by-hand")
+lyn::Response byHand(const lyn::Request& r) { return {201, "text/plain", "made", {{"location", r.query("next")}, {"X-Name", r.query("next")}}}; }
 // @Job("note")
 std::string noteJob(const lyn::Job& job) { lyn::Db::exec("INSERT INTO runs (n) VALUES (?)", {job.id}); return "done"; }
 `,
-  'bootstrap.cpp': `#include <lyn/lyn.hpp>
+  'app/boot.cpp': `#include <lyn/lyn.hpp>
 void lyn_app_bootstrap(lyn::App&) {
     lyn::Db::execScript("CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, name TEXT); CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, n TEXT);");
     lyn::Live::allow("news", "public");
@@ -58,13 +63,24 @@ void lyn_app_bootstrap(lyn::App&) {
 `,
 };
 const dir = app('server', files);
-const sql = async q => (await run(['-batch', path.join(dir, 'data/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' })).out.trim();
+const sql = async q => (await run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' })).out.trim();
 
 let s = await serve(dir, PORT, { env: { LYN_JOBS: 'off' } });
 try {
   // C1
   for (const kb of [1, 7, 8, 9, 64, 150]) same((await rpc(s, 'size', ['b'.repeat(kb * 1024)])).json, { ok: true, result: String(kb * 1024) }, `a body of ${kb} KB arrives whole`);
   same((await rpc(s, 'size', ['b'.repeat(1100 * 1024)])).status, 413, 'more than 1 MB is refused');
+  // an answer that is given before the whole request was read arrives all the same: the visitor is still sending
+  for (const [what, type, mb] of [['a body', 'application/json', 12], ['an upload', 'multipart/form-data; boundary=x', 58]])
+    same((await ask(s, '/_lyn/rpc', { method: 'POST', headers: { 'Content-Type': type, 'X-Lyn-Rpc': '1' }, body: Buffer.alloc(mb * 1024 * 1024, 98) }).catch(e => ({ status: e.code }))).status, 413, `${what} of ${mb} MB is refused, and the visitor hears it`);
+  // an address in a header is ASCII, whoever writes it
+  for (const [next, want] of [['/%C4%AF/other.example', '/%C4%AF/other.example'], ['/%C4%8D%C4%8A', '/%C4%8D%C4%8A'], ['/ok%3Fa=1%202', '/ok?a=1%202'], ['/tea%2541%25C4', '/tea%41%C4']]) {
+    for (const [url, code] of [['/to', 302], ['/away', 302], ['/by-hand', 201]]) {
+      const head = (await raw(s, `GET ${url}?next=${next} HTTP/1.1\r\nHost: localhost\r\n\r\n`)).split('\r\n\r\n')[0].split('\r\n');
+      same([status(head[0]), head.filter(l => /^location:/i.test(l)).map(l => l.slice(10)), head.filter(l => !/^[A-Za-z-]+: |^HTTP/.test(l))], [code, [want], []], `${url} to ${next}`);
+      if (url === '/by-hand') same(Buffer.from(head.find(l => l.startsWith('X-Name: ')).slice(8), 'latin1').toString(), decodeURIComponent(next), 'another header keeps whole characters');
+    }
+  }
   // an object with a great many keys costs no more than its bytes
   const keys = Array.from({ length: 100000 }, (_, i) => i.toString(36)), began = performance.now();
   same((await ask(s, '/_lyn/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' }, body: `{"fn":"nobody","args":[{${keys.map(k => `"${k}":1`)}}]}` })).status, 404, 'an object of 100,000 keys is read');
@@ -112,9 +128,12 @@ try {
   slow.forEach(c => c.destroy());
   // more connections than there are places
   let told = '';
-  const many = Array.from({ length: 300 }, () => { const c = net.connect(PORT, '127.0.0.1'); c.on('error', () => {}); c.on('data', d => told += d); c.write('GET / HT'); return c; });
+  let whole = 0, reset = 0;
+  const many = Array.from({ length: 300 }, () => { const c = net.connect(PORT, '127.0.0.1'); let mine = ''; c.on('error', () => { if (!mine) reset++; }); c.on('data', d => mine += d); c.on('end', () => { if (/^HTTP\/1\.1 503 [^]*503 Service Unavailable\n$/.test(mine)) whole++; }); c.on('data', d => told += d); c.write('GET / HT'); return c; });
   for (let i = 0; i < 100 && !told; i++) await sleep(25);
   check(/^HTTP\/1\.1 503 [^]*Retry-After: 2/.test(told), 'too many connections are told to come back', told.slice(0, 200));
+  for (let i = 0; i < 100 && whole < 40; i++) await sleep(25);
+  check(whole >= 40 && reset === 0, 'each of them, and none is cut off', [whole, reset]);
   many.forEach(c => c.destroy());
   for (let i = 0; i < 100 && (await ask(s, '/').catch(() => ({}))).status !== 200; i++) await sleep(50);
   same((await ask(s, '/')).status, 200, 'and afterwards all is well');
@@ -149,7 +168,7 @@ try {
   check(/data: .*"n":1/.test(events) && !events.includes('"n":2'), 'an event arrives, and only of that channel', events);
 
   // exceptions end in the generated code: the visitor learns nothing, the log everything
-  for (const u of ['/throws', '/odd']) { const r = await ask(s, u); check(r.status === 500 && !r.text.includes('hunter2') && r.text.includes('Server error'), `an exception at ${u}`, `${r.status} ${r.text}`); }
+  for (const u of ['/throws', '/odd']) { const r = await ask(s, u, { headers: { 'X-Forwarded-For': '192.0.2.7' } }); check(r.status === 500 && !r.text.includes('hunter2') && r.text.includes('Server error'), `an exception at ${u}`, `${r.status} ${r.text}`); }
   check(s.log.includes('the password is hunter2') && restarts(s) === 0, 'the log says what was thrown, and the worker goes on', s.log.slice(-300));
 
   // a program that goes wrong ends one request, not the site
@@ -172,7 +191,8 @@ try {
   check(workers.every(w => w.code === 0), 'three queue:work processes', workers.map(w => w.out));
   same(await sql("SELECT COUNT(*), COUNT(DISTINCT n) FROM runs"), '60|60', 'every job ran once');
   same(await sql("SELECT status, COUNT(*), MAX(attempts) FROM lyn_jobs WHERE type='note' GROUP BY status"), 'completed|60|1', 'and is done');
-  check(/nobody|handler|function/i.test(await sql("SELECT last_error FROM lyn_jobs WHERE type='nobody'")), 'a job nobody does says so');
+  same(await sql("SELECT last_error, failure FROM lyn_jobs WHERE type='nobody'"), 'The job failed|std::exception: No @Job handler for nobody', 'a job nobody does says so in Studio, and to pages that it failed');
+  check(workers.some(w => w.out.includes('No @Job handler for nobody')), 'and on the terminal', workers.map(w => w.out));
 } finally { await s.stop(); }
 await sql("DELETE FROM runs; DELETE FROM lyn_jobs;");
 s = await serve(dir, PORT);

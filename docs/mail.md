@@ -20,7 +20,7 @@ In a job a mail that fails is tried again, and no visitor waits for the mail ser
 
 | `MAIL_DRIVER` | |
 |---|---|
-| `log` | the file `data/mail.log`; the default in development |
+| `log` | the file `.lyn-cache/mail.log`; the default in development |
 | `smtp` | a relay |
 | `fake` | nowhere; `lyn::Mailer::sent()` lists them, for tests |
 | `none` | nowhere, and `send` is false; the default in production |
@@ -36,3 +36,5 @@ There is no TLS and no sign-in to the mail server. Use a relay on this computer 
 
 A fourth value `true` sends HTML instead of plain text, and a fifth names another sender. An address or subject with a line break
 in it is refused.
+
+While developing, [Studio](studio.md#activity) shows the last mails under **Activity**, also those that failed.

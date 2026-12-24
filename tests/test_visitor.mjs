@@ -50,7 +50,7 @@ lyn::Node Index() {
         <button onClick={[&] { r = sign_in(); r = address(); }}>{r}</button></main>;
 }
 `,
-  'bootstrap.cpp': `#include <lyn/lyn.hpp>
+  'app/boot.cpp': `#include <lyn/lyn.hpp>
 void lyn_app_bootstrap(lyn::App&) {
     lyn::Db::exec("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, role TEXT)");
     lyn::Db::exec("INSERT OR IGNORE INTO users VALUES (1,'Ann','ann@x.y','admin'),(2,'Mia','mia@x.y','member')");
@@ -63,7 +63,7 @@ let s;
 const get = (url, headers = {}, cookie = '', more = {}) => ask(s, url, { headers: { ...headers, ...(cookie ? { Cookie: cookie } : {}) }, ...more });
 const post = (url, body, headers = {}, cookie = '', more = {}) => get(url, { ...JSON_ADMIN, 'X-Lyn-Studio': '1', ...headers }, cookie, { method: 'POST', body: JSON.stringify(body), ...more });
 const quick = (headers = { Host: HOST }, more = {}) => post('/_lyn/admin/api/dev-login', { id: '1' }, headers, '', more);
-const listed = async (headers, more) => /data-dev-id="1"/.test((await get('/_lyn/admin/login', headers, '', more)).text);
+const listed = async (headers, more) => /"devAccounts":\[\{"id":"1"/.test((await get('/_lyn/admin/login', headers, '', more)).text);
 /** Who the app thinks it is: Ann, Mia or nobody */
 const who = async (cookie, headers = { Host: HOST }, more) => (await get('/', headers, cookie, more)).text.match(/\[(\w+)\] \[/)?.[1];
 /** What the server answers to exactly these lines */
@@ -73,7 +73,7 @@ const raw = lines => new Promise((ok, fail) => {
   c.on('error', fail);
 });
 const START = { args: ['--host', '0.0.0.0'], env: { LYN_JOBS: 'off', LYN_ENV: 'development' } };
-const DEV_ONLY = ['/_lyn/studio', '/_lyn/studio/api/overview', '/_lyn/studio/api/graph', '/_lyn/hmr', '/_lyn/admin', '/_lyn/admin/api/schema'];
+const DEV_ONLY = ['/_lyn/studio', '/_lyn/studio/api/overview', '/_lyn/studio/api/graph', '/_lyn/hmr', '/_lyn/admin', '/_lyn/admin/login'];
 
 s = await serve(dir, PORT, START);
 let older, login;
@@ -96,7 +96,7 @@ try {
   }
   if (!LAN) console.log('  this computer has no address in a network: requests from there are LEFT OUT');
   const refusal = (await get('/_lyn/studio/api/overview', { Host: HOST, 'CF-Connecting-IP': '203.0.113.9' })).json;
-  check(refusal?.ok === false && refusal.error.includes('(CF-Connecting-IP)'), 'a refusal says which header', refusal);
+  check(refusal?.error?.includes('(CF-Connecting-IP)'), 'a refusal says which header', refusal);
 
   // ---- what isn't text, isn't a header or comes in a strange way ----
   const GET = ['GET /_lyn/studio/api/overview HTTP/1.1'];
@@ -131,7 +131,7 @@ try {
 } finally { await s.stop(); }
 
 // ---- sessions from before v0.3.1 don't say how they were made ----
-const sql = q => run(['-batch', path.join(dir, 'data/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' });
+const sql = q => run(['-batch', path.join(dir, 'database/app.sqlite'), '.timeout 5000', q], { bin: 'sqlite3' });
 const quickToo = older;
 s = await serve(dir, PORT, START);
 try {
@@ -140,18 +140,31 @@ try {
   same(await who(login), 'nobody', 'while developing an older session ends');
 } finally { await s.stop(); }
 
-// ---- LYN_ADMIN_PASSWORD ----
-const PASSWORD = { ...START, env: { ...START.env, LYN_ADMIN_PASSWORD: 'the-operator-password' } };
-s = await serve(dir, PORT, PASSWORD);
-try {
-  same([await listed({ Host: HOST }), (await quick()).status, await who(quickToo)], [false, 403, 'nobody'], 'with a password there is no quick sign-in, and its sessions are over');
-  same((await get('/_lyn/admin/api/schema', { Host: HOST })).status, 200, 'the console stays open to the developer');
-  for (const [what, h] of TUNNELS) same([(await get('/_lyn/admin/api/schema', h)).status, (await quick(h)).status], [403, 403], `and closed to ${what}`);
-  const operator = await post('/_lyn/admin/api/login', { email: 'admin', password: 'the-operator-password' }, TUNNELS[0][1]);
-  same([operator.status, (await get('/_lyn/admin/api/schema', TUNNELS[0][1], operator.cookie)).status, (await get('/_lyn/studio', TUNNELS[0][1], operator.cookie)).status], [200, 200, 403], 'through a tunnel the password opens the console, and not Studio');
-} finally { await s.stop(); }
+// ---- LYN_ADMIN_PASSWORD, or its hash: the console asks everybody for it, at this computer too ----
+const over = [];
+const hash = 'pbkdf2$' + 'a'.repeat(40); // (no password has it: it only says that there is one)
+for (const [what, set] of [['a password', { LYN_ADMIN_PASSWORD: 'the-operator-password' }], ['the hash of one', { LYN_ADMIN_PASSWORD_HASH: hash }]]) {
+  s = await serve(dir, PORT, START);
+  const before = (await quick()).cookie;
+  over.push(before);
+  await s.stop();
+  s = await serve(dir, PORT, { ...START, env: { ...START.env, ...set, LYN_ADMIN_HOSTS: 'abc.example-tunnel.dev' } });
+  try {
+    same([await listed({ Host: HOST }), (await quick()).status, await who(before)], [false, 403, 'nobody'], `with ${what} there is no quick sign-in, and its sessions are over`);
+    const page = await get('/_lyn/admin', { Host: HOST });
+    for (const [where, h] of AT_HOME) same([(await get('/_lyn/admin/api/schema', { ...h, ...JSON_ADMIN })).status, (await get('/_lyn/admin/api/rbac', { ...h, ...JSON_ADMIN })).status, (await get('/_lyn/studio', h)).status], [401, 401, 200], `with ${what} the console asks the developer too, and Studio opens: ${where}`);
+    check(page.text.includes('type="password"') && !page.text.includes('api/invoke'), `it shows the sign-in page, with ${what}`, page.text.slice(0, 200));
+    for (const [where, h] of TUNNELS) check([401, 403].includes((await get('/_lyn/admin/api/schema', { ...h, ...JSON_ADMIN })).status) && (await quick(h)).status === 403, `and is closed to ${where}, with ${what}`);
+    if (what !== 'a password') continue;
+    const mine = await post('/_lyn/admin/api/login', { email: 'admin', password: 'the-operator-password' }, { Host: HOST });
+    same([mine.status, (await get('/_lyn/admin/api/schema', { Host: HOST, ...JSON_ADMIN }, mine.cookie)).status], [200, 200], 'the password opens it here');
+    const operator = await post('/_lyn/admin/api/login', { email: 'admin', password: 'the-operator-password' }, TUNNELS[0][1]);
+    same([operator.status, (await get('/_lyn/admin/api/schema', { ...TUNNELS[0][1], ...JSON_ADMIN }, operator.cookie)).status, (await get('/_lyn/studio', TUNNELS[0][1], operator.cookie)).status], [200, 200, 403], 'through a tunnel whose name is allowed the password opens the console, and not Studio');
+    same((await post('/_lyn/admin/api/login', { email: 'admin', password: 'the-operator-password' }, { ...TUNNELS[0][1], Host: 'xyz.example-tunnel.dev' })).status, 403, 'one whose name isn\'t allowed gets no sign-in');
+  } finally { await s.stop(); }
+}
 s = await serve(dir, PORT, START);
-try { same(await who(quickToo), 'nobody', 'for good'); } finally { await s.stop(); }
+try { same([await who(over[0]), await who(over[1])], ['nobody', 'nobody'], 'for good'); } finally { await s.stop(); }
 
 // ---- trusted proxies say who a visitor is, not that it is the developer ----
 if (LAN) {
@@ -168,7 +181,8 @@ if (LAN) {
 const PROD = { ...START, env: { LYN_JOBS: 'off', LYN_ENV: 'production', APP_KEY: 'k'.repeat(48) } };
 s = await serve(dir, PORT, PROD);
 try {
-  for (const url of DEV_ONLY) same((await get(url, { Host: HOST })).status, 403, `${url} in production`);
+  for (const url of DEV_ONLY.slice(0, 4)) same((await get(url, { Host: HOST })).status, url === '/_lyn/hmr' ? 403 : 404, `${url} in production`);
+  same([await listed({ Host: HOST }), (await get('/_lyn/admin/api/schema', { Host: HOST, ...JSON_ADMIN })).status], [false, 401], 'the console asks who it is');
   const { cookie } = await rpc(s, 'sign_in');
   await sql("UPDATE lyn_sessions SET data = json_remove(data, '$._by')");
   same(await who(cookie), 'Ann', 'nobody has to sign in again after the update');

@@ -1,9 +1,9 @@
 # Database
 
-SQLite. `lyn.json` names the file:
+SQLite. `lyn.json` names the file, which is made at the first start:
 
 ```json
-{ "name": "Tea shop", "database": "data/shop.sqlite" }
+{ "name": "Tea shop", "database": "database/app.sqlite" }
 ```
 
 `":memory:"` keeps everything in memory until the server stops.
@@ -26,7 +26,7 @@ void tea_tables() {
 }
 ```
 
-In `bootstrap.cpp` the function is `void lyn_app_bootstrap(lyn::App& app)`, without `@Init`.
+In `app/boot.cpp` the function is `void lyn_app_bootstrap(lyn::App& app)`, without `@Init`.
 
 ## Rows on a page
 
@@ -65,7 +65,8 @@ lyn::Json api_cheap(const lyn::Request& request) {
 
 ## The calls
 
-They are in `lyn::Db`. A statement that fails throws `std::runtime_error` with what SQLite says; visitors see "Server error".
+They are in `lyn::Db`. A statement that fails throws `std::runtime_error` with what SQLite says; visitors see "Server error". In the
+terminal and on the error page, texts of a statement that names a password or another secret are left out.
 
 | | |
 |---|---|
@@ -108,10 +109,10 @@ the request ends is rolled back, and the log says so.
 
 ## Changing a table later
 
-Files in `migrations/`, in the order of their names. What stands below `-- down` undoes it:
+Files in `database/migrations/`, in the order of their names. What stands below `-- down` undoes it:
 
 ```sql
--- migrations/001_origin.sql
+-- database/migrations/001_origin.sql
 ALTER TABLE teas ADD COLUMN origin TEXT DEFAULT '';
 -- down
 ALTER TABLE teas DROP COLUMN origin;

@@ -4,31 +4,34 @@
 #include "lyn_project.h"
 #include "lyn_serve.h"
 #include "lyn_lsp.h"
+#include "lyn_cron.h"
 #include "lyn_crypto.h"
 #include "lyn_compiler.h"
+#include "lyn_devtools.h"
 
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 static void print_help(void) {
-    printf("%s: pages, server functions and browser code in one .lyncpp file, written in C++20\n\n"
-        "  lyncpp new <dir>                          a new project\n"
+    printf("%s: pages, server functions and browser code in one .lyncpp (or .lcpp) file, written in C++20\n\n"
+        "  lyncpp new <dir> [--ext=lcpp]             a new project; --ext: its files end in .lcpp\n"
         "  lyncpp serve [dir] [--port N] [--host A]  the server; changed files are on the page at once\n"
         "  lyncpp check [dir]                        compiles everything and names every mistake\n"
         "  lyncpp list [dir] [--json]                pages, endpoints and functions of an app\n"
-        "  lyncpp compile <file.lyncpp>                prints the C++ and the JavaScript made from a file\n"
+        "  lyncpp compile <file.lyncpp>              prints the C++ and the JavaScript made from a file\n"
         "  lyncpp queue:work [dir] [--once]          does the jobs of the queue\n"
         "  lyncpp queue:stats [dir]                  how many jobs wait, run, are done, failed\n"
-        "  lyncpp migrate [dir] [--back]             runs migrations/*.sql that haven't run; --back undoes the last batch\n"
+        "  lyncpp migrate [dir] [--back]             runs database/migrations/*.sql that haven't run; --back undoes the last batch\n"
         "  lyncpp schedule:list [dir]                the functions with @Scheduled\n"
         "  lyncpp ui:list                            the components of the UI kit\n"
-        "  lyncpp ui:add <Name> [dir]                copies one into ui/components\n"
+        "  lyncpp ui:add <Name> [dir]                copies one into the components folder\n"
         "  lyncpp service:keygen                     keys for calls between services\n"
         "  lyncpp split:plan [dir]                   the functions with @Service\n"
-        "  lyncpp clear [dir]                        deletes .lyn-cache\n"
+        "  lyncpp clear [dir]                        deletes the cache folder (.lyn-cache)\n"
         "  lyncpp lsp                                the language server, for editors\n"
         "  lyncpp version\n", LYN_VERSION);
 }
@@ -68,13 +71,11 @@ static int serve(int argc, char **argv) {
         else if (argv[i][0] == '-') { fprintf(stderr, "serve doesn't know %s. Usage: lyncpp serve [dir] [--port N] [--host ADDRESS]\n", argv[i]); return 1; }
         else dir = argv[i];
     }
-    char path[PATH_MAX], *end = NULL;
-    snprintf(path, sizeof(path), "%s/lyn.json", dir);
-    char *raw = lyn_read_file_alloc(path, NULL);
-    LynVal *cfg = raw ? lyn_json_parse(raw, NULL, 0) : NULL;
-    long n = port ? strtol(port, &end, 10) : (long)lyn_obj_get_int(cfg, "port", 8080);
-    lyn_free(cfg);
-    free(raw);
+    char *end = NULL;
+    LynPaths *pp = malloc(sizeof(LynPaths));
+    lyn_paths_resolve(dir, NULL, pp, false);
+    long n = port ? strtol(port, &end, 10) : pp->port;
+    free(pp);
     if ((port && (!*port || *end)) || n < 0 || n > 65535) { fprintf(stderr, "%s is not a port\n", port ? port : "\"port\" in lyn.json"); return 1; }
     return lyn_serve(dir, host, (int)n);
 }
@@ -119,14 +120,15 @@ static int ui_add(int argc, char **argv) {
     char *code = lyn_uikit_scaffold(name), out[PATH_MAX];
     if (!code) { fprintf(stderr, "The kit has no %s. See: lyncpp ui:list\n", name); return 1; }
     int rc = 1;
-    if (snprintf(out, sizeof(out), "%s/ui/components", dir) >= (int)sizeof(out) - 130) fprintf(stderr, "The path is too long\n");
+    LynPaths *pp = malloc(sizeof(LynPaths));
+    lyn_paths_resolve(dir, NULL, pp, true);
+    if (!lyn_source_target(pp->components, name, pp->ext, out, sizeof(out))) fprintf(stderr, "The path is too long\n");
     else {
-        lyn_mkdir_p(out);
-        snprintf(out, sizeof(out), "%s/ui/components/%s.lyncpp", dir, name);
         if (access(out, F_OK) == 0) fprintf(stderr, "%s is already there\n", out);
         else if (!lyn_write_file_atomic(out, code, strlen(code), 0644)) fprintf(stderr, "%s can't be written\n", out);
         else { printf("Added %s\n", out); rc = 0; }
     }
+    free(pp);
     free(code);
     return rc;
 }
@@ -134,9 +136,8 @@ static int ui_add(int argc, char **argv) {
 static int migrate(int argc, char **argv) {
     LynApp *app = open_app(argc, argv);
     if (!app) return 1;
-    char dir[PATH_MAX];
+    const char *dir = app->paths->migrations;
     bool back = flag(argc, argv, "--back");
-    snprintf(dir, sizeof(dir), "%s/migrations", app->root_dir);
     LynVal *done = app->db ? lyn_migrate_dir(app->db, dir, back) : NULL;
     if (!done) fprintf(stderr, "Nothing was changed: %s\n", app->db ? app->db->last_err : "the app has no \"database\" in lyn.json");
     for (size_t i = 0; i < lyn_arr_len(done); i++) printf("%s %s\n", back ? "undone" : "done  ", lyn_as_str(lyn_arr_get(done, i), ""));
@@ -148,10 +149,13 @@ static int migrate(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    signal(SIGPIPE, SIG_IGN); /* a mail server or Redis that hangs up is an error of that call, not the end of the program */
     const char *cmd = argc < 2 ? "help" : argv[1];
     if (strcmp(cmd, "help") == 0 || strcmp(cmd, "--help") == 0 || strcmp(cmd, "-h") == 0) { print_help(); return 0; }
     if (strcmp(cmd, "version") == 0 || strcmp(cmd, "--version") == 0 || strcmp(cmd, "-v") == 0) { puts(LYN_VERSION); return 0; }
     if (strcmp(cmd, "lsp") == 0) return lyn_lsp_run_stdio();
+    if (strcmp(cmd, "studio:demo") == 0 && argc == 3) return lyn_studio_print_demo(argv[2]); /* for Studio only */
+    if (strcmp(cmd, "schedule:run") == 0 && argc == 5 && strcmp(argv[4], "--studio") == 0) return lyn_schedule_run(argv[3], argv[2], 3); /* the same */
     if (strcmp(cmd, "serve") == 0 || strcmp(cmd, "dev") == 0) return serve(argc, argv);
     if (strcmp(cmd, "list") == 0) return list(argc, argv);
     if (strcmp(cmd, "ui:add") == 0) return ui_add(argc, argv);
@@ -159,9 +163,17 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "queue:work") == 0) return lyn_queue_work(folder(argc, argv), flag(argc, argv, "--once"));
     if (strcmp(cmd, "new") == 0) {
         char err[PATH_MAX + 64];
-        if (argc < 3) { fprintf(stderr, "Usage: lyncpp new <dir>\n"); return 1; }
-        if (!lyn_app_scaffold_new(argv[2], err, sizeof(err))) { fprintf(stderr, "%s\n", err); return 1; }
-        printf("Made a new project in %s. Start it: lyncpp serve %s\n", argv[2], argv[2]);
+        const char *dir = NULL, *ext = NULL;
+        bool ok = true;
+        for (int i = 2; i < argc; i++) {
+            if (strncmp(argv[i], "--ext=", 6) == 0) ext = argv[i] + 6;
+            else if (strcmp(argv[i], "--ext") == 0 && i + 1 < argc) ext = argv[++i];
+            else if (!dir && argv[i][0] != '-') dir = argv[i];
+            else ok = false;
+        }
+        if (!ok || !dir) { fprintf(stderr, "Usage: lyncpp new <dir> [--ext=lyncpp|lcpp]\n"); return 1; }
+        if (!lyn_app_scaffold_new(dir, ext, err, sizeof(err))) { fprintf(stderr, "%s\n", err); return 1; }
+        printf("Made a new project in %s. Start it: lyncpp serve %s\n", dir, dir);
         return 0;
     }
     if (strcmp(cmd, "compile") == 0) {
@@ -189,7 +201,7 @@ int main(int argc, char **argv) {
             for (size_t i = 0; i < lyn_arr_len(l); i++) {
                 const LynVal *t = lyn_arr_get(l, i);
                 if (*cmd == 's' && cmd[1] == 'p') printf("  %-12s %-32s %s\n", lyn_obj_get_str(t, "service", ""), lyn_obj_get_str(t, "fn", ""), lyn_obj_get_str(t, "file", ""));
-                else printf("  %-32s %s\n", lyn_obj_get_str(t, "name", ""), lyn_obj_get_str(t, "cron", ""));
+                else printf("  %-32s %s%s\n", lyn_obj_get_str(t, "name", ""), lyn_obj_get_str(t, "cron", ""), lyn_cron_valid(lyn_obj_get_str(t, "cron", "")) ? "" : "   (isn't a time: it doesn't run)");
             }
             lyn_free(l);
         }
@@ -211,7 +223,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(cmd, "clear") == 0) {
-        if (!lyn_app_clear(folder(argc, argv))) { fprintf(stderr, "%s/.lyn-cache can't be deleted\n", folder(argc, argv)); return 1; }
+        if (!lyn_app_clear(folder(argc, argv))) { fprintf(stderr, "The cache folder of %s can't be deleted\n", folder(argc, argv)); return 1; }
         return 0;
     }
     fprintf(stderr, "Unknown command %s. See: lyncpp help\n", cmd);

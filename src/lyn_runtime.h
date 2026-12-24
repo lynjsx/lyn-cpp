@@ -63,6 +63,25 @@ bool        is_allowed(const char *perm);
 const char *csrf_token(void);
 bool        is_dev(void);   /* a request from this computer while developing: never on a live site */
 void        lyn_throw(int status, const char *msg);
+void        lyn_throw_invalid(const LynVal *checked);   /* 422 with what lyn_validate found, shown beside each field */
+
+/* The Admin Console (docs/admin.md): how a tab looks, and functions of plain C++ in it. For app/boot.cpp. */
+typedef struct {
+    const char *id, *title, *description, *group, *type, *icon;
+    const char *params;        /* what a form asks for: "tag, limit:int, dry_run:bool"; run() gets {"tag": ..., ...} */
+    const char *fields;        /* JSON, as in @Admin(fields='...') */
+    const char *columns;       /* "name,email" */
+    const char *ability;       /* the permission it needs */
+    const char *confirm, *submit_label;
+    int         order;
+    bool        danger;
+    LynAdminRun run;           /* LynVal *run(const LynVal *args) */
+    LynVal   *(*run_with)(void *with, const LynVal *args);   /* instead of run; the app calls drop(with) at its end */
+    void       *with;
+    void      (*drop)(void *with);
+} LynAdminItem;
+void        admin_group(const char *name, const char *icon, int order, const char *description);
+void        admin_register(LynAdminItem item);
 
 /* DB helpers (using active app's SQLite DB) */
 LynVal     *db_query(const char *sql, const LynVal *params);
@@ -83,7 +102,7 @@ LynVal     *session_get(const char *key);
 void        session_set(const char *key, LynVal *val);
 void        session_del(const char *key);
 
-/* Cache, mail, and the files in data/storage */
+/* Cache, mail, and the files in storage/ */
 LynVal     *cache_get(const char *key);                                  /* NULL: not there */
 bool        cache_set(const char *key, const LynVal *val, int seconds);
 bool        cache_del(const char *key);

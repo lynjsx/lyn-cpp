@@ -2,13 +2,18 @@
  * the others in rt.hpp catch them. */
 #include "lyn/rt.hpp"
 #include "lyn_core.h"
+#include "lyn_activity.h"
 #include "lyn_crypto.h"
 #include "lyn_http.h"
+#include "lynpp_where.hpp"
 
+#include <filesystem>
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
+#include <cxxabi.h>
+#include <typeinfo>
 
 namespace lyn {
 
@@ -99,9 +104,21 @@ const Json *Json::find_key(std::string_view key) const {
     for (const auto &kv : o.e) if (kv.first == key) return &kv.second;
     return nullptr;
 }
+/* Only nothing becomes an object or a list. A value of another kind isn't thrown away for a key or an item. */
+static const char *kind(const Json &j) { return j.isArray() ? "a list" : j.isObject() ? "an object" : j.isString() ? "a text" : j.isBool() ? "a bool" : "a number"; }
+void Json::need(bool object, const char *what, std::string_view key) const {
+    if (isNull() || (object ? isObject() : isArray())) return;
+    throw std::logic_error(std::string("lyn::Json: ") + what + "(" + (object ? "\"" + std::string(key) + "\", ...) needs an object" : "...) needs a list") + ", and this is " + kind(*this));
+}
 Json &Json::slot(std::string_view key) {
     if (const Json *x = find_key(key)) return const_cast<Json &>(*x);
-    if (!isObject()) v_ = Object();
+    if (!isObject() && !isNull()) { /* v["key"] may only be read, and then nothing is there */
+        std::fprintf(stderr, "[lyn] lyn::Json: %s has no [\"%.*s\"]: nothing is read or set\n", kind(*this), static_cast<int>(std::min<size_t>(key.size(), 80)), key.data());
+        static thread_local Json none;
+        none = Json();
+        return none;
+    }
+    if (isNull()) v_ = Object();
     Object &o = std::get<6>(v_);
     o.e.emplace_back(std::string(key), Json());
     if (!o.index.empty()) o.index[std::string(key)] = o.e.size() - 1;
@@ -167,6 +184,13 @@ Node::Node(std::string_view text) : html_(escaped(text)) {}
 /* ================= The request ================= */
 
 RpcError::~RpcError() = default; /* here, so that the app and this program share one type */
+static std::string first_message(const Json &errors) {
+    if (errors.entries().empty()) return "The values are not valid";
+    const auto &[name, said] = errors.entries()[0];
+    return name + ": " + (said.isArray() ? said[0] : said).asStr();
+}
+Invalid::Invalid(const Json &errors) : RpcError(first_message(errors), 422), errors_(errors) {}
+Invalid::~Invalid() = default;
 
 static LynReqCtx *rc() { return lyn_cur_rc(); }
 static LynApp *app() { LynReqCtx *r = rc(); return r ? r->app : nullptr; }
@@ -282,7 +306,7 @@ void grantRole(const std::string &r, const std::string &p) { perm_ok(lyn_perms_g
 void grantRole(const std::string &r, std::initializer_list<const char *> l) { for (const char *p : l) grantRole(r, std::string(p)); }
 void denyRole(const std::string &r, const std::string &p) { perm_ok(lyn_perms_deny_role(need()->perms, r.c_str(), p.c_str()), "denyRole"); }
 void assignRole(const std::string &u, const std::string &r) { perm_ok(lyn_perms_assign_user_role(need()->perms, u.c_str(), r.c_str()), "assignRole"); }
-void unassignRole(const std::string &u, const std::string &r) { lyn_perms_unassign_user_role(need()->perms, u.c_str(), r.c_str()); }
+void unassignRole(const std::string &u, const std::string &r) { perm_ok(lyn_perms_unassign_user_role(need()->perms, u.c_str(), r.c_str()), "unassignRole"); }
 void grantUser(const std::string &u, const std::string &p) { perm_ok(lyn_perms_grant_user(need()->perms, u.c_str(), p.c_str()), "grantUser"); }
 void denyUser(const std::string &u, const std::string &p) { perm_ok(lyn_perms_deny_user(need()->perms, u.c_str(), p.c_str()), "denyUser"); }
 bool userCan(const std::string &u, const std::string &p) { return lyn_perms_can(need()->perms, u.c_str(), p.c_str()); }
@@ -319,7 +343,8 @@ int work(int most) {
         LynVal *res = lyn_run_job(here, job, why, sizeof(why));
         here->err_status = 0;
         here->err_msg[0] = '\0';
-        if (res) lyn_queue_complete(&a->queue, id, lease, res); else lyn_queue_fail(&a->queue, id, lease, why[0] ? why : "Job failed");
+        if (res) lyn_queue_complete(&a->queue, id, lease, res); else lyn_queue_fail(&a->queue, id, lease, why, here->err_what);
+        here->err_what[0] = '\0';
         lyn_free(res);
         lyn_free(job);
     }
@@ -342,6 +367,24 @@ namespace Mailer {
 bool send(const std::string &to, const std::string &subject, const std::string &text, bool html, const std::string &from) { LynApp *a = need(); return lyn_mailer_send(&a->mailer, from.empty() ? lyn_env_get(&a->env, "MAIL_FROM", "app@localhost") : from.c_str(), to.c_str(), subject.c_str(), text.c_str(), html); }
 Json sent() { return taken(lyn_mailer_sent(&need()->mailer)); }
 } // namespace Mailer
+namespace Admin {
+void group(const std::string &name, const std::string &icon, int order, const std::string &description) { need(); admin_group(name.c_str(), icon.c_str(), order, description.c_str()); }
+using Run = std::function<Json(const Json &)>;
+static LynVal *run(void *with, const LynVal *args) {
+    try { return JsonVal::to((*static_cast<Run *>(with))(JsonVal::from(args)), 0); } catch (...) { rt::failed(rc(), "a function of lyn::Admin::add"); return nullptr; }
+}
+void add(const AdminItem &i) {
+    need();
+    if (i.id.empty() || !i.run) throw std::invalid_argument("lyn::Admin::add: .id and .run are needed");
+    const std::string fields = i.fields.isNull() ? "" : i.fields.stringify(), columns = lyn::join(i.columns, ",");
+    LynAdminItem c{};
+    c.id = i.id.c_str(); c.title = i.title.c_str(); c.description = i.description.c_str(); c.group = i.group.c_str(); c.type = i.type.c_str(); c.icon = i.icon.c_str();
+    c.params = i.params.c_str(); c.fields = fields.empty() ? nullptr : fields.c_str(); c.columns = columns.c_str(); c.ability = i.ability.c_str();
+    c.confirm = i.confirm.c_str(); c.submit_label = i.submitLabel.c_str(); c.order = i.order; c.danger = i.danger;
+    c.run_with = run; c.with = new Run(i.run); c.drop = [](void *with) { delete static_cast<Run *>(with); };
+    admin_register(c);
+}
+} // namespace Admin
 namespace Validator { Json check(const Json &d, const Json &r) { Val a(d), b(r); return taken(lyn_validate(a.v, b.v)).get("errors"); } }
 namespace Env {
 std::string get(const std::string &k, const std::string &def) { return lyn_env_get(&need()->env, k.c_str(), def.c_str()); }
@@ -355,7 +398,13 @@ std::string hmacSha256(std::string_view k, std::string_view d) { char h[65]; lyn
 std::string randomHex(size_t n) { std::vector<uint8_t> b(n + 1); lyn_random_bytes(b.data(), n); std::string o; static const char H[] = "0123456789abcdef"; for (size_t i = 0; i < n; i++) { o += H[b[i] >> 4]; o += H[b[i] & 15]; } return o; }
 bool same(std::string_view a, std::string_view b) { unsigned d = a.size() != b.size(); for (size_t i = 0; i < a.size(); i++) d |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b.empty() ? 0 : b[i % b.size()]); return d == 0; }
 } // namespace Crypto
-static std::string revoked() { return std::string(need()->root_dir) + "/data/revoked-tokens.txt"; }
+/* {"<id of a token>": when it ends}: the tokens that count no more */
+static std::string revoked() {
+    const LynApp *a = need();
+    const std::string old = std::string(a->root_dir) + "/data/revoked-tokens.txt"; /* of an app of before storage/ */
+    std::error_code none;
+    return !a->paths || std::filesystem::exists(old, none) ? old : std::string(a->paths->storage) + "/revoked-tokens.txt";
+}
 namespace Token {
 std::string sign(const std::string &t, const std::string &aud, const Json &c, int s) { Val v(c); return owned(lyn_token_sign(lyn_env_app_key(&need()->env), t.c_str(), aud.c_str(), v.v, s)); }
 std::optional<Json> verify(const std::string &tok, const std::string &t, const std::string &aud, std::string *why) {
@@ -388,7 +437,12 @@ int64_t nowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(s
 static std::string day_text(std::time_t t) { struct tm tm; localtime_r(&t, &tm); char b[40]; snprintf(b, sizeof(b), "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday); return b; }
 std::string today() { return day_text(std::time(nullptr)); }
 std::string iso() { std::time_t t = std::time(nullptr); struct tm tm; gmtime_r(&t, &tm); char b[60]; snprintf(b, sizeof(b), "%04d-%02d-%02dT%02d:%02d:%02dZ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec); return b; }
-std::string addDays(const std::string &d, int n) { char *t = lyn_strdup(date_add(d.c_str(), n)); return owned(t); }
+std::string addDays(const std::string &d, int n) {
+    const char *t = date_add(d.c_str(), n);
+    std::string s = t;
+    if (*t && !lyn_cur_rc()) free(const_cast<char *>(t)); /* (a request frees its own) */
+    return s;
+}
 int weekday(const std::string &d) {
     int y = 0, m = 0, a = 0;
     if (sscanf(d.c_str(), "%4d-%2d-%2d", &y, &m, &a) != 3 || m < 1 || m > 12) return 0;
@@ -399,7 +453,7 @@ int weekday(const std::string &d) {
 std::string monday(const std::string &d) { std::string x = d.empty() ? today() : d; return addDays(x, -((weekday(x) + 6) % 7)); }
 } // namespace Date
 
-static std::string js_text(LynVal *v) { std::string s = lyn_js_text(v); return s; }
+static std::string js_text(LynVal *v) { std::string s = lyn_js_text(v); if (!lyn_cur_rc()) lyn_free(v); return s; } /* (a request frees its own) */
 struct OutOfRequest { LynVal *a[2]; ~OutOfRequest() { if (!lyn_cur_rc()) { lyn_free(a[0]); lyn_free(a[1]); } } };
 namespace Fmt {
 std::string money(double amount, const std::string &sign) { OutOfRequest k{{lyn_v_dbl(amount), lyn_v_str(sign.c_str())}}; return js_text(lyn_js_fn("fmtMoney", 2, k.a)); }
@@ -502,6 +556,32 @@ void comp_html(Out &o, const char *name, const Props &p, const std::string &kids
     if (pending) { std::exception_ptr e = pending; pending = nullptr; std::rethrow_exception(e); }
 }
 
+/* What is caught now: its type and text, for Studio; what isn't meant for visitors goes to the terminal with its place */
+static void note(LynReqCtx *c, bool unexpected, const char *who) {
+    if (!c) return;
+    c->err_unexpected = unexpected;
+    c->err_file[0] = '\0';
+    c->err_line = 0;
+    const std::type_info *t = abi::__cxa_current_exception_type();
+    int st = 0;
+    char *name = t ? abi::__cxa_demangle(t->name(), nullptr, nullptr, &st) : nullptr;
+    std::string said;
+    try { throw; } catch (const std::exception &e) { said = e.what(); } catch (...) { said = "no std::exception"; }
+    snprintf(c->err_what, sizeof(c->err_what), "%s: %s", name ? name : "exception", said.c_str());
+    free(name);
+    if (!unexpected) return;
+    std::string file, at;
+    int line = 0;
+    if (c->app && where_thrown(std::current_exception(), c->app->root_dir, &file, &line)) {
+        snprintf(c->err_file, sizeof(c->err_file), "%s", file.c_str());
+        c->err_line = line;
+        at = file + ":" + std::to_string(line) + ": ";
+    }
+    char *shown = lyn_mask_secrets(c->app ? &c->app->env : nullptr, said.c_str());
+    fprintf(stderr, "[lyn] %s%s threw: %s\n", at.c_str(), who, shown);
+    free(shown);
+}
+
 char *run(LynReqCtx *rc, const char *name, const LynVal *props, const char *children, void (*draw)(Rt &, const Props &, const Node &)) {
     try {
         Rt rt(rc, name);
@@ -512,12 +592,12 @@ char *run(LynReqCtx *rc, const char *name, const LynVal *props, const char *chil
     } catch (...) {
         if (rc && rc->depth > 1) { pending = std::current_exception(); return lyn_strdup(""); }
         int status = 500;
-        std::string said = "Server error";
-        try { throw; }
-        catch (const RpcError &e) { status = e.status(); said = e.what(); }
-        catch (const std::exception &e) { fprintf(stderr, "[lyn] <%s>: %s\n", name, e.what()); }
-        catch (...) { fprintf(stderr, "[lyn] <%s> threw something that is no std::exception\n", name); }
-        std::string h = "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\" /><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /><title>" + escaped(said) + "</title></head><body style=\"font:16px/1.5 system-ui;margin:15vh auto;max-width:32rem;padding:0 1rem\"><h1>" + escaped(said) + "</h1>" + (status == 500 ? "<p>The log of the server says what happened.</p>" : "") + "</body></html>\n";
+        bool unexpected = true;
+        std::string said;
+        try { throw; } catch (const RpcError &e) { status = e.status(); said = e.what(); unexpected = false; } catch (...) {}
+        note(rc, unexpected, (std::string("<") + name + ">").c_str());
+        if (unexpected) { lyn_http_error_page(rc); return lyn_strdup(""); }
+        std::string h = "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\" /><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /><title>" + escaped(said) + "</title></head><body style=\"font:16px/1.5 system-ui;margin:15vh auto;max-width:32rem;padding:0 1rem\"><h1>" + escaped(said) + "</h1></body></html>\n";
         Page_raw(status, "text/html; charset=utf-8", h.data(), h.size());
         return lyn_strdup("");
     }
@@ -532,10 +612,11 @@ void answer(LynReqCtx *rc, const Response &r) {
 
 void failed(LynReqCtx *, const char *what) {
     if (pending) pending = nullptr;
+    LynReqCtx *c = lyn_cur_rc();
     try { throw; }
-    catch (const RpcError &e) { lyn_throw(e.status(), e.what()); }
-    catch (const std::exception &e) { fprintf(stderr, "[lyn] %s threw: %s\n", what, e.what()); lyn_throw(500, "Server error"); }
-    catch (...) { fprintf(stderr, "[lyn] %s threw something that is no std::exception\n", what); lyn_throw(500, "Server error"); }
+    catch (const Invalid &e) { note(c, false, what); Val v(e.errors()); lyn_throw_invalid(v.v); }
+    catch (const RpcError &e) { note(c, false, what); lyn_throw(e.status(), e.what()); }
+    catch (...) { note(c, true, what); lyn_throw(500, "Server error"); }
 }
 
 } // namespace rt

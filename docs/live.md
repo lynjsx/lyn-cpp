@@ -64,5 +64,8 @@ Nobody, until `lyn::Live::allow` says so:
 
 - Other programs can read a stream at `/_lyn/live?channel=score&stream=1`.
 - The value isn't stored. For a new visitor, read the current one from the database in the page.
+- A page that was away for a moment (another network, a laptop that slept) asks for what it missed when it is back, also when the
+  server was started again meanwhile. When that is more than the server keeps, a value with a server function is loaded anew.
+- [Studio](studio.md#activity) shows the channels and the last events, and can send one.
 - Messages are kept in the memory of one server. Two servers don't hear each other, and a job in `lyncpp queue:work` can't
   send to the pages.

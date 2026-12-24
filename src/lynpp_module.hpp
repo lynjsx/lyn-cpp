@@ -27,6 +27,8 @@ struct Decl {
     bool        reactive = false;         /* components: has state or handlers */
     Proto       proto;
     LynVal     *anns = nullptr;
+    std::set<std::string> callers;        /* functions: the components that call it from the browser */
+    std::string doc;                      /* the first line of the comment above it */
     std::vector<CtxUse> ctx;              /* components: the contexts they read, and write in a handler */
 };
 

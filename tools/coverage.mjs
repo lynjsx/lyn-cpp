@@ -7,10 +7,10 @@ import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..'), COV = path.join(ROOT, 'build/cov');
 /** What Studio, the Admin Console and the project layout are made of */
-const TOOLS = ['lyn_admin.c', 'lyn_admin_rbac.c', 'lyn_devtools.c', 'lyn_project.c', 'lyn_studio.c', 'lyn_studio_ui.c', 'lynpp_graph.cpp'];
-/** The least of all lines, in percent: what the tests reach in CI, rounded down (2026-12, v0.3.0: 84.19 and 76.64). Raise them,
- * don't lower them. */
-const MIN = { all: 84, tools: 76 };
+const TOOLS = ['lyn_activity.c', 'lyn_admin.c', 'lyn_admin_rbac.c', 'lyn_devtools.c', 'lyn_project.c', 'lyn_sandbox.c', 'lyn_studio.c', 'lyn_studio_ui.c', 'lynpp_graph.cpp'];
+/** The least of all lines, in percent: a little below what the tests reach in CI (without a browser: 92.83 and 99.07 on 2026-12-23). Raise
+ * them, don't lower them. */
+const MIN = { all: 92.6, tools: 98.9 };
 
 const llvm = (tool, args) => {
   for (const [cmd, ...first] of [[path.join(process.env.LLVM_BIN ?? '/usr/lib/llvm-18/bin', tool)], [tool], ['xcrun', tool]]) {

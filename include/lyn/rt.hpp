@@ -240,6 +240,9 @@ struct Args {
             catch (const std::invalid_argument &e) { throw RpcError(std::string(name) + " has to be " + e.what(), 422); }
         }
     }
+    /* what the function says itself, when the Admin Console sends no value for this one */
+    template <class T, class D> auto at_or(size_t i, const char *name, D &&def) const { if (!lyn_arr_get(list, i)) return def(); return at<T>(i, name); }
+    Json all() const { return from_c(list); }               /* {"name": value} of a form */
 };
 void answer(LynReqCtx *rc, const Response &r);
 void failed(LynReqCtx *rc, const char *what);       /* in a catch block */

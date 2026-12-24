@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 /* The browser runtime (runtime/dist/, "hmr.js"), the component kit ("kit/Card.lyncpp") and the files of a new
- * project ("new/lyn.json"), built into the binary by tools/embed.c. The server answers /_lyn/assets/<name> from
+ * project ("new/app/boot.cpp"), built into the binary by tools/embed.c. The server answers /_lyn/assets/<name> from
  * here, so it doesn't matter from which folder it was started. */
 typedef struct {
     const char          *name;

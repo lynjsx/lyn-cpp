@@ -27,7 +27,7 @@ C_SRCS    := $(filter-out src/main.c,$(wildcard src/*.c))
 CXX_SRCS  := $(wildcard src/*.cpp)
 OBJS      := $(patsubst src/%.c,$(O)/obj/%.o,$(C_SRCS)) $(patsubst src/%.cpp,$(O)/obj/%.o,$(CXX_SRCS)) $(O)/obj/lyn_runtime_files.o
 HDRS      := $(wildcard src/*.h src/*.hpp src/*.inc include/lyn/*.hpp)
-RUNTIME   := $(sort $(shell find runtime/dist runtime/kit runtime/new runtime/studio runtime/admin -type f ! -name .DS_Store)) $(wildcard include/lyn/*.hpp src/*.h)
+RUNTIME   := $(sort $(shell find runtime/dist runtime/kit runtime/new runtime/ui runtime/port -type f ! -name .DS_Store)) $(wildcard include/lyn/*.hpp src/*.h)
 
 UNAME_S   := $(shell uname -s)
 COMMA     := ,

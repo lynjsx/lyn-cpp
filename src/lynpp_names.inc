@@ -299,7 +299,7 @@
                     size_t most = de->proto.params.size(), least = 0;
                     for (const Param &q : de->proto.params) if (q.def.empty()) least++;
                     if (n->v.size() < least || n->v.size() > most) throw Cant{n->s, "CALL", fmt("%s takes %zu value%s, and here %s %zu", f->str.c_str(), least, least == 1 ? "" : "s", n->v.size() == 1 ? "is" : "are", n->v.size())};
-                    de->called = true;
+                    called_from(de);
                     n->mode = M_SERVER; n->str = de->wire;
                     n->fl |= F_AWAIT | F_BROWSER;
                     for (size_t i = 0; i < n->v.size(); i++) n->v[i]->op = n->v[i]->k == N_ID || n->v[i]->k == N_BIN ? n->v[i]->op : n->v[i]->op;
@@ -312,7 +312,7 @@
                 if (r.handler) {
                     if (f->str.compare(0, 5, "lyn::") == 0) throw Cant{n->s, "CALL", f->str + "() runs on the server only. Call it in a function of your own, with // @Public, // @Auth or // @Permission(\"...\") above it"};
                     if (isupper(static_cast<unsigned char>(f->str[f->str.rfind(':') == std::string::npos ? 0 : f->str.rfind(':') + 1])) == 0)
-                        throw Cant{n->s, "CALL", f->str + "() is no function that the browser has. If it runs on the server, put it in a .lyncpp file and say above it who may call it: // @Public, // @Auth or // @Permission(\"...\"). If it only computes, write it as a lambda in the component"};
+                        throw Cant{n->s, "CALL", f->str + "() is no function that the browser has. If it runs on the server, put it in a source file of Lyn and say above it who may call it: // @Public, // @Auth or // @Permission(\"...\"). If it only computes, write it as a lambda in the component"};
                 }
                 n->mode = M_OPAQUE;
                 n->why = f->str + "() runs on the server only, and this part is worked out in the browser. Work it out above, write it as a lambda in the component, or call it in a handler";
