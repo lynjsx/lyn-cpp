@@ -143,4 +143,4 @@ The app's name comes from its folder: `lyncpp new my-shop` names it "My Shop" in
 
 ## Upgrading an existing project
 
-Nothing has to change. To use the standard layout, see [Changes for existing apps](upgrading.md#after-031).
+Nothing has to change. To use the standard layout, see [Changes for existing apps](upgrading.md#040).

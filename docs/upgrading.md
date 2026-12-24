@@ -1,6 +1,6 @@
 # Changes for existing apps
 
-## After 0.3.1
+## 0.4.0
 
 **An app from before starts as it is.** Where it has an old name, the server says once what the new one is.
 
