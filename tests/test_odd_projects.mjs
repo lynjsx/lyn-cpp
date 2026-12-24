@@ -186,9 +186,9 @@ for (const column of ['full_name', 'username', 'email']) {
     same([ran.map(r => r.status), ran.flatMap(r => r.json.applied).length], [[200, 200], 1], 'which runs once');
     /* A file that is a link to somewhere else */
     const away = path.join(TMP, 'odd-away.lyncpp');
-    fs.writeFileSync(away, 'mine');
+    fs.writeFileSync(away, '// mine\n'); // (compiles: the server may start again just now)
     fs.symlinkSync(away, path.join(dir, 'ui/components/Badge.lyncpp'));
-    same([(await studio('ui/add', { name: 'Badge' })).status, (await studio('ui/add', { name: 'Badge', force: true })).status, fs.readFileSync(away, 'utf8')], [409, 200, 'mine'], 'is not written through');
+    same([(await studio('ui/add', { name: 'Badge' })).status, (await studio('ui/add', { name: 'Badge', force: true })).status, fs.readFileSync(away, 'utf8')], [409, 200, '// mine\n'], 'is not written through');
     /* Someone changes the password: who signed in to the console before, is out */
     const last = (await admin('dev-login', { id: 7 })).cookie;
     await run_("UPDATE members SET password = 'another'");

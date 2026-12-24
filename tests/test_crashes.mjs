@@ -4,7 +4,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { LYNC, app, ask, check, done, page, run, same, serve, sleep, PORT } from './lib.mjs';
 
-const H = '#include <lyn/lyn.hpp>\n#include <cstdlib>\n#include <unistd.h>\n', CRASH = 'int* volatile nowhere = nullptr; *nowhere = 1;';
+const H = '#include <lyn/lyn.hpp>\n#include <cstdlib>\n#include <unistd.h>\n', CRASH = 'volatile int* volatile nowhere = nullptr; *nowhere = 1;';
 const files = {
   'ui/pages/index.lyncpp': page('Index', '    return <p>all is well</p>;', H),
   'ui/pages/crash.lyncpp': page('Crash', `    ${CRASH}\n    return <p>never</p>;`, H),
