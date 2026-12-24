@@ -14,7 +14,9 @@ const EXT = 'lyncpp';
 const INDEX = page('Index', '    return <main><h1>Home</h1></main>;');
 const HASH = '0123456789abcdef', LONG = HASH.repeat(4);
 const COMPILED = [`bin/app_${HASH}.so`, `bin/new_12_${HASH}.so`, `bin/obj_${HASH}.o`, `bin/pre_${HASH}.hpp`, `bin/pre_${HASH}.hpp.gch`, 'bin/new_12.gch', 'bin/new_12-0a1b.gch.tmp', 'bin/new_12_0.o', 'gen/mod_0.cpp', 'gen/mod_0.cpp.tmp.12.3', 'gen/lyn_manifest.cpp', `sdk/${HASH}/lyn/rt.hpp`];
-const LIKE_THEM = ['bin/app_old', 'bin/app_start.sh', 'bin/new_user', 'bin/obj_list', 'bin/pre_flight.sh', 'gen/mod_auth.cpp', 'gen/notes.cpp', 'sdk/other.h'];
+const LIKE_THEM = ['bin/app_old', 'bin/app_start.sh', 'bin/new_user', 'bin/obj_list', 'bin/pre_flight.sh', 'gen/mod_auth.cpp', 'gen/mod_9.cpp', 'gen/notes.cpp', 'sdk/other.h'];
+/** What lyncpp makes in gen/ says so, because its name could be the one of a file of the app */
+const text = f => (/^gen\//.test(f) && COMPILED.includes(f) ? '/* Made by lyncpp: x */\n' : `in ${f}\n`);
 // ----
 
 const MADE = [...COMPILED, `data/${LONG}.cache`, 'mail.log', 'dev-key', `remote-ui-${LONG}.json`, 'studio/on.json', 'studio/schedule.json', 'studio/schedule.lock',
@@ -22,7 +24,7 @@ const MADE = [...COMPILED, `data/${LONG}.cache`, 'mail.log', 'dev-key', `remote-
 /** Names that are nearly Lyn's: an app's own, or somebody else's */
 const STRANGERS = [...LIKE_THEM, 'data/customers.csv', 'data/2024.cache', 'studio/index.html', 'studio/mail/list.json', 'remote-ui-notes.json', 'mine.txt', 'photos/a.txt'];
 
-const write = (dir, files) => files.forEach(f => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), `in ${f}\n`); });
+const write = (dir, files) => files.forEach(f => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), text(f)); });
 /** Everything below a folder: [path, what is in it or where it points] */
 const all = (dir, at = '') => fs.readdirSync(path.join(dir, at), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)).flatMap(e => {
   const p = path.join(at, e.name);
@@ -126,6 +128,37 @@ if (process.getuid && process.getuid() !== 0) {
   const r = await clear(s.dir);
   fs.chmodSync(bin, 0o700);
   same([r.code, r.out.includes(`tmp/lyn/bin/`), r.out.includes("can't be deleted")], [1, true, true], `a file that can't be deleted is named: ${r.out}`);
+}
+
+if (process.getuid && process.getuid() !== 0) {
+  const s = shop({ cache: 'tmp/lyn' }), at = path.join(s.dir, 'tmp/lyn'), mail = path.join(at, 'studio/mail');
+  write(at, MADE);
+  fs.chmodSync(mail, 0);
+  const r = await clear(s.dir);
+  fs.chmodSync(mail, 0o700);
+  same([r.code, r.out.includes(`tmp/lyn/studio/mail can't be deleted`), files(at)], [1, true, MADE.filter(f => /^studio\/mail/.test(f))], `a folder that can't be read is named, and the rest goes: ${r.out}`);
+  const t = shop(), own = path.join(t.dir, '.lyn-cache');
+  write(own, MADE);
+  fs.chmodSync(path.join(own, 'studio/mail'), 0);
+  const q = await clear(t.dir);
+  fs.chmodSync(path.join(own, 'studio/mail'), 0o700);
+  same([q.code, q.out.includes(`.lyn-cache/studio/mail can't be deleted`), files(own)], [1, true, MADE.filter(f => /^studio\/mail/.test(f))], `in .lyn-cache too: ${q.out}`);
+}
+{ /* no folder at all, and one that can't be looked into or found */
+  const s = shop({ cache: 'notes.txt' });
+  write(s.dir, ['notes.txt']);
+  const before = all(s.up), r = await clear(s.dir);
+  same([r.code, r.out.includes("notes.txt can't be deleted"), changed(before, all(s.up))], [1, true, []], `the cache folder is a file: ${r.out}`);
+  const t = shop();
+  fs.symlinkSync('.lyn-cache', path.join(t.dir, '.lyn-cache'));
+  const was = all(t.up), q = await clear(t.dir);
+  same([q.code, q.out.includes(".lyn-cache can't be deleted"), changed(was, all(t.up))], [1, true, []], `a link to itself: ${q.out}`);
+  const u = shop({ cache: 'notes.txt/cache' });
+  write(u.dir, ['notes.txt']);
+  const is = all(u.up), p = await clear(u.dir);
+  same([p.code, p.out, changed(is, all(u.up))], [0, '', []], `a cache folder below a file, so that there is none: ${p.out}`);
+  const none = await clear(path.join(u.up, 'no-app'));
+  same([none.code, /[Nn]o folder|There is no/.test(none.out)], [1, true], `no app: ${none.out}`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
