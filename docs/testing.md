@@ -38,7 +38,7 @@ try {
 } finally { server.kill(); }
 ```
 
-This one passes in a new app made with `lyncpp new`.
+This one passes in a new app made with `lyncpp new`. It goes with the page that `lyncpp new` made: change it when you change that.
 
 - Give the tests a database of their own: a copy of the app with `"database": ":memory:"` in `lyn.json`.
 - `MAIL_DRIVER=fake` sends no mail, and none is kept for Studio.

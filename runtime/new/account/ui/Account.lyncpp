@@ -1,0 +1,33 @@
+#include <lyn/lyn.hpp>
+
+// Signing up, in and out. The accounts are in the table users, which a file in database/migrations makes. "auth" in lyn.json
+// names it, so every request looks its account up again.
+namespace app::account {
+
+// @Public
+// @RateLimit(10, 300)
+void register_user(const std::string& name, const std::string& email, const std::string& password) {
+    const auto errors = lyn::Validator::check(lyn::Json::object({{"name", name}, {"email", email}, {"password", password}}),
+        lyn::Json::object({{"name", "required|max:80"}, {"email", "required|email|max:200"}, {"password", "required|min:8|max:200"}}));
+    if (!errors.empty()) throw lyn::RpcError(!errors["name"].isNull() ? "A name of up to 80 characters, please"
+        : !errors["email"].isNull() ? "That isn't an email address" : "The password needs 8 characters or more", 422);
+
+    const auto hash = lyn::Auth::hash(password); // before the look: it takes as long when the account is there already
+    if (lyn::Db::one("SELECT id FROM users WHERE email = ?", {email})) throw lyn::RpcError("There is an account with this email already. Sign in instead", 422);
+    lyn::Db::exec("INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)", {name, email, hash});
+    lyn::Auth::login(lyn::Db::one("SELECT id, name, email, role FROM users WHERE email = ?", {email}));
+}
+
+// @Public
+// @RateLimit(10, 300)
+void sign_in(const std::string& email, const std::string& password) {
+    const auto row = lyn::Db::one("SELECT password_hash FROM users WHERE email = ?", {email});
+    // Without an account it takes as long, so that the time doesn't tell which accounts exist
+    if (!lyn::Auth::verify(password, row.str("password_hash"))) throw lyn::RpcError("Wrong email or password", 422);
+    lyn::Auth::login(lyn::Db::one("SELECT id, name, email, role FROM users WHERE email = ?", {email}));
+}
+
+// @Public
+void sign_out() { lyn::Auth::logout(); }
+
+}  // namespace app::account

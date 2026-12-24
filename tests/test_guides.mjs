@@ -194,8 +194,16 @@ try {
   await run(['new', fresh]);
   fs.mkdirSync(path.join(fresh, 'tests'));
   fs.writeFileSync(path.join(fresh, 'tests/app.mjs'), read('testing.md').split('```js\n')[1].split('```')[0].replaceAll('8099', String(PORT + 1)));
+  // getting-started.md and the README: their programs in that app, as the texts say, beside what it has
+  const start = read('getting-started.md').split('```cpp\n')[1].split('```')[0], tickets = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8').split('```cpp\n')[1].split('```')[0];
   const own = await run(['tests/app.mjs'], { bin: process.execPath, cwd: fresh, env: { PATH: `${path.dirname(path.resolve(LYNC))}:${process.env.PATH}` } });
   same([own.code, own.out.trim()], [0, 'ok'], 'the test in testing.md');
+  fs.writeFileSync(path.join(fresh, 'ui/pages/ProductPage.lyncpp'), start);
+  fs.writeFileSync(path.join(fresh, 'ui/pages/Tickets.lyncpp'), tickets);
+  const pasted = await serve(fresh, PORT + 2);
+  try {
+    same([(await ask(pasted, '/')).status, (await ask(pasted, '/products/none')).status, (await ask(pasted, '/tickets')).status, (await rpc(pasted, 'order_tickets', [3])).json?.result], [200, 404, 200, 'Ordered: 3'], 'the first pages of the guide and the README in a new app');
+  } finally { await pasted.stop(); }
   check(!/rror:|AddressSanitizer|database/.test(s.log), 'the server has nothing to say', s.log);
 } catch (e) {
   check(false, `stopped: ${e.message}`, s?.log.slice(-4000));

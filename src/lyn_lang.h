@@ -14,6 +14,7 @@
  * `clear` deletes nothing else in a folder that the app shares with others. */
 #define LYN_CACHE_NAMES "bin/app_#.*", "bin/obj_#.o", "bin/pre_#.hpp", "bin/pre_#.hpp.gch", "bin/new_%.gch", "bin/new_%_%.o", "bin/new_%_#.*", \
     "bin/new_%-*.tmp", "bin/new_%_%-*.tmp", "gen/mod_%.cpp\n/* Made by lyncpp", "gen/lyn_manifest.cpp\n/* Made by lyncpp", "sdk/#/"
+#define LYN_FILES_UPPER true               /* do the files of pages begin with a capital? */
 #define LYN_LANG       "cpp20"
 #define LYN_VERSION    "lyncpp 0.4.0"
 

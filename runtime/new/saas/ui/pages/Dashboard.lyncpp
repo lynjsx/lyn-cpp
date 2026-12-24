@@ -1,0 +1,22 @@
+#include <lyn/lyn.hpp>
+
+namespace app::pages {
+using namespace app::account;
+
+// Only for who is signed in: everybody else is sent to /login
+// @Auth
+lyn::Node Dashboard() {
+    const auto user = lyn::Auth::user();
+    const auto mine = lyn::Db::scalarInt("SELECT COUNT(*) FROM projects WHERE user_id = ?", {lyn::Auth::id()});
+    lyn::Page::title("Dashboard");
+    return (
+        <section>
+            <h1>Hello, {user.str("name")}</h1>
+            <p>You have {mine} projects.</p>
+            <p><a href="/projects">Your projects</a> · <a href="/settings">Your settings</a></p>
+            <button type="button" onClick={[&]{ sign_out(); lyn::navigate("/login"); }}>Sign out</button>
+        </section>
+    );
+}
+
+}  // namespace app::pages

@@ -27,7 +27,7 @@ C_SRCS    := $(filter-out src/main.c,$(wildcard src/*.c))
 CXX_SRCS  := $(wildcard src/*.cpp)
 OBJS      := $(patsubst src/%.c,$(O)/obj/%.o,$(C_SRCS)) $(patsubst src/%.cpp,$(O)/obj/%.o,$(CXX_SRCS)) $(O)/obj/lyn_runtime_files.o
 HDRS      := $(wildcard src/*.h src/*.hpp src/*.inc include/lyn/*.hpp)
-RUNTIME   := $(sort $(shell find runtime/dist runtime/kit runtime/new runtime/ui runtime/port -type f ! -name .DS_Store)) $(wildcard include/lyn/*.hpp src/*.h)
+RUNTIME   := $(sort $(shell find runtime/dist runtime/kit runtime/make runtime/new runtime/ui runtime/port -type f ! -name .DS_Store)) $(wildcard include/lyn/*.hpp src/*.h)
 
 UNAME_S   := $(shell uname -s)
 COMMA     := ,
@@ -39,7 +39,9 @@ LINK       = $(CXX) $(OPT) $(EXPORT) $< $(FORCE_LIB) $(LDFLAGS) -o $@
 
 all: $(BIN)/lyncpp
 
+# The first build: what the machine needs is there, or one sentence says what isn't
 $(O)/obj:
+	@echo '#include <sqlite3.h>' | $(CC) $(CFLAGS) -E -xc - >/dev/null 2>&1 || { echo "Lyn C++ needs a C++ compiler and SQLite's header sqlite3.h. Ubuntu, Debian: sudo apt install build-essential libsqlite3-dev; macOS: xcode-select --install"; exit 1; }
 	@mkdir -p $(O)/obj $(BIN)
 
 $(O)/obj/%.o: src/%.c $(HDRS) | $(O)/obj
