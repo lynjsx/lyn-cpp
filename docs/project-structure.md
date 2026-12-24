@@ -12,7 +12,7 @@ syntax change. In lyn-cpp the code entry is `app/boot.cpp`, and a file has the n
 my-app/
 ├── lyn.json              the project's settings (below)
 ├── .env                  APP_ENV, a random APP_KEY, the app's name; never committed
-├── .gitignore            .env, the cache, storage/, database/*.sqlite
+├── .gitignore            .env, the cache, storage/, build/, dist/, *.sqlite*
 ├── ui/
 │   ├── pages/            pages: ui/pages/Index.lyncpp is /, ui/pages/Layout.lyncpp goes around them
 │   └── components/       components the pages use
@@ -59,6 +59,7 @@ Every Lyn port has two extensions: its own `.lyn…` one, and `l` with the langu
     "bootstrap": "app/boot.cpp",
     "database": "database/app.sqlite",
     "migrations": "database/migrations",
+    "auth": { "table": "users" },
     "port": 8080
 }
 ```
@@ -77,7 +78,7 @@ relative to the folder `lyn.json` is in (absolute paths work too).
 | `components` | The components folder: where `lyncpp ui:add`, Studio's UI kit and its generator put components | `ui/components` |
 | `extension` | What new source files end in: `"lyncpp"` or `"lcpp"`. Files of both are always read | `"lyncpp"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | What was compiled, the cache's files, `mail.log` | `.lyn-cache` |
+| `cache` | What was compiled, the cache's files, `mail.log`: a folder of its own. `lyncpp clear` deletes only what Lyn made in it, and nothing at all when it is a folder of the app | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"mpa"`; new apps say `"spa"` |
 | `bootstrap` | The C++ file with `lyn_app_bootstrap`, which runs once at the start, after the database is open | `app/boot.cpp`, when it is there |
 | `database` | The SQLite database, or `":memory:"` | in memory |
@@ -135,9 +136,17 @@ Projects made before this layout keep working unchanged. Where lyn-cpp finds an 
 
 ## What `lyncpp new` writes
 
-`lyn.json` with every key above, `.env` with a random `APP_KEY`, `.gitignore`, `app/boot.cpp`, `public/style.css`,
-`ui/pages/Index.lyncpp`, `ui/pages/Layout.lyncpp`, `ui/components/Tickets.lyncpp` and `database/migrations/.gitkeep`. lyn-cpp has one kind of
-new app; there are no presets.
+`lyn.json` with every key above, `.env` with a random `APP_KEY` that only you can read, `.gitignore`, `app/boot.cpp`,
+`database/migrations/`, `public/style.css`, `ui/pages/Index.lyncpp`, `Layout.lyncpp` and `NotFound.lyncpp`. And with
+
+- no option: `ui/components/Tickets.lyncpp`, and the sign-in: `ui/Account.lyncpp`, `ui/pages/Login.lyncpp`, `Register.lyncpp`, `Dashboard.lyncpp` and
+  the migration of the table `users`
+- `--saas`: the sign-in, `ui/pages/Projects.lyncpp` and `Settings.lyncpp`, and the migration of `projects`
+- `--minimal`: nothing more, and no `"auth"` in `lyn.json`
+- `--api`: `ui/api/Ping.lyncpp` in place of the pages, and no `"auth"`
+
+`--preset=saas` is the same as `--saas`. The folder has to be empty, but for what a new repository has:
+`.git`, `README.md`, `LICENSE` and a `.gitignore`, which gets the lines that it lacks.
 
 The app's name comes from its folder: `lyncpp new my-shop` names it "My Shop" in `lyn.json` and `.env`.
 

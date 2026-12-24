@@ -97,11 +97,12 @@ for (const extension of ['cpp', '.lcpp', 'LCPP', 7, ['lcpp'], '', '../lcpp']) {
 // New projects and the kit, in the terminal
 // ---------------------------------------------------------------------------------------------------------------------
 const fresh = name => { const dir = path.join(TMP, name); fs.rmSync(dir, { recursive: true, force: true }); return dir; };
+const STARTER = ['Account', 'components/Tickets', 'pages/Dashboard', 'pages/Index', 'pages/Layout', 'pages/Login', 'pages/NotFound', 'pages/Register'];
 const KEYS = ['name', 'sources', 'pages', 'components', 'extension', 'public'];
 for (const [args, extension] of [[[], 'lyncpp'], [['--ext=lcpp'], 'lcpp'], [['--ext', 'lcpp'], 'lcpp'], [['--ext=lyncpp'], 'lyncpp']]) {
   const dir = fresh('ext-new'), made = await run(['new', dir, ...args]);
   const config = JSON.parse(fs.readFileSync(path.join(dir, 'lyn.json'), 'utf8'));
-  same([made.code, files(dir), config.extension, Object.keys(config).slice(0, 6)], [0, ['components/Tickets', 'pages/Index', 'pages/Layout'].map(f => `ui/${f}.${extension}`), extension, KEYS], `lyncpp new ${args.join(' ')}`);
+  same([made.code, files(dir), config.extension, Object.keys(config).slice(0, 6)], [0, STARTER.map(f => `ui/${f}.${extension}`), extension, KEYS], `lyncpp new ${args.join(' ')}`);
   const says = fs.readFileSync(path.join(dir, `ui/pages/Index.${extension}`), 'utf8') + fs.readFileSync(path.join(dir, 'app/boot.cpp'), 'utf8');
   same([...new Set(says.match(/\.(lyncpp|lcpp)\b/g))], [`.${extension}`], 'its texts name the files as they are');
 }
@@ -114,7 +115,7 @@ await run(['new', '--ext=lcpp', mine]);
 await run(['ui:add', 'Badge', mine]);
 fs.writeFileSync(path.join(mine, 'lyn.json'), fs.readFileSync(path.join(mine, 'lyn.json'), 'utf8').replace('"extension": "lcpp"', '"extension": "lyncpp"'));
 const second = await run(['ui:add', 'Badge', mine]);
-same([second.code, second.out.includes('Badge.lcpp is already there'), files(mine)], [1, true, ['ui/components/Badge.lcpp', 'ui/components/Tickets.lcpp', 'ui/pages/Index.lcpp', 'ui/pages/Layout.lcpp']], 'no second file beside the first');
+same([second.code, second.out.includes('Badge.lcpp is already there'), files(mine)], [1, true, [...STARTER.map(f => `ui/${f}.lcpp`), 'ui/components/Badge.lcpp'].sort()], 'no second file beside the first');
 fs.writeFileSync(path.join(mine, 'lyn.json'), fs.readFileSync(path.join(mine, 'lyn.json'), 'utf8').replace('"extension": "lyncpp"', '"extension": "lcpp"'));
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -143,7 +144,7 @@ try {
   same(await studio('ui/remote/install', { repo: 'some/kit', file: 'components/Chip.lyncpp' }), [200, 'ui/components/Chip.lcpp'], 'the ending of the project counts, not the one in the repository');
   same(await studio('ui/remote/install', { repo: 'some/kit', file: 'components/Tag/Tag.lcpp' }), [200, 'ui/components/Tag.lcpp'], 'a .lcpp file of a repository');
   same((await studio('ui/remote/install', { repo: 'some/kit', file: 'components/Chip.cpp' }))[0], 422, 'another file isn\'t installed');
-  same(files(mine), ['ui/components/Badge.lyncpp', 'ui/components/Chip.lcpp', 'ui/components/DataTable.lcpp', 'ui/components/Tag.lcpp', 'ui/components/Tickets.lcpp', 'ui/pages/Gadgets.lcpp', 'ui/pages/Index.lcpp', 'ui/pages/Layout.lcpp'], 'one file each');
+  same(files(mine), [...STARTER.map(f => `ui/${f}.lcpp`), 'ui/components/Badge.lyncpp', ...['Chip', 'DataTable', 'Tag'].map(f => `ui/components/${f}.lcpp`), 'ui/pages/Gadgets.lcpp'].sort(), 'one file each');
 } finally { await s.stop(); }
 const whole = await run(['check', mine]);
 same(whole.code, 0, `the project with all that: ${whole.out}`);

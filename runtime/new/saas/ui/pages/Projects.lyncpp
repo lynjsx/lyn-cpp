@@ -1,0 +1,74 @@
+#include <lyn/lyn.hpp>
+
+namespace app::pages {
+
+struct Project { int64_t id = 0; std::string name; };
+LYN_JSON(Project, id, name);
+
+// Every statement below asks for the account that is signed in, so nobody sees or changes the projects of somebody else
+static std::vector<Project> my_projects() {
+    return lyn::Db::query<Project>("SELECT id, name FROM projects WHERE user_id = ? ORDER BY id DESC", {lyn::Auth::id()});
+}
+
+// @Auth
+// @RateLimit(60, 60)
+std::vector<Project> add_project(const std::string& name) {
+    if (name.empty() || name.size() > 200) throw lyn::RpcError("A project has a name of up to 200 characters", 422);
+    lyn::Db::exec("INSERT INTO projects (user_id, name) VALUES (?, ?)", {lyn::Auth::id(), name});
+    return my_projects();
+}
+
+// @Auth
+std::vector<Project> delete_project(int64_t id) {
+    if (lyn::Db::exec("DELETE FROM projects WHERE id = ? AND user_id = ?", {id, lyn::Auth::id()}) != 1) throw lyn::RpcError("You have no such project", 404);
+    return my_projects();
+}
+
+// @Auth
+lyn::Node Projects() {
+    auto list = lyn::state(my_projects());
+    auto name = lyn::state("");
+    auto error = lyn::state("");
+    lyn::Page::title("Projects");
+    auto add = [&](const lyn::Event& e) {
+        e.preventDefault();
+        try {
+            list = add_project(name);
+            name = "";
+            error = "";
+        } catch (const std::exception& problem) {
+            error = problem.what();
+        }
+    };
+    auto remove = [&](int64_t id) {
+        try {
+            list = delete_project(id);
+            error = "";
+        } catch (const std::exception& problem) {
+            error = problem.what();
+        }
+    };
+    return (
+        <section>
+            <h1>Your projects</h1>
+            <form onSubmit={add}>
+                <label>Name <input type="text" name="name" required value={name} onInput={[&](const lyn::Event& e) { name = e.target.value; }} /></label>
+                <button type="submit">Add</button>
+            </form>
+            {!error.empty() && <p role="alert">{error}</p>}
+            {list.empty() && <p>None yet.</p>}
+            <ul>
+                {list.map([&](const Project& p) {
+                    return (
+                        <li key={p.id}>{p.name}{" "}
+                            <button type="button" onClick={[&]{ remove(p.id); }}>Delete</button>
+                        </li>
+                    );
+                })}
+            </ul>
+            <p><a href="/dashboard">Dashboard</a></p>
+        </section>
+    );
+}
+
+}  // namespace app::pages

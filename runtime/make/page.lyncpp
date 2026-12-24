@@ -1,0 +1,14 @@
+#include <lyn/lyn.hpp>
+
+namespace app::pages {
+
+lyn::Node __NAME__() {
+    lyn::Page::title("__TITLE__");
+    return (
+        <section>
+            <h1>__TITLE__</h1>
+        </section>
+    );
+}
+
+}  // namespace app::pages

@@ -86,7 +86,7 @@ int main(void) {
     snprintf(tmpdir, sizeof(tmpdir), "%s/lyn-cpp-test-XXXXXX", tmp && *tmp ? tmp : "/tmp");
     CHECK(mkdtemp(tmpdir) != NULL, "Create temp project dir");
     char err[256] = "";
-    CHECK(lyn_app_scaffold_new(tmpdir, NULL, err, sizeof(err)), "Scaffold starter app");
+    CHECK(lyn_app_scaffold_new(tmpdir, NULL, NULL, err, sizeof(err)), "Scaffold starter app");
 
     LynVal *errors = NULL;
     LynApp *app = lyn_app_load(tmpdir, &errors);

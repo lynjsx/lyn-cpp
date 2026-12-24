@@ -11,6 +11,7 @@
 #include "lyn_crypto.h"
 #include "lyn_devtools.h"
 #include "lyn_lang.h"
+#include "lyn_make.h"
 #include "lyn_project.h"
 #include "lyn_runtime_files.h"
 #include "lyn_sandbox.h"
@@ -423,12 +424,12 @@ static int parse_fields(const char *spec, CrudField *out, int max, char *err, si
             else if (n >= max) snprintf(err, cap, "At most %d fields", max);
             else {
                 snprintf(out[n].name, sizeof(out[n].name), "%s", name);
-                const char *ty = strcmp(type, "int") == 0 || strcmp(type, "integer") == 0 ? "int"
-                               : strcmp(type, "float") == 0 || strcmp(type, "real") == 0 || strcmp(type, "decimal") == 0 ? "float"
-                               : strcmp(type, "bool") == 0 || strcmp(type, "boolean") == 0 ? "bool" : "string";
-                snprintf(out[n].type, sizeof(out[n].type), "%s", ty);
-                out[n].nullable = false;
-                n++;
+                static const char *const TYPES[][2] = {{"string", "string"}, {"text", "string"}, {"date", "string"}, {"datetime", "string"}, {"email", "string"}, {"url", "string"},
+                    {"int", "int"}, {"integer", "int"}, {"float", "float"}, {"real", "float"}, {"decimal", "float"}, {"number", "float"}, {"bool", "bool"}, {"boolean", "bool"}, {NULL, NULL}};
+                int t = 0;
+                while (TYPES[t][0] && strcmp(TYPES[t][0], type) != 0) t++;
+                if (!TYPES[t][0]) snprintf(err, cap, "The field %s has the type \"%.40s\", which isn't one of string, text, int, float, bool, date, datetime", name, type);
+                else snprintf(out[n++].type, sizeof(out[0].type), "%s", TYPES[t][1]);
             }
         }
         free(t); free(name); free(type);
@@ -520,8 +521,8 @@ static void crud_cells(LynBuf *out, const CrudKey *key, const CrudField *f, int 
 }
 
 /* var: what the page calls a field (the field's own name, or f_<name> when that means something else there) */
-static char *crud_source(const char *comp, const char *fn, const char *name, const char *slug, const char *route, const CrudKey *key, const CrudField *f, int nf, const char *left, const char *needed, bool virt, bool auth) {
-    const char *guard = auth ? "// @Auth\n" : "// @Public\n", *part = virt ? "List" : "Page", *make = virt ? "all" : "page";
+static char *crud_source(const char *comp, const char *fn, const char *name, const char *slug, const char *route, const CrudKey *key, const CrudField *f, int nf, const char *left, const char *needed, bool virt, const char *auth) { /* auth: the line that says who may use the page and its functions, NULL for everybody */
+    const char *guard = auth ? auth : "// @Public\n", *part = virt ? "List" : "Page", *make = virt ? "all" : "page";
     char title[96], var[32][72], *table = sql_in_cpp(name), *idcol = sql_in_cpp(key->column), order[160];
     label_of(slug, title, sizeof(title));
     snprintf(order, sizeof(order), key->text ? "%s" : "%s DESC", idcol);
@@ -604,7 +605,7 @@ static char *crud_source(const char *comp, const char *fn, const char *name, con
       guard, comp, part, fn, virt ? "" : ", int64_t page", table, idcol, fn, make, virt ? "" : "page");
 
     /* the page */
-    P("%s// @Route(\"%s\")\nlyn::Node %s() {\n    lyn::Page::title(\"%s\");\n", auth ? "// @Auth\n" : "", route, comp, title);
+    P("%s// @Route(\"%s\")\nlyn::Node %s() {\n    lyn::Page::title(\"%s\");\n", auth ? auth : "", route, comp, title);
     P(virt ? "    auto list = lyn::state(%s_%s());\n    auto top = lyn::state(0);\n" : "    auto list = lyn::state(%s_%s(lyn::toInt(lyn::request().query(\"page\"), 1)));\n", fn, make);
     for (int i = 0; i < nf; i++) P("    auto %s = lyn::state(%s);\n", var[i], strcmp(f[i].type, "bool") == 0 ? "false" : "\"\"");
     P("    auto error = lyn::state(\"\");\n    auto add = [&](const lyn::Event& e) {\n        e.preventDefault();\n        try {\n            list = %s_create(", fn);
@@ -784,13 +785,10 @@ static bool waiting_migration(LynApp *app, const char *table, char *out, size_t 
 
 /* A migration that makes the table (Studio's Migrations tab and `lyncpp migrate` run it); its name below the project */
 static bool crud_migration(LynApp *app, const char *table, const CrudField *f, int nf, char *path, size_t cap) {
-    char stamp[32];
-    time_t now = time(NULL);
-    struct tm tmv;
-    gmtime_r(&now, &tmv);
-    strftime(stamp, sizeof(stamp), "%Y_%m_%d_%H%M%S", &tmv);
+    char what[120];
     const char *dir = app->paths->migrations;
-    if ((size_t)snprintf(path, cap, "%s/%s_create_%s.sql", dir, stamp, table) >= cap) return false;
+    snprintf(what, sizeof(what), "create_%s", table);
+    if (!lyn_migration_path(dir, what, path, cap)) return false;
     LynBuf m;
     lynbuf_init(&m);
     char *q = lyn_db_name(table);
@@ -813,7 +811,7 @@ static bool crud_migration(LynApp *app, const char *table, const CrudField *f, i
 
 static void crud(LynApp *app, const LynVal *b, const char *model, const char *spec, LynHttpResponse *resp) {
     char err[600] = "";
-    bool virt = flag_of(b, "virtual"), auth = flag_of(b, "auth"), force = flag_of(b, "force");
+    bool virt = flag_of(b, "virtual"), open = flag_of(b, "public"), auth = flag_of(b, "auth") && !open, force = flag_of(b, "force"), cli = flag_of(b, "cli");
     if (!*model) { fail(app, resp, 400, "Model or table name is required"); return; }
     if (!app->paths->pages[0]) { fail(app, resp, 422, "This project has no pages folder (lyn.json \"pages\": false)"); return; }
     /* The table: one that is there under this name or as this model's, else made from the model's name */
@@ -851,7 +849,7 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
     if (nf == 0) { fail(app, resp, 422, exists ? "The table has no columns to edit" : "There is no such table: give its fields, e.g. name:string, price:float"); return; }
     char mig[PATH_MAX] = "", path[PATH_MAX], route[100], full[140];
     if (!exists && waiting_migration(app, table, mig, sizeof(mig))) {
-        snprintf(err, sizeof(err), "The migration %.300s makes the table %s and hasn't run yet: run it in Database & Migrations first, or delete the file", mig, table);
+        snprintf(err, sizeof(err), "The migration %.300s makes the table %s and hasn't run yet: run it %s first, or delete the file", mig, table, cli ? "with " LYN_TOOL " migrate" : "in Database & Migrations");
         fail(app, resp, 409, err);
         return;
     }
@@ -887,15 +885,20 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
         fail(app, resp, 409, err);
         return;
     }
+    /* The accounts themselves are for administrators, unless somebody says "public" */
+    char accounts[97];
+    bool admin = !open && ((lyn_app_accounts_table(app, accounts) && lyn_strcasecmp(accounts, table) == 0) || lyn_strcasecmp(table, "users") == 0);
+    const char *guard = admin ? "// @Auth(\"admin\")\n" : auth ? "// @Auth\n" : NULL;
     LynBuf needed;
     lynbuf_init(&needed);
     lynbuf_puts(&needed, "");
     if (exists) still_needed(app, table, fields, nf, &needed);
-    char *src = crud_source(comp, file, table, slug, route, &key, fields, nf, left_out, needed.data, virt, auth);
+    char *src = crud_source(comp, file, table, slug, route, &key, fields, nf, left_out, needed.data, virt, guard);
     lynbuf_free(&needed);
     LynVal *names = components_of(src, "crud" LYN_EXT, err, sizeof(err));
     int status = 500;
     bool ok = names != NULL && write_new(app->paths->pages, comp, app->paths->ext, src, force, path, sizeof(path), &status, err, sizeof(err));
+    if (!ok && status == 409 && cli) snprintf(err, sizeof(err), "%.400s is already there: --force replaces it", lyn_paths_rel(app->paths, path));
     lyn_free(names);
     free(src);
     if (!ok) { fail(app, resp, status, err); return; }
@@ -907,6 +910,7 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
     lyn_obj_set_str(o, "component", comp);
     lyn_obj_set_str(o, "table", table);
     lyn_obj_set_str(o, "route", route);
+    if (cli) lyn_obj_set_str(o, "access", admin ? "admin" : auth ? "auth" : "public");
     lyn_obj_set_str(o, "mode", virt ? "Virtual list (up to 5000 rows, only those in view are drawn)" : "Paginated table (25 rows a page)");
     if (*mig) lyn_obj_set_str(o, "migration", lyn_paths_rel(app->paths, mig));
     reply(resp, 200, o);
@@ -914,11 +918,23 @@ static void crud(LynApp *app, const LynVal *b, const char *model, const char *sp
 
 static void api_crud(LynApp *app, LynReqCtx *rc, LynHttpResponse *resp) {
     const LynVal *b = lyn_body(rc->req);
-    if (!TYPED(b, resp, EACH("model", "fields"), EACH("virtual", "auth", "force"))) return;
+    if (!TYPED(b, resp, EACH("model", "fields"), EACH("virtual", "auth", "public", "force"))) return;
     char *model = field(b, "model"), *spec = field(b, "fields");
     crud(app, b, model, spec, resp);
     free(model);
     free(spec);
+}
+
+LynVal *lyn_make_crud(LynApp *app, const LynVal *b) {
+    LynHttpResponse resp;
+    lyn_http_resp_init(&resp);
+    char *model = field(b, "model"), *spec = field(b, "fields");
+    crud(app, b, model, spec, &resp);
+    free(model);
+    free(spec);
+    LynVal *out = lyn_json_parse(resp.body, NULL, 0);
+    lyn_http_resp_free(&resp);
+    return out;
 }
 
 /* =========================================================================

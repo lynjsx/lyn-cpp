@@ -1,0 +1,9 @@
+#include <lyn/lyn.hpp>
+
+namespace app::components {
+
+lyn::Node __NAME__(const lyn::Node& children) {
+    return <div>{children}</div>;
+}
+
+}  // namespace app::components

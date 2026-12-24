@@ -39,7 +39,7 @@ for (const f of docs) {
   same([...new Set([...told.matchAll(/\blyn::(?:([A-Z]\w*)::)?([a-z]\w*)\b/g)].filter(m => !known(m[1], m[2])).map(m => m[0]))], [], `${f}: every call exists`);
   same([...new Set([...text.matchAll(/`([A-Z][a-z]+)::([a-z]\w*)/g)].filter(m => !known(m[1], m[2])).map(m => m[0]))], [], `${f}: and every one without lyn::`);
   same([...new Set([...told.matchAll(/\brequest\.(\w+)\(/g)].map(m => m[1]))].filter(c => !members.Request.has(c)), [], `${f}: every call of a request`);
-  same([...new Set([...text.matchAll(/(?:^|[`/ ])lyncpp (new|[a-z]+:[a-z]+|serve|check|list|lsp|build|test|migrate|clear|compile|version)\b/gm)].map(m => m[1]))].filter(c => !read('src/main.c').includes(`strcmp(cmd, "${c}")`)), [], `${f}: every command exists`);
+  same([...new Set([...text.matchAll(/(?:^|[`/ ])lyncpp (new|[a-z]+:[a-z]+|serve|check|list|lsp|build|test|dev|migrate|clear|compile|version)\b/gm)].map(m => m[1]))].filter(c => !read('src/main.c').includes(`{"${c}", `)), [], `${f}: every command exists`);
   same([...new Set(text.match(/\b(?:LYN|APP|MAIL|SMTP|REDIS|CACHE|TRUSTED)_[A-Z0-9_]+\b/g) || [])].filter(c => !source.includes(`"${c}"`)), [], `${f}: every setting exists`);
   if (f !== 'docs/upgrading.md') same([...new Set([...text.matchAll(/(?:^|[`/ ])@([A-Z]\w+)/gm)].map(m => m[1]))].filter(a => !notes.has(a)), [], `${f}: every annotation exists`);
   const prose = text.replace(/```[^]*?```/g, '').replace(/`[^`\n]*`/g, '`');

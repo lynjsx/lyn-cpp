@@ -1,0 +1,35 @@
+#include <lyn/lyn.hpp>
+
+namespace app::pages {
+using namespace app::account;
+
+lyn::Node Login() {
+    if (lyn::Auth::check()) { lyn::Page::redirect("/dashboard"); return {}; }
+    auto email = lyn::state("");
+    auto password = lyn::state("");
+    auto error = lyn::state("");
+    lyn::Page::title("Sign in");
+    auto send = [&](const lyn::Event& e) {
+        e.preventDefault();
+        try {
+            sign_in(email, password);
+            lyn::navigate("/dashboard");
+        } catch (const std::exception& problem) {
+            error = problem.what();
+        }
+    };
+    return (
+        <section>
+            <h1>Sign in</h1>
+            <form onSubmit={send}>
+                <label>Email <input type="email" name="email" autocomplete="username" required value={email} onInput={[&](const lyn::Event& e) { email = e.target.value; }} /></label>
+                <label>Password <input type="password" name="password" autocomplete="current-password" required value={password} onInput={[&](const lyn::Event& e) { password = e.target.value; }} /></label>
+                <button type="submit">Sign in</button>
+            </form>
+            {!error.empty() && <p role="alert">{error}</p>}
+            <p>No account yet? <a href="/register">Sign up</a></p>
+        </section>
+    );
+}
+
+}  // namespace app::pages

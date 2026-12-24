@@ -19,13 +19,13 @@ fs.rmSync(fresh, { recursive: true, force: true });
 const made = await run(['new', fresh]);
 check(made.code === 0, 'lyncpp new', made.out);
 same(fs.readdirSync(fresh, { recursive: true }).filter(f => fs.statSync(path.join(fresh, f)).isFile()).sort(), [
-  '.env', '.gitignore', 'app/boot.cpp', 'database/migrations/.gitkeep', 'lyn.json', 'public/style.css',
-  'ui/components/Tickets.lyncpp', 'ui/pages/Index.lyncpp', 'ui/pages/Layout.lyncpp',
+  '.env', '.gitignore', 'app/boot.cpp', 'database/migrations/.gitkeep', 'database/migrations/2026_01_01_000001_create_users.sql', 'lyn.json', 'public/style.css',
+  'ui/Account.lyncpp', 'ui/components/Tickets.lyncpp', 'ui/pages/Dashboard.lyncpp', 'ui/pages/Index.lyncpp', 'ui/pages/Layout.lyncpp', 'ui/pages/Login.lyncpp', 'ui/pages/NotFound.lyncpp', 'ui/pages/Register.lyncpp',
 ], 'a new app has the standard layout and nothing else');
 const written = JSON.parse(fs.readFileSync(path.join(fresh, 'lyn.json'), 'utf8'));
 same(written, {
   name: 'My Tea Shop', sources: ['ui'], pages: 'ui/pages', components: 'ui/components', extension: 'lyncpp', public: 'public', cache: '.lyn-cache',
-  navigation: 'spa', bootstrap: 'app/boot.cpp', database: 'database/app.sqlite', migrations: 'database/migrations', port: 8080,
+  navigation: 'spa', bootstrap: 'app/boot.cpp', database: 'database/app.sqlite', migrations: 'database/migrations', auth: { table: 'users' }, port: 8080,
 }, 'its lyn.json has every standard key');
 const documented = JSON.parse(fs.readFileSync(path.join(ROOT, 'docs/project-structure.md'), 'utf8').match(/```json\n([^]*?)```/)[1]);
 same({ ...documented, name: '' }, { ...written, name: '' }, 'docs/project-structure.md shows the same');
@@ -33,7 +33,7 @@ const env = fs.readFileSync(path.join(fresh, '.env'), 'utf8');
 check(/^APP_KEY=[0-9a-f]{64}$/m.test(env) && /^APP_NAME="My Tea Shop"$/m.test(env) && /^APP_ENV=development$/m.test(env), 'its .env has a random key, the name and the environment', env.replace(/APP_KEY=.*/, 'APP_KEY=...'));
 check((fs.statSync(path.join(fresh, '.env')).mode & 0o077) === 0, 'nobody else on the computer reads .env');
 const ignored = fs.readFileSync(path.join(fresh, '.gitignore'), 'utf8').split('\n');
-check(['.env', '.lyn-cache/', 'storage/', 'database/*.sqlite'].every(l => ignored.includes(l)), 'git leaves secrets, the cache, uploads and the database out', ignored);
+check(['.env', '.lyn-cache/', '/storage/', '*.sqlite'].every(l => ignored.includes(l)), 'git leaves secrets, the cache, uploads and the database out', ignored);
 const second = path.join(TMP, 'my-tea-shop-2');
 fs.rmSync(second, { recursive: true, force: true });
 await run(['new', second]);
@@ -307,13 +307,13 @@ const mixed = app('project-more', {
 }, { cc: ['-DGREETING="hello "', `-I${path.join(TMP, 'project-more/third')}`, '-Wl,-x', 5, ''] });
 const bin = path.join(mixed, '.lyn-cache/bin'), ago = new Date(Date.now() - 8 * 86400e3);
 fs.mkdirSync(bin, { recursive: true });
-for (const [f, old] of [['app_old.so', true], ['pre_old.hpp', true], ['pre_used.hpp', true], ['pre_used.hpp.gch', false], ['obj_new.o', false], ['mine.txt', true]]) {
+for (const [f, old] of [['app_0000000000000001.so', true], ['pre_0000000000000001.hpp', true], ['pre_0000000000000002.hpp', true], ['pre_0000000000000002.hpp.gch', false], ['obj_0000000000000002.o', false], ['mine.txt', true]]) {
   fs.writeFileSync(path.join(bin, f), '');
   if (old) fs.utimesSync(path.join(bin, f), ago, ago);
 }
 s = await serve(mixed, PORT);
 check((await ask(s, '/')).text.replace(/<!--.*?-->/g, '').includes('<b>hello 33</b>'), '"cc" of lyn.json gets to the compiler', (await ask(s, '/')).text.slice(0, 600));
-same(['app_old.so', 'pre_old.hpp', 'pre_used.hpp', 'pre_used.hpp.gch', 'obj_new.o', 'mine.txt'].filter(f => there(bin, f)), ['pre_used.hpp', 'pre_used.hpp.gch', 'obj_new.o', 'mine.txt'], 'old builds go from the cache folder after a week, and nothing that is in use or somebody else\'s');
+same(['app_0000000000000001.so', 'pre_0000000000000001.hpp', 'pre_0000000000000002.hpp', 'pre_0000000000000002.hpp.gch', 'obj_0000000000000002.o', 'mine.txt'].filter(f => there(bin, f)), ['pre_0000000000000002.hpp', 'pre_0000000000000002.hpp.gch', 'obj_0000000000000002.o', 'mine.txt'], 'old builds go from the cache folder after a week, and nothing that is in use or somebody else\'s');
 const graph = (await ask(s, '/_lyn/studio/api/graph')).json, twice = graph.components.find(c => c.name === 'Twice');
 same([twice.contexts, graph.contexts.map(c => [c.readers.length, c.writers.length, c.default])], [[{ id: 'client:basket', key: 'basket', kind: 'client', access: 'write', variable: 'seen' }], [[1, 1, '0']]], 'a component that has a context twice, and changes it by one of them');
 same([(await ask(s, '/api/mail/ann@example.com')).json, (await ask(s, '/api/mail/nobody@example.com')).json, (await ask(s, '/api/mail/no-address')).json], [true, false, false], 'mail goes to the relay, which may refuse it');
