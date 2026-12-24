@@ -73,6 +73,7 @@ struct LynApp {
     LynLive         live;
     LynQueue        queue;
     LynSchedule     schedule;
+    LynLife        *life;         /* what the worker of `serve` tells its parent, or NULL */
     LynReplayCache  replay;
     bool            keeps_activity; /* lyn_activity_keep: this process is one of lync's own commands */
 

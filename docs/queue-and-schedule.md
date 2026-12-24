@@ -80,6 +80,9 @@ Minute, hour, day, month, day of the week: 8:30 from Monday to Friday, in the ti
 | `*/15 * * * *` | every 15 minutes |
 | `0 9 1 * *` | at 9:00 on the first of the month |
 
+A function that crashes ends the server's worker, and another one starts. That one doesn't run the function again in the
+same minute, and [waits a little](deploying.md#3-keep-it-running) before it runs jobs and scheduled functions again.
+
 `lyncpp schedule:list` shows them, and [Studio](studio.md#activity) when each runs next and how it went; **Run now** runs one at once.
 Each server runs the schedule: with two servers, a function runs twice.
 

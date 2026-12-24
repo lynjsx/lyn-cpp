@@ -74,6 +74,14 @@ typedef struct LynServer LynServer;
 bool       lyn_server_port_is_shared(const char *host, int port);
 int        lyn_server_listen(const char *host, int port, int *actual_port_out, char *err, size_t err_cap);
 LynServer *lyn_server_start_fd(LynApp *app, int listen_fd);
+/* The whole answer for who has to ask again: the worker ended, or none runs. Gives its length (always under 512) */
+size_t     lyn_server_come_back(char *out, size_t cap, long long seconds, bool head);
+/* From now on, when the app's code ends this process (a segmentation fault, abort, exit), those who wait for an answer of
+ * a server that starts after this get one */
+void       lyn_server_last_words(void);
+/* Room for that in a thread whose own stack may be used up: LYN_LAST_STACK bytes that live as long as the thread */
+enum { LYN_LAST_STACK = 65536 };
+void       lyn_server_last_stack(char *stack, size_t size);
 LynServer *lyn_server_start(LynApp *app, const char *host, int port, int *actual_port_out);
 void       lyn_server_wait(LynServer *srv);
 void       lyn_server_stop(LynServer *srv);
